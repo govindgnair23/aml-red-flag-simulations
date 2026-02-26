@@ -1,4 +1,4 @@
-# Phase 2 Tools ExecPlan: Build Searchable Tool Catalog and Deterministic Simulation Tooling
+# Phase 2 Tools ExecPlan: Reuse AMLgentex Functions and Port AMLSim Java Techniques to Python
 
 This ExecPlan is a living document. The sections `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` must be kept up to date as work proceeds.
 
@@ -12,6 +12,11 @@ Phase 2 creates the executable tool layer that all agents depend on. After this 
 
 The user-visible outcome is a working tool-discovery flow and callable tool implementations that can be validated independently of full agent orchestration. You will be able to run tests and a small command-line demonstration showing catalog search results, subset loading with dependency resolution, and deterministic outputs when a fixed seed is provided.
 
+Source policy for Phase 2 is explicit:
+- AMLgentex techniques are reused from existing Python references in `references/amlgentex/*` through adapter wrappers.
+- AMLSim techniques that originate in Java are ported to native Python implementations using `references/amlsim/*` as behavioral references.
+- Java runtime dependencies and Java invocation paths are out of scope for Phase 2.
+
 ## Progress
 
 - [x] (2026-02-26 00:00Z) Reviewed `docs/implementation_plan.md` Phase 2 requirements and confirmed they include catalog search + dynamic subset loading.
@@ -21,6 +26,9 @@ The user-visible outcome is a working tool-discovery flow and callable tool impl
 - [ ] Implement core deterministic tools (`io`, `distributions`, `entities`, `transactions`, `networks`, `validation`).
 - [ ] Implement AMLgentex-derived wrappers.
 - [ ] Implement AMLSim-derived wrappers.
+- [ ] Define AMLgentex reuse mapping (`references/amlgentex/*` function -> tool wrapper).
+- [ ] Define AMLSim Java-to-Python tiered port mapping (Tier 1 required, Tier 2 optional partial).
+- [ ] Define and apply provenance metadata policy (`implementation_mode`, `reference_path`, `parity_level`).
 - [ ] Implement tool metadata catalog and registry.
 - [ ] Implement discovery/search/spec/subset-loading layer.
 - [ ] Register all implemented tools and enforce deterministic behavior contracts.
@@ -61,6 +69,18 @@ The user-visible outcome is a working tool-discovery flow and callable tool impl
   Rationale: Avoids speculative catalog definitions and signature drift while tool behavior is still being built.
   Date/Author: 2026-02-26 / Codex
 
+- Decision: AMLgentex integration is adapter-based reuse of existing Python techniques (`implementation_mode="reused"`).
+  Rationale: Reduces reimplementation risk and preserves validated AMLgentex behavior while normalizing interfaces.
+  Date/Author: 2026-02-26 / Codex
+
+- Decision: AMLSim integration is native Python ports of Java-origin techniques (`implementation_mode="ported"`), with no Java runtime dependency.
+  Rationale: Keeps runtime stack Python-only and aligns with project architecture/tooling.
+  Date/Author: 2026-02-26 / Codex
+
+- Decision: AMLSim parity verification in Phase 2 is behavioral contract testing rather than Java-output golden matching.
+  Rationale: Enables deterministic, CI-friendly validation without cross-language execution coupling.
+  Date/Author: 2026-02-26 / Codex
+
 ## Outcomes & Retrospective
 
 Phase 2 is not implemented yet. This section must be updated at each major milestone and at completion with what was delivered, what was deferred, and evidence of behavior.
@@ -93,6 +113,11 @@ You will fill existing empty modules:
 - `src/tools/validation.py`
 
 In this plan, a “tool” means a Python function exposed to agents through LangChain’s tool interface. A “catalog” means metadata only, not executable code. A “registry” means the executable mapping from stable tool IDs to Python callables. A “subset load” means selecting only some registered tools for a given agent invocation after dependency expansion.
+
+Reference policy:
+- `references/amlgentex/*` is the reuse source for AMLgentex wrapper tools.
+- `references/amlsim/*` is the algorithm source for AMLSim Python ports.
+- All exposed tools must resolve to Python callables under `src/tools` (no JVM/JAR invocation path).
 
 ## Plan of Work
 
@@ -175,19 +200,34 @@ Document the policy in code comments and docstrings:
 
 ### Milestone 2: AMLgentex-derived wrappers
 
-Implement wrappers and helper functions for techniques documented in `docs/amlgentex_sim_techniques.md` in a way that remains deterministic under seed control.
+Implement adapter-based wrappers for techniques documented in `docs/amlgentex_sim_techniques.md` by reusing existing Python references from `references/amlgentex/*`.
 
-In `src/tools/patterns.py` implement wrappers for normal and SAR pattern generators listed in the design doc. In `src/tools/scheduling.py` implement scheduler and duration sampling functions. Reuse `sample_distribution` where practical rather than duplicating sampling logic.
+Requirements for each AMLgentex wrapper:
+- Normalize signatures to project tool contracts.
+- Ensure deterministic seed plumbing for every stochastic path.
+- Reuse core sampling helpers where practical (`sample_distribution`) rather than duplicating logic.
+- Record provenance metadata with `implementation_mode="reused"` and `reference_path`.
 
-At this milestone, at least one function from each AMLgentex category must be fully implemented and ready for subsequent catalog registration: spatial, temporal behavior, normal pattern, SAR pattern, and utility.
+In `src/tools/patterns.py` and `src/tools/scheduling.py`, implement wrappers for normal/SAR patterns and temporal scheduling helpers aligned to AMLgentex behaviors.
+
+At this milestone, at least one callable wrapper from each AMLgentex category must be ready for catalog registration: spatial, temporal behavior, normal pattern, SAR pattern, and utility.
 
 ### Milestone 3: AMLSim-derived wrappers
 
-Implement wrappers and helper functions for techniques in `docs/amlsim_sim_techniques.md`, especially unique scheduling and monitoring functions.
+Implement native Python ports for techniques in `docs/amlsim_sim_techniques.md` that originate from Java references in `references/amlsim/*`.
 
-In `src/tools/scheduling.py` implement multimode scheduling, alert windows, and decentralized start steps. In `src/tools/patterns.py` implement random-walk, stack, and bipartite-homogeneous helpers. In `src/tools/monitoring.py` implement transaction counters and network diameter tracking.
+Tiered port scope:
+- Tier 1 (required for Phase 2 acceptance):
+  - multimode scheduling, alert windows, decentralized start steps,
+  - targeted amount and progressive margin deduction,
+  - random-walk, stack, and bipartite-homogeneous patterns,
+  - transaction counters and network diameter monitoring.
+- Tier 2 (optional partial completion in Phase 2):
+  - stateful forward chain, mutual-with-history, adaptive periodical batching, and other advanced/stateful typology helpers.
 
-Ensure wrappers are complete and deterministic before introducing metadata/discovery abstractions.
+Constraints:
+- No Java invocation, JVM dependency, or cross-language runtime bridge is permitted in implementation or tests.
+- Every ported tool must be deterministic under seed control and cataloged with `implementation_mode="ported"` and parity metadata.
 
 ### Milestone 4: Tool metadata, discovery, registration, and LangChain exposure
 
@@ -208,6 +248,9 @@ Implement in `src/tools/catalog.py`:
   - `depends_on: tuple[str, ...]`
   - `module_path: str`
   - `callable_name: str`
+  - `implementation_mode: Literal["core", "reused", "ported"]`
+  - `reference_path: str | None`
+  - `parity_level: Literal["contract", "partial", "full"]`
 - `def build_catalog() -> dict[str, ToolSpec]`
 - `CATALOG: dict[str, ToolSpec] = build_catalog()`
 
@@ -221,10 +264,12 @@ Implement in `src/tools/discovery.py`:
 
 - `DEFAULT_SUBSET_LIMIT = 12`
 - `HARD_SUBSET_LIMIT = 20`
-- `def search_tool_catalog(query: str, tags: list[str] | None = None, top_k: int = 10, source: str | None = None, category: str | None = None) -> list[dict[str, Any]]`
+- `def search_tool_catalog(query: str, tags: list[str] | None = None, top_k: int = 10, source: str | None = None, category: str | None = None, implementation_mode: str | None = None) -> list[dict[str, Any]]`
 - `def get_tool_spec(tool_id: str) -> dict[str, Any]`
 - `def resolve_dependencies(tool_ids: list[str]) -> list[str]` (topological-like deterministic expansion order)
 - `def load_tool_subset(tool_ids: list[str], limit: int = DEFAULT_SUBSET_LIMIT) -> list[Callable[..., Any]]`
+
+Discovery filters must support provenance-aware narrowing by `source`, `implementation_mode`, and categories/tags.
 
 Search scoring must be deterministic and simple:
 
@@ -331,6 +376,10 @@ Phase 2 is accepted only when all behaviors below are demonstrable:
 9. `derive_effective_seed` is deterministic for identical inputs.
 10. `derive_tool_seed` is deterministic for identical inputs.
 11. Replay invariance is demonstrated for same seed inputs (`root_seed` provided and absent paths).
+12. No AMLSim tool implementation or test path depends on Java runtime invocation.
+13. Tier 1 AMLSim Python ports are implemented and validated with behavioral contract tests.
+14. AMLgentex wrappers are provenance-tagged (`implementation_mode="reused"`, `reference_path` set).
+15. Catalog/spec responses expose provenance and parity metadata for reused vs ported tools.
 
 ## Test Cases and Scenarios
 
@@ -342,6 +391,13 @@ Create tests that prove behavior, not only imports:
 - Determinism scenario: run `sample_distribution` twice with same seed and params; results are identical.
 - Seeding scenario: run `derive_effective_seed` twice with identical inputs; results are identical.
 - Tool sub-seed scenario: run `derive_tool_seed` twice with identical inputs; results are identical.
+- AMLgentex wrapper scenario: reused wrapper outputs are deterministic and schema-compatible under identical seeds.
+- AMLSim scheduling scenario: each scheduling mode satisfies documented ordering/spacing invariants.
+- AMLSim topology scenario: stack/random-walk/bipartite outputs satisfy structural invariants.
+- AMLSim amount scenario: targeted amount and margin deduction satisfy clamp/progression invariants.
+- AMLSim monitoring scenario: counter and diameter calculations satisfy expected invariants.
+- Provenance scenario: catalog entries expose correct `implementation_mode`, `reference_path`, and `parity_level`.
+- Policy scenario: no Java execution path is referenced by ported-tool modules or tests.
 - IO guardrail scenario: writing outside `runtime/contracts/` raises `ValueError`.
 - Network scenario: each topology function returns structurally valid nodes and edges.
 - Wrapper scenario: at least one AMLgentex and one AMLSim wrapper are callable and return typed dictionaries/lists.
@@ -386,6 +442,7 @@ In `src/tools/catalog.py`:
     ToolSource
     ToolCategory
     @dataclass(frozen=True) ToolSpec
+    # includes: implementation_mode, reference_path, parity_level
     build_catalog() -> dict[str, ToolSpec]
     CATALOG: dict[str, ToolSpec]
 
@@ -398,7 +455,7 @@ In `src/tools/registry.py`:
 
 In `src/tools/discovery.py`:
 
-    search_tool_catalog(query: str, tags: list[str] | None = None, top_k: int = 10, source: str | None = None, category: str | None = None) -> list[dict[str, Any]]
+    search_tool_catalog(query: str, tags: list[str] | None = None, top_k: int = 10, source: str | None = None, category: str | None = None, implementation_mode: str | None = None) -> list[dict[str, Any]]
     get_tool_spec(tool_id: str) -> dict[str, Any]
     resolve_dependencies(tool_ids: list[str]) -> list[str]
     load_tool_subset(tool_ids: list[str], limit: int = 12) -> list[Callable[..., Any]]
@@ -422,6 +479,7 @@ Wrapper coverage requirements:
 
 - AMLgentex-derived spatial, temporal, normal-pattern, SAR-pattern, and utility wrappers are implemented and cataloged.
 - AMLSim-derived scheduling, pattern/topology, amount, and monitoring wrappers are implemented and cataloged.
+- Stochastic reused/ported tools accept deterministic seed input directly or through deterministic seed-context plumbing.
 
 ## Assumptions and Defaults
 
@@ -429,5 +487,8 @@ Wrapper coverage requirements:
 - The project continues using `UV_CACHE_DIR=.uv-cache` for sandbox-safe dependency operations.
 - Tool subset limits remain `default=12`, `hard_max=20` unless updated in design docs.
 - Determinism is defined as identical outputs for identical input arguments and identical seed.
+- AMLgentex integration defaults to adapter-based reuse from Python references.
+- AMLSim Phase 2 target is contract-level parity validation for required Tier 1 ports; Tier 2 may be partial.
+- Full cross-language output parity against Java reference runtime is deferred beyond Phase 2.
 
 Change note: Revised milestone order so metadata/catalog/discovery is implemented only after core and wrapper tools are concrete, reducing signature drift and speculative catalog work.
