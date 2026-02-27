@@ -22,19 +22,19 @@ Source policy for Phase 2 is explicit:
 - [x] (2026-02-26 00:00Z) Reviewed `docs/implementation_plan.md` Phase 2 requirements and confirmed they include catalog search + dynamic subset loading.
 - [x] (2026-02-26 00:01Z) Confirmed current repo state for Phase 2: `src/tools/*.py` files exist but are empty.
 - [x] (2026-02-26 00:02Z) Authored this Phase 2 Execution Plan.
-- [ ] Add Phase 2 dependencies for numeric, graph, and synthetic-data utilities.
-- [ ] Implement core deterministic tools (`io`, `distributions`, `entities`, `transactions`, `networks`, `validation`).
-- [ ] Implement AMLgentex-derived wrappers.
-- [ ] Implement AMLSim-derived wrappers.
-- [ ] Define AMLgentex reuse mapping (`references/amlgentex/*` function -> tool wrapper).
-- [ ] Define AMLSim Java-to-Python tiered port mapping (Tier 1 required, Tier 2 optional partial).
-- [ ] Define and apply provenance metadata policy (`implementation_mode`, `reference_path`, `parity_level`).
-- [ ] Implement tool metadata catalog and registry.
-- [ ] Implement discovery/search/spec/subset-loading layer.
-- [ ] Register all implemented tools and enforce deterministic behavior contracts.
-- [ ] Add comprehensive Phase 2 tests (unit, discovery, dependency resolution, determinism).
-- [ ] Add a small runnable demo proving discovery and subset loading.
-- [ ] Update this plan with final outcomes, evidence, and lessons learned.
+- [x] (2026-02-26 23:40Z) Added Phase 2 dependencies (`numpy`, `pandas`, `networkx`, `scipy`, `Faker`) to `pyproject.toml` and lockfile.
+- [x] (2026-02-26 23:44Z) Implemented core deterministic tools in `src/tools/io.py`, `src/tools/distributions.py`, `src/tools/entities.py`, `src/tools/transactions.py`, `src/tools/networks.py`, `src/tools/validation.py`, and `src/tools/seeding.py`.
+- [x] (2026-02-26 23:47Z) Implemented AMLgentex-derived wrappers in `src/tools/patterns.py` and `src/tools/scheduling.py`.
+- [x] (2026-02-26 23:48Z) Implemented AMLSim Tier 1 Python ports in `src/tools/scheduling.py`, `src/tools/patterns.py`, and `src/tools/monitoring.py`.
+- [x] (2026-02-26 23:49Z) Applied AMLgentex and AMLSim provenance mapping via catalog metadata (`implementation_mode`, `reference_path`, `parity_level`).
+- [x] (2026-02-26 23:50Z) Implemented catalog/registry/discovery stack in `src/tools/catalog.py`, `src/tools/registry.py`, and `src/tools/discovery.py`.
+- [x] (2026-02-26 23:52Z) Registered all implemented tools and enabled dependency-resolved subset loading + LangChain tool wrapping.
+- [x] (2026-02-26 23:56Z) Added comprehensive Phase 2 tests across `tests/tools/` (49 new/expanded tests).
+- [x] (2026-02-26 23:57Z) Ran discovery/subset demonstration command and confirmed ranked search + dependency-expanded loading output.
+- [x] (2026-02-26 23:58Z) Updated this plan with completion outcomes, validation evidence, and retrospective notes.
+- [x] (2026-02-27 00:06Z) Addressed post-review defects: aligned `generate_targeted_amount` to AMLSim `TargetedTransactionAmount` bounds and refreshed transaction IDs after temporal timestamp rewrites.
+- [x] (2026-02-27 00:07Z) Added regression tests in `tests/tools/test_patterns.py` and `tests/tools/test_transactions.py`; re-ran tool suite successfully.
+- [x] (2026-02-27 00:08Z) Re-ran full repository test suite after fixes to confirm no cross-module regressions.
 
 ## Surprises & Discoveries
 
@@ -46,6 +46,12 @@ Source policy for Phase 2 is explicit:
 
 - Observation: Phase 1 currently has only smoke tests, so Phase 2 must establish the first behavior-heavy test corpus.
   Evidence: existing tests verify imports and workflow skeleton behavior only.
+
+- Observation: Importing `references.amlgentex` directly executes a broken package initializer (`src.data_creation` dependency not present in this repository).
+  Evidence: initial `pytest` collection failed with `ModuleNotFoundError: No module named 'src.data_creation'` from `references/amlgentex/__init__.py`.
+
+- Observation: `apply_temporal_pattern` mutated content-addressed transaction timestamps without refreshing IDs, producing stale IDs.
+  Evidence: a single transaction retained the same `id` before/after timestamp rewrite in local reproduction.
 
 ## Decision Log
 
@@ -81,15 +87,48 @@ Source policy for Phase 2 is explicit:
   Rationale: Enables deterministic, CI-friendly validation without cross-language execution coupling.
   Date/Author: 2026-02-26 / Codex
 
+- Decision: Load AMLgentex reference modules by file path for wrappers instead of importing `references.amlgentex` package roots.
+  Rationale: Avoids coupling to broken initializer side effects while still reusing reference implementation files.
+  Date/Author: 2026-02-26 / Codex
+
+- Decision: Match AMLSim targeted amount bounds exactly (`[min_amount, target]` when target is in range) instead of using heuristic floor adjustments.
+  Rationale: Preserves declared contract-level parity and avoids systematic upward skew in generated amounts.
+  Date/Author: 2026-02-27 / Codex
+
+- Decision: Recompute transaction IDs after timestamp mutation in temporal transforms.
+  Rationale: Transaction IDs are content-addressed hashes; mutating core fields without ID refresh violates identity consistency.
+  Date/Author: 2026-02-27 / Codex
+
 ## Outcomes & Retrospective
 
-Phase 2 is not implemented yet. This section must be updated at each major milestone and at completion with what was delivered, what was deferred, and evidence of behavior.
+Phase 2 is implemented and validated.
 
-Expected completion outcomes are:
+Delivered outcomes:
 
-1. Agents can discover and load only relevant tool subsets.
-2. Core + AMLgentex + AMLSim wrappers are callable via LangChain tools.
-3. Determinism and dependency resolution are validated by automated tests.
+1. Core deterministic tool surface is implemented (`io`, `distributions`, `entities`, `transactions`, `networks`, `validation`, `seeding`).
+2. AMLgentex wrapper coverage exists for spatial, temporal, normal pattern, SAR pattern, and utility categories.
+3. AMLSim Tier 1 ports are implemented for multimode scheduling, alert windows, decentralized starts, targeted amount, margin deduction, random-walk/stack/bipartite patterns, counters, and diameter monitoring.
+4. Catalog, registry, and discovery stack is live with provenance metadata and dependency-aware subset loading.
+5. LangChain tool wrappers can be created from dependency-resolved subsets without loading full catalog.
+
+Validation evidence:
+
+- `UV_CACHE_DIR=.uv-cache uv run pytest -q tests/tools` → `49 passed in 0.98s`
+- `UV_CACHE_DIR=.uv-cache uv run pytest -q` → `56 passed in 0.95s`
+- Discovery demo:
+  - `TOP HITS: ['amlgentex_create_sar_cycle_pattern', 'amlgentex_burst_schedule', 'schedule_transactions_multimode', 'amlgentex_select_ml_accounts', 'amlgentex_create_fan_out_pattern']`
+  - `LOADED: ['amlgentex_burst_schedule', 'create_transaction', 'apply_margin_deduction', 'calculate_cycle_amounts', 'amlgentex_create_sar_cycle_pattern', 'schedule_transactions_multimode', 'amlgentex_select_ml_accounts', 'sample_distribution', 'amlgentex_create_fan_out_pattern']`
+- Determinism spot-check:
+  - `sample_distribution('uniform', {'low': 1, 'high': 2}, 3, seed=7)` returned identical outputs across repeated runs.
+- Post-review regression check:
+  - `uv run pytest -q tests/tools` → `50 passed in 0.91s`
+  - `uv run pytest -q` → `57 passed in 1.10s`
+
+Retrospective:
+
+- The references package import hazard was the only non-trivial integration surprise; file-path module loading resolved it cleanly.
+- Tier 2 AMLSim ports remain optional and deferred; Tier 1 required scope is complete and tested.
+- Post-review fixes tightened AMLSim parity in amount generation and enforced content-hash ID consistency after temporal rewrites.
 
 ## Context and Orientation
 
