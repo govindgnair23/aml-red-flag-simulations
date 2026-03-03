@@ -110,8 +110,6 @@ runtime/contracts/
 | Tool | Purpose |
 |------|---------|
 | `read_contract_schema(path)` | Read schema from Specifier |
-| `search_tool_catalog(query, tags, top_k)` | Search technique/tool metadata across AMLgentex + AMLSim catalogs |
-| `get_tool_spec(tool_id)` | Read full tool signature, constraints, and dependencies |
 | `select_distribution(primitive, constraints)` | Choose appropriate distribution family |
 | `attach_rationale(distribution, reason)` | Document selection reasoning |
 | `write_seeded_contract(contract)` | Write seeded contract to filesystem |
@@ -249,9 +247,8 @@ def seeder_node(state: PipelineState) -> PipelineState:
     """Seeder: Read schema → select distributions → write seeded contract"""
     agent = create_deep_agent(
         model=init_chat_model(get_model_name()),
-        tools=[read_contract_schema, search_tool_catalog, get_tool_spec,
-               select_distribution, attach_rationale, write_seeded_contract,
-               read_feedback, adjust_distribution],
+        tools=[read_contract_schema, select_distribution, attach_rationale,
+               write_seeded_contract, read_feedback, adjust_distribution],
         system_prompt=SEEDER_PROMPT
     )
 
@@ -354,12 +351,14 @@ red_flag_simulations/
 │   │   ├── __init__.py
 │   │   ├── specifier.py      # Specifier Deep Agent + tools
 │   │   ├── seeder.py         # Seeder Deep Agent + tools
+│   │   ├── tool_selector.py  # Tool Selector Sub-agent (invoked by Simulator)
 │   │   ├── simulator.py      # Simulator Deep Agent + tools
 │   │   └── verifier.py       # Verifier Deep Agent + tools
 │   ├── prompts/
 │   │   ├── __init__.py
 │   │   ├── specifier.txt
 │   │   ├── seeder.txt
+│   │   ├── tool_selector.txt # Tool selection reasoning prompt
 │   │   ├── simulator.txt
 │   │   └── verifier.txt
 │   ├── schemas/
@@ -392,6 +391,7 @@ red_flag_simulations/
 │   └── contracts/            # Runtime contract storage (gitignored)
 ├── tests/
 │   ├── agents/
+│   ├── golden/               # Golden dataset tests per agent
 │   ├── tools/
 │   └── workflow/
 └── examples/
@@ -514,11 +514,21 @@ export AML_SIM_MODEL_PROVIDER=anthropic  # or "openai"
   - Human-in-the-loop via LangGraph interrupt
 
 - [ ] Implement `src/agents/seeder.py`:
-  - Create Deep Agent with tools: read_contract_schema, search_tool_catalog, get_tool_spec, select_distribution, write_seeded_contract, read_feedback, adjust_distribution
+  - Create Deep Agent with tools: read_contract_schema, select_distribution, attach_rationale, write_seeded_contract, read_feedback, adjust_distribution
   - System prompt from `src/prompts/seeder.txt` (sourced from [[red_flag_seeder_agent]])
 
+- [ ] Implement `src/agents/tool_selector.py`:
+  - Create sub-agent for tool selection (invoked by Simulator)
+  - Tools: `search_tool_catalog`, `get_tool_spec`, `get_red_flag_hints`
+  - System prompt from `src/prompts/tool_selector.txt`
+  - Input: red_flag + contract_schema + seeded_contract
+  - Output: `tool_selection` (selected_tool_ids, execution_hints, rationale)
+  - Use lighter model (e.g., claude-haiku) for cost efficiency
+
 - [ ] Implement `src/agents/simulator.py`:
-  - Create Deep Agent that first searches the catalog and loads a relevant tool subset before execution
+  - Create Deep Agent that invokes Tool Selector sub-agent as first action
+  - Load tool subset based on Tool Selector output via `load_tool_subset()`
+  - Execute simulation using only selected tools
   - System prompt from `src/prompts/simulator.txt` (sourced from [[red_flag_simulator_agent]])
 
 - [ ] Implement `src/agents/verifier.py`:
@@ -538,6 +548,39 @@ export AML_SIM_MODEL_PROVIDER=anthropic  # or "openai"
 - [ ] Integration tests for each agent in `tests/agents/`
 - [ ] End-to-end test for full pipeline in `tests/workflow/`
 - [ ] Reproducibility test: same root/effective seed + same tool plan → same output
+
+- [ ] **Agent golden dataset tests** in `tests/golden/`:
+  - [ ] Create golden dataset structure:
+    ```
+    tests/golden/
+    ├── specifier/
+    │   ├── inputs/          # Red flag descriptions
+    │   └── expected/        # Expected contract schemas
+    ├── seeder/
+    │   ├── inputs/          # Contract schemas
+    │   └── expected/        # Expected seeded contracts
+    ├── tool_selector/
+    │   ├── inputs/          # Red flag + contract schema + seeded contract
+    │   └── expected/        # Expected tool selections
+    ├── simulator/
+    │   ├── inputs/          # Seeded contracts with fixed seeds
+    │   └── expected/        # Expected transaction outputs
+    └── verifier/
+        ├── inputs/          # Simulator outputs + contracts
+        └── expected/        # Expected validation results
+    ```
+  - [ ] Populate golden datasets (10-15 cases per agent):
+    - Structuring (cash deposits under threshold)
+    - Layering (multi-hop fund movement)
+    - Fan-out / fan-in patterns
+    - Cycle / round-trip patterns
+    - Bipartite / stack typologies
+  - [ ] Implement golden test harness:
+    - Tool Selector tests: set assertions (must_include, should_include_one_of)
+    - Simulator tests: exact-match assertions (deterministic with seed)
+    - LLM-based agent tests: semantic assertions (e.g., "contains Transaction primitive", "distribution family matches truncated_*")
+    - Optional: LLM response stubs for fully deterministic replay
+  - [ ] Add CI regression job for golden dataset validation
 
 ---
 

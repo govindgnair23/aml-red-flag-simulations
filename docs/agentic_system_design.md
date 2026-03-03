@@ -97,9 +97,6 @@ contract_schema:
 
 | Responsibility | Details |
 |----------------|---------|
-| Search tool catalog | Query technique metadata across `simulation_techniques`, AMLgentex, AMLSim |
-| Load technique specs | Fetch signatures/constraints/dependencies for candidate tools |
-| Select tool subset | Choose only relevant tools for the current contract |
 | Select distributions | Map semantic types to statistical families |
 | Set parameters | Derive μ, σ, λ, etc. from constraints |
 | Select topology | Map pattern_type to concrete network structure |
@@ -193,6 +190,104 @@ simulator_output:
 ```
 
 **See:** [[red_flag_simulator_agent]] | [[simulation_ontology]]
+
+#### Tool Selector Sub-agent
+
+The Simulator invokes a **Tool Selector sub-agent** as its first action to determine which tools are needed for the current red flag simulation.
+
+**Why a sub-agent?**
+
+| Concern | Without Sub-agent | With Sub-agent |
+|---------|-------------------|----------------|
+| Context efficiency | Simulator carries full catalog + execution logic | Selection isolated; Simulator gets only needed tools |
+| Testability | Selection errors mixed with execution errors | Selection independently testable with golden datasets |
+| Model cost | Full reasoning model for search + execution | Cheaper model (e.g., Haiku) can handle selection |
+| Domain knowledge | Scattered across prompts | Centralized red flag → tool mapping |
+
+**Sub-agent Specification:**
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    Tool Selector Sub-agent                       │
+├─────────────────────────────────────────────────────────────────┤
+│  Invoked by: Simulator Agent (first action)                     │
+│  Model: Lighter model preferred (e.g., claude-haiku)            │
+│                                                                  │
+│  Inputs:                                                         │
+│    • red_flag: str (original description)                       │
+│    • contract_schema: dict (from Specifier)                     │
+│    • seeded_contract: dict (from Seeder)                        │
+│                                                                  │
+│  Tools:                                                          │
+│    • search_tool_catalog(query, tags, top_k)                    │
+│    • get_tool_spec(tool_id)                                     │
+│    • get_red_flag_hints(red_flag_type) ← optional taxonomy      │
+│                                                                  │
+│  Output:                                                         │
+│    tool_selection:                                               │
+│      selected_tool_ids: list[str]                               │
+│      execution_hints:                                            │
+│        - tool_id: str                                           │
+│          purpose: str          # why this tool                  │
+│          suggested_params: dict | null                          │
+│      rationale: str            # reasoning trace                │
+│                                                                  │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+**Simulator Execution Flow:**
+
+```
+Simulator Agent receives seeded_contract
+    │
+    ▼
+┌─────────────────────────────────────┐
+│ 1. Invoke Tool Selector sub-agent   │
+│    Input: red_flag + contracts      │
+│    Output: tool_selection           │
+└─────────────────────────────────────┘
+    │
+    ▼
+┌─────────────────────────────────────┐
+│ 2. load_tool_subset(tool_ids)       │
+│    Resolves dependencies            │
+│    Returns callable tools           │
+└─────────────────────────────────────┘
+    │
+    ▼
+┌─────────────────────────────────────┐
+│ 3. Execute simulation               │
+│    Uses only selected tools         │
+│    Follows execution_hints          │
+└─────────────────────────────────────┘
+    │
+    ▼
+Output: transactions + entities + metadata
+```
+
+**Golden Dataset Testing:**
+
+The Tool Selector is independently testable:
+
+```yaml
+# tests/golden/tool_selector/structuring.yaml
+input:
+  red_flag: "Multiple cash deposits under $10K within 5 days"
+  contract_schema:
+    primitives: [Transaction, Account, Entity]
+    network: {pattern_type: "aggregation", cardinality: "many-to-one"}
+expected:
+  selected_tool_ids:
+    must_include:
+      - create_entities
+      - create_accounts
+      - sample_distribution
+      - create_transaction
+    should_include_one_of:
+      - create_stack_pattern
+      - apply_temporal_pattern
+  rationale_contains: ["structuring", "threshold", "temporal"]
+```
 
 ---
 
@@ -366,9 +461,6 @@ interface SeededContract:
   network:
     topology: string
     params: dict
-  tool_selection:
-    selected_tool_ids: list[string]
-    rationale: string
 ```
 
 ### Simulator → Verifier
@@ -668,7 +760,8 @@ seeder_context:
 
 - [ ] Implement Specifier Deep Agent (human-in-the-loop + schema emission)
 - [ ] Implement Seeder Deep Agent (catalog search + distribution selection + feedback adjustment)
-- [ ] Implement Simulator Deep Agent (contract-driven execution + dynamic tool subset loading)
+- [ ] Implement Tool Selector Sub-agent (invoked by Simulator for tool selection)
+- [ ] Implement Simulator Deep Agent (invokes Tool Selector, then executes with selected tools)
 - [ ] Implement Verifier Deep Agent (hybrid deterministic validation + feedback generation)
 
 ### Phase 4: Workflow
@@ -685,6 +778,29 @@ seeder_context:
 - [ ] Add reproducibility tests (same seed/contract => same outputs)
 - [ ] Build canonical red-flag benchmark suite and metrics
 - [ ] Define expert review protocol for simulation quality
+
+- [ ] **Agent golden dataset tests**:
+  - [ ] Create `tests/golden/` with per-agent input/expected output pairs:
+
+    | Agent | Golden Inputs | Golden Outputs | Assertion Type |
+    |-------|--------------|----------------|----------------|
+    | Specifier | Red flag descriptions | Contract schemas | Semantic (structure + primitives) |
+    | Seeder | Contract schemas | Seeded contracts | Semantic (distribution families + params) |
+    | Tool Selector | Red flag + contracts | Tool selections | Set assertions (must_include, should_include_one_of) |
+    | Simulator | Seeded contracts + seed | Transactions + entities | Exact match (deterministic) |
+    | Verifier | Outputs + contracts | Validation results | Exact match (deterministic metrics) |
+
+  - [ ] Populate with 10-15 canonical cases per agent covering:
+    - Structuring (cash deposits under threshold)
+    - Layering (multi-hop fund movement)
+    - Fan-out / fan-in patterns
+    - Cycle / round-trip patterns
+    - Bipartite / stack typologies
+  - [ ] Implement test harness with:
+    - Exact assertions for deterministic outputs (Simulator tool results, Verifier metrics)
+    - Semantic assertions for LLM agents (schema structure, distribution family selection)
+    - Optional LLM response stubs for full determinism
+  - [ ] Add CI job for golden dataset regression detection
 
 ---
 
