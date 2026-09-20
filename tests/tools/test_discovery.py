@@ -32,6 +32,21 @@ def test_get_tool_spec_includes_provenance_metadata() -> None:
     assert spec["parity_level"] in {"contract", "partial", "full"}
 
 
+def test_get_tool_spec_raises_for_removed_diameter_tools() -> None:
+    with pytest.raises(KeyError):
+        get_tool_spec("compute_network_diameter")
+    with pytest.raises(KeyError):
+        get_tool_spec("track_diameter_over_time")
+
+
+def test_search_excludes_removed_diameter_tools() -> None:
+    hits = search_tool_catalog(query="diameter", top_k=10)
+    ids = {hit["tool_id"] for hit in hits}
+
+    assert "compute_network_diameter" not in ids
+    assert "track_diameter_over_time" not in ids
+
+
 
 def test_resolve_dependencies_returns_dependency_first_order() -> None:
     ordered = resolve_dependencies(["create_stack_pattern"])

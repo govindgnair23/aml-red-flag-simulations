@@ -23,3 +23,8 @@ def test_provenance_fields_present_for_reused_and_ported() -> None:
         if spec.implementation_mode in {"reused", "ported"}:
             assert spec.reference_path is not None
             assert spec.parity_level in {"contract", "partial", "full"}
+
+
+def test_diameter_monitoring_tools_are_not_agent_cataloged() -> None:
+    assert "compute_network_diameter" not in CATALOG
+    assert "track_diameter_over_time" not in CATALOG

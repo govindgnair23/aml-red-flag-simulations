@@ -35,6 +35,9 @@ Source policy for Phase 2 is explicit:
 - [x] (2026-02-27 00:06Z) Addressed post-review defects: aligned `generate_targeted_amount` to AMLSim `TargetedTransactionAmount` bounds and refreshed transaction IDs after temporal timestamp rewrites.
 - [x] (2026-02-27 00:07Z) Added regression tests in `tests/tools/test_patterns.py` and `tests/tools/test_transactions.py`; re-ran tool suite successfully.
 - [x] (2026-02-27 00:08Z) Re-ran full repository test suite after fixes to confirm no cross-module regressions.
+- [x] (2026-03-03 00:00Z) Removed `compute_network_diameter` and `track_diameter_over_time` from `src/tools/catalog.py` while keeping implementations in `src/tools/monitoring.py`.
+- [x] (2026-03-03 00:01Z) Added catalog/discovery guard tests to enforce non-exposure of removed diameter monitoring tools.
+- [x] (2026-03-03 00:02Z) Re-ran targeted and full test sequences for catalog-only removal validation.
 
 ## Surprises & Discoveries
 
@@ -52,6 +55,9 @@ Source policy for Phase 2 is explicit:
 
 - Observation: `apply_temporal_pattern` mutated content-addressed transaction timestamps without refreshing IDs, producing stale IDs.
   Evidence: a single transaction retained the same `id` before/after timestamp rewrite in local reproduction.
+
+- Observation: Diameter monitoring functions were implemented utility helpers but do not need to be agent-selectable in the active tool catalog.
+  Evidence: product-direction update requested catalog-only removal while retaining direct module tests/usage.
 
 ## Decision Log
 
@@ -99,6 +105,10 @@ Source policy for Phase 2 is explicit:
   Rationale: Transaction IDs are content-addressed hashes; mutating core fields without ID refresh violates identity consistency.
   Date/Author: 2026-02-27 / Codex
 
+- Decision: Keep `compute_network_diameter` and `track_diameter_over_time` in `src/tools/monitoring.py` but remove them from agent-exposed catalog entries.
+  Rationale: These are monitoring/analysis utilities and are out of scope for current agent tool selection, while still useful for direct/internal analysis.
+  Date/Author: 2026-03-03 / Codex
+
 ## Outcomes & Retrospective
 
 Phase 2 is implemented and validated.
@@ -123,12 +133,18 @@ Validation evidence:
 - Post-review regression check:
   - `uv run pytest -q tests/tools` → `50 passed in 0.91s`
   - `uv run pytest -q` → `57 passed in 1.10s`
+- Catalog-only monitoring exposure removal check:
+  - `uv run pytest -q tests/tools/test_catalog.py tests/tools/test_discovery.py tests/tools/test_registry.py` → `14 passed in 1.69s`
+  - `uv run pytest -q tests/tools/test_monitoring.py` → `3 passed in 0.82s`
+  - `uv run pytest -q tests/tools` → `53 passed in 1.40s`
+  - `uv run pytest -q` → `60 passed in 0.96s`
 
 Retrospective:
 
 - The references package import hazard was the only non-trivial integration surprise; file-path module loading resolved it cleanly.
 - Tier 2 AMLSim ports remain optional and deferred; Tier 1 required scope is complete and tested.
 - Post-review fixes tightened AMLSim parity in amount generation and enforced content-hash ID consistency after temporal rewrites.
+- Diameter monitoring capabilities remain available as module-level utilities, but are now intentionally excluded from agent discovery/catalog loading.
 
 ## Context and Orientation
 
