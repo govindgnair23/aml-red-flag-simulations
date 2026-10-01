@@ -11,9 +11,16 @@ The system synthesizes labeled **episodes** of transactions that verifiably cont
 
 Downstream systems see only the observable CSVs. The answer key is kept separately.
 
-## Two stages
+## Flow
 
 ```
+INTAKE: chat; planned, see Plans 003–004
+  red flags (text / advisory)
+    → Triage (typed decision): visible in transactions | visible with profile fields | not observable → excluded, with reason
+    → Draft cards + structured questions → user answers
+         card-level (what the red flag means) → card conditions
+         institution-level (what normal looks like) → institution profile (asked once, reused)
+
 STAGE A: once per red flag (offline, approved by a person)
   red flag text
     → Card author (LLM): conditions + thresholds + required fields + variation dimensions
@@ -23,8 +30,10 @@ STAGE A: once per red flag (offline, approved by a person)
     → Person approves detector → card + detector frozen and versioned in cards/
 
 STAGE B: per run
-  {approved cards, N episodes, targeted flags}
-    → Generator agent: one episode script per episode (customers, accounts, history, red-flag activity)
+  {approved cards, institution profile, N episodes, targeted flags}
+    → Compatibility (LLM / typed decision): coherent pairs/triples + probability
+    → Coverage allocator (deterministic): flags, combinations, variation settings → N episode slots
+    → Generator agent: one episode script per slot (customers, accounts, profile-driven history, red-flag activity)
     → World core: runs the script, enforces invariants, exports CSV + evidence tags
     → Run ALL approved detectors on each episode
          intended flags fired on the tagged evidence? unintended flags silent?
@@ -44,6 +53,10 @@ STAGE B: per run
 | Card / example / detector authors | LLM (Deep Agent) | Stage A authoring; each sees only what it must |
 | Generator agent | LLM (Deep Agent) | Stage B episode design and script writing |
 | Scorer | Deterministic Python | Recall per flag and per variation dimension; investigator precision/recall/F1 |
+| Institution profile | Data (YAML) | What normal looks like per customer segment (amount/frequency distributions, balances); referenced by card conditions and history generation |
+| Decision interface | Python protocol | Typed question in → answer + probability out; used for triage, compatibility and chat flow; backend: frontier model's structured output (Jev under evaluation) |
+| Coverage allocator | Deterministic Python | Assigns flags, combinations and variation settings to N episodes under coverage constraints |
+| Chat adapter | UI layer | Renders structured questions and results; AG-UI / A2UI adapters; the core never depends on it |
 
 ## Contracts
 
@@ -64,6 +77,10 @@ conditions:
     text: "At least 3 such deposits"
   - id: c4
     text: "Within 5 days, same customer, possibly across accounts"
+# Conditions may reference institution profile parameters, e.g. for a
+# deviation-from-baseline card:
+#   rule: "monthly_cash > profile.retail.monthly_cash.mean + k * profile.retail.monthly_cash.sd"
+#   params: {k: {range: [2, 4]}}
 required_fields: [transactions.channel, transactions.amount, accounts.customer_id]
 variation_dimensions:
   - {name: n_deposits, range: [3, 8]}

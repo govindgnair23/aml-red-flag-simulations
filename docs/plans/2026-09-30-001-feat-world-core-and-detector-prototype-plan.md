@@ -207,10 +207,11 @@ write review.md; status stays conditions_approved until a person marks detector_
 - Create: `cards/rf_cash_structuring/card.yaml`, `cards/rf_funnel_account/card.yaml`
 - Test: `tests/cards/test_card_schema.py`
 
-**Approach:** Use dataclasses or pydantic (pick whichever is already available after Unit 1, and avoid adding a dependency only for this). Validate that condition IDs are unique and that `required_fields` reference real export columns. Track `status` and `version`.
+**Approach:** Use dataclasses or pydantic (pick whichever is already available after Unit 1, and avoid adding a dependency only for this). Validate that condition IDs are unique and that `required_fields` reference real export columns. Track `status` and `version`. Allow conditions to reference institution profile parameters (`profile.<segment>.<stat>`, R19) and to declare their own tunable `params` with ranges. The full profile schema comes in Plan 003. Here, the loader only needs to parse and preserve these references. Neither prototype card needs them.
 
 **Test scenarios:**
 - Both cards load
+- A condition with a `profile.*` reference and `params` round-trips through the loader
 - A duplicate condition ID is rejected
 - A required field that is not an export column is rejected
 
