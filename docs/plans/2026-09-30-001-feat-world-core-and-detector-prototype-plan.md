@@ -1,0 +1,331 @@
+---
+title: "feat: World core and Stage A detector prototype"
+type: feat
+status: active
+date: 2026-09-30
+origin: docs/brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md
+---
+
+# feat: World core and Stage A detector prototype
+
+## Overview
+
+Build the deterministic world core and the Stage A pipeline (card → examples → detector → review report) for two real red flags. This tests the riskiest assumption first: that a frontier model, given approved conditions, writes detectors that pass mechanically derived near-miss tests. Stage B (generator agent, episodes, answer key, scoring) is a follow-up plan that builds on this slice.
+
+## Problem Frame
+
+See the origin document. The previous four-agent pipeline is archived. Its tool library is superseded because frontier models write pattern and detection logic directly. What must be deterministic is the world (balances, ordering, schema, leak-free export) and the harness that runs and validates detectors.
+
+## Requirements Trace
+
+- R1, R2. Card schema with conditions, required fields and variation dimensions; approval status
+- R3. Sandboxed detector over DuckDB returning `Hit`s with evidence
+- R4. Positive and per-condition near-miss examples, written apart from the detector
+- R5. Review report to support human sign-off; frozen, versioned detectors
+- R7, R8. World core with KYC, accounts, opening balances, history, invariants
+- R11. Script + seed reproducibility
+- R12. Observable CSV layout (examples are exported in it)
+
+## Scope Boundaries
+
+- No generator agent, multi-flag episodes, answer key or scorer. These belong to the Stage B plan.
+- No institution-specific calibration.
+- Two cards only: `rf_cash_structuring` and `rf_funnel_account` (FinCEN FIN-2014-A005).
+
+## Context & Research
+
+### Relevant Code and Patterns
+
+- `src/tools/seeding.py`: keep. It has the seed derivation used for script + seed reproducibility. Move it into the new package.
+- `tests/tools/test_seeding.py`: keep and move alongside.
+- All other `src/` modules and their tests are superseded (Unit 0).
+- `docs/archive/red_flag_data_model.md`: useful field ideas (Persona, Jurisdiction) for the customer/account columns. Historical only.
+
+### External References
+
+- FinCEN Advisory FIN-2014-A005 (funnel accounts); 31 CFR 1010.311 / 1010.314 (CTR threshold and structuring)
+- LangChain Deep Agents docs (fetch via context7 during Unit 7)
+
+## Key Technical Decisions
+
+- **Package `src/redflag_sim/`**, installed by `uv` as a proper package (replaces the `src.` import hack in `tests/conftest.py`).
+- **DuckDB in memory per detector run**: CSVs are loaded as `customers`, `accounts`, `transactions`, and the detector gets a connection.
+- **Sandbox v1 = subprocess**: `python -I` with a wall-clock timeout, a scratch working directory, read-only inputs, and an import allowlist (duckdb, pandas, numpy, networkx, stdlib) enforced by a small import hook. Good enough for model-written code on a dev machine. Revisit before running untrusted inputs.
+- **Examples are scripts against the world core**: the example author writes Python that uses `World`, not raw CSV. Examples therefore inherit the invariants and are reproducible like episodes.
+- **The detector author gets only the card plus the failing example's name and the condition it targets.** It never gets example contents beyond what a failure message says. This keeps detector and examples separate (the isolation rules in `docs/architecture.md`).
+
+## Open Questions
+
+### Resolved During Planning
+
+- Graph vs tables: tables are canonical; networkx graphs are built inside detectors when needed.
+- Who writes near-misses: an LLM call separate from the detector author, one per condition. Mechanical mutation is a possible later optimization.
+
+### Deferred to Implementation
+
+- The exact transaction `code` list: start with about 15 codes (CASH_DEPOSIT, CASH_WITHDRAWAL, WIRE_IN, WIRE_OUT, ACH_CREDIT, ACH_DEBIT, CARD_PURCHASE, CHECK_DEPOSIT, P2P_IN, P2P_OUT, PAYROLL, BILL_PAY, ATM_WITHDRAWAL, INTERNAL_TRANSFER_IN/OUT) and extend as cards need.
+- Whether to use the Deep Agents built-in sandbox backend or our subprocess runner as its execute tool.
+
+## High-Level Technical Design
+
+> *Directional guidance for review, not implementation specification.*
+
+```
+cards/rf_cash_structuring/
+  card.yaml                 # R1; status: conditions_approved
+  examples/positive.py      # written by the example author against World
+  examples/near_miss_c2.py  # breaks condition c2 only
+  detector.sql | detector.py
+  review.md                 # generated: conditions, detector, pass/fail table
+
+src/redflag_sim/
+  seeding.py
+  world/   core.py (World, Customer, Account, post), codes.py, export.py
+  cards/   schema.py (Card, Condition, VariationDimension), load.py
+  sandbox/ runner.py (run_script, run_detector with timeout + import allowlist)
+  detect/  hit.py, runner.py (DuckDB load, execute detector, normalize hits)
+  stage_a/ authors.py (Deep Agent wrappers), pipeline.py (CLI entry)
+```
+
+Stage A loop for one card:
+
+```
+examples = example_author(card)               # one positive + one per condition
+for attempt in 1..K:
+    detector = detector_author(card, failures)
+    results = [run_detector(detector, export(run_script(ex))) for ex in examples]
+    failures = [r for r in results if r.fired != r.expected]
+    if not failures: break
+write review.md; status stays conditions_approved until a person marks detector_approved
+```
+
+## Implementation Units
+
+- [ ] **Unit 0: Remove superseded modules**
+
+**Goal:** Delete the archived design's code so the tree reflects the new architecture.
+
+**Requirements:** n/a (cleanup)
+
+**Dependencies:** None
+
+**Files:**
+- Delete: `src/tools/{catalog,discovery,registry,patterns,scheduling,monitoring,networks,reference_loader,io,validation,transactions,entities,distributions}.py`, `src/agents/`, `src/prompts/`, `src/schemas/`, `src/workflow/`, `src/ontology/`, `src/config.py`, `main.py`
+- Delete: matching tests in `tests/tools/`, `tests/agents/`, `tests/workflow/`
+- Keep: `src/tools/seeding.py`, `tests/tools/test_seeding.py`
+
+**Approach:** One commit, `Remove superseded four-agent tool library`. Git history keeps the old code.
+
+**Verification:** `uv run pytest` runs only the seeding tests and they pass.
+
+- [ ] **Unit 1: Package layout and dependencies**
+
+**Goal:** Proper `redflag_sim` package with the new dependencies.
+
+**Requirements:** foundation
+
+**Dependencies:** Unit 0
+
+**Files:**
+- Modify: `pyproject.toml` (add build backend and package; add `duckdb`, `pyyaml`; drop `langgraph` and `scipy` if unused; dev: `pytest`, `ruff`)
+- Create: `src/redflag_sim/__init__.py`; move `seeding.py` there
+- Modify: `tests/conftest.py` (remove the `sys.path` hack); move the seeding test to `tests/test_seeding.py`
+
+**Test scenarios:**
+- Seeding tests pass when importing from `redflag_sim.seeding`
+
+**Verification:** `uv sync && uv run pytest && uv run ruff check .` all pass.
+
+- [ ] **Unit 2: World core**
+
+**Goal:** A deterministic in-memory world that enforces the invariants.
+
+**Requirements:** R7, R8, R11
+
+**Dependencies:** Unit 1
+
+**Files:**
+- Create: `src/redflag_sim/world/core.py`, `src/redflag_sim/world/codes.py`
+- Test: `tests/world/test_world_invariants.py`, `tests/world/test_world_determinism.py`
+
+**Approach:**
+- `World(seed)` holds customers, accounts and an append-only ledger.
+- `add_customer(...)` and `open_account(customer, opened, opening_balance, ...)`. Opening the account posts an opening-balance entry.
+- `post(account, direction, code, amount, ts, counterparty=..., evidence=False)` validates:
+  - the code is known and consistent with the direction/channel
+  - the amount is greater than 0 and is quantized to cents
+  - `ts` is not before the account was opened
+  - the running balance stays at or above 0 (`allow_overdraft` is an explicit per-account opt-in)
+- `transfer(src, dst, ...)` posts a matching debit/credit pair with the same timestamp.
+- IDs are drawn from the seeded RNG as opaque tokens. Names come from seeded Faker.
+- Helpers: `generate_history(account, profile, start, end)` for ordinary activity (payroll, rent, card spend), with realistic time of day.
+
+**Execution note:** Test-first. The invariants are the point of this unit.
+
+**Test scenarios:**
+- Overdraft rejected; allowed when the account opts in
+- Posting before the account's open date rejected
+- Amount 9999.999 stored as 9999.99 or 10000.00 per the documented rounding rule
+- Unknown code rejected
+- `transfer` keeps total balance across the two accounts unchanged
+- Same seed and same calls give identical ledgers and IDs; a different seed gives different IDs
+- History for a salaried profile has about 2 payroll credits per month and no unintended balance violations
+
+**Verification:** World tests pass. A 180-day history for 3 customers builds in under 1 second.
+
+- [ ] **Unit 3: CSV export with evidence separation**
+
+**Goal:** Export the observable CSVs plus a separate evidence file.
+
+**Requirements:** R8, R12
+
+**Dependencies:** Unit 2
+
+**Files:**
+- Create: `src/redflag_sim/world/export.py`
+- Test: `tests/world/test_export.py`
+
+**Approach:** `export(world, out_dir)` writes `customers.csv`, `accounts.csv`, `transactions.csv` with fixed column order, plus `evidence.csv` (txn_ids tagged as evidence). Nothing else about evidence or roles reaches the observable files.
+
+**Test scenarios:**
+- Observable CSVs contain no column or value that matches an evidence tag or role label
+- Re-export of the same world gives byte-identical files
+- Column sets match `docs/architecture.md` (update the doc if the columns change)
+
+**Verification:** Export tests pass. Files load in DuckDB with the expected types.
+
+- [ ] **Unit 4: Card schema and the two hand-written cards**
+
+**Goal:** A typed card model and the first two cards, with conditions ready for human approval.
+
+**Requirements:** R1, R2
+
+**Dependencies:** Unit 1
+
+**Files:**
+- Create: `src/redflag_sim/cards/schema.py`, `src/redflag_sim/cards/load.py`
+- Create: `cards/rf_cash_structuring/card.yaml`, `cards/rf_funnel_account/card.yaml`
+- Test: `tests/cards/test_card_schema.py`
+
+**Approach:** Use dataclasses or pydantic (pick whichever is already available after Unit 1, and avoid adding a dependency only for this). Validate that condition IDs are unique and that `required_fields` reference real export columns. Track `status` and `version`.
+
+**Test scenarios:**
+- Both cards load
+- A duplicate condition ID is rejected
+- A required field that is not an export column is rejected
+
+**Verification:** Cards load. The user approves both conditions lists (status `conditions_approved`).
+
+- [ ] **Unit 5: Sandbox runner**
+
+**Goal:** Run model-written scripts and detectors safely enough for local development.
+
+**Requirements:** R3
+
+**Dependencies:** Unit 1
+
+**Files:**
+- Create: `src/redflag_sim/sandbox/runner.py`
+- Test: `tests/sandbox/test_runner.py`
+
+**Approach:** Run the subprocess with `python -I`, a timeout, and a scratch cwd. An import-allowlist hook is injected through a bootstrap module. Inputs and outputs pass through files; stdout and stderr are captured and returned as a structured result.
+
+**Test scenarios:**
+- A script that loops forever is killed at the timeout
+- `import socket` / `import subprocess` is blocked with a clear error
+- An allowed script's output file is returned
+- An exception's traceback is surfaced in the result
+
+**Verification:** Runner tests pass.
+
+- [ ] **Unit 6: Detector runner and Hit**
+
+**Goal:** Execute a detector against exported CSVs and normalize the hits.
+
+**Requirements:** R3
+
+**Dependencies:** Units 3, 5
+
+**Files:**
+- Create: `src/redflag_sim/detect/hit.py`, `src/redflag_sim/detect/runner.py`
+- Test: `tests/detect/test_detector_runner.py`
+
+**Approach:**
+- `.sql` detectors: run in DuckDB. They must return the columns of `Hit`.
+- `.py` detectors: define `detect(con) -> list[dict]`.
+
+Both run inside the sandbox. `fired` means at least one hit. Also report whether the hits cover the example's evidence transaction IDs.
+
+**Test scenarios:**
+- A hand-written structuring SQL detector fires on a hand-built positive world and not on a 2-deposit world
+- A detector returning malformed rows produces a clear validation error
+- A Python detector using networkx works under the allowlist
+
+**Verification:** Detector runner tests pass.
+
+- [ ] **Unit 7: Stage A authors (Deep Agents)**
+
+**Goal:** LLM authors for examples and detectors, with isolation enforced by what each one receives.
+
+**Requirements:** R3, R4
+
+**Dependencies:** Units 4–6
+
+**Files:**
+- Create: `src/redflag_sim/stage_a/authors.py`, `src/redflag_sim/stage_a/prompts/{example_author,detector_author}.md`
+- Test: `tests/stage_a/test_authors_offline.py` (fake model; checks inputs and outputs, not model quality)
+
+**Approach:**
+- Example author: input is the card plus the `World` API reference. Output is `examples/positive.py` and one `examples/near_miss_<cond>.py` per condition. Each script declares its expected outcome and the condition it breaks.
+- Detector author: input is the card plus a list of failures from previous attempts (example name, expected vs actual, the condition targeted). Output is `detector.sql` or `detector.py`.
+- Both run as Deep Agents with a filesystem scoped to the card directory and a sandbox `execute` tool. Use a frontier Claude model (configurable via env).
+
+**Test scenarios:**
+- With a fake model, the detector author's prompt never includes example file contents
+- An example script that breaks a world invariant is reported back to the example author as an error, not silently dropped
+
+**Verification:** Offline tests pass. One live run per card completes.
+
+- [ ] **Unit 8: Stage A pipeline and review report**
+
+**Goal:** One command takes a card from `conditions_approved` to a review-ready detector.
+
+**Requirements:** R4, R5
+
+**Dependencies:** Unit 7
+
+**Files:**
+- Create: `src/redflag_sim/stage_a/pipeline.py` (CLI: `uv run redflag-sim stage-a cards/<id>`)
+- Create: `cards/<id>/review.md` (generated)
+- Test: `tests/stage_a/test_pipeline_offline.py`
+
+**Approach:** Run the loop in the High-Level Technical Design with K = 3 detector attempts. `review.md` contains:
+- the card's conditions
+- the detector source
+- a pass/fail table per example
+- the number of attempts used
+
+A person sets `status: detector_approved` and bumps `detector_version`.
+
+**Test scenarios:**
+- With a fake detector that ignores the time window, the `near_miss_c4` failure is reported and fed into the next attempt
+- The loop stops after K attempts and marks the card `needs_attention`
+
+**Verification:** Live runs for both cards produce `review.md`. Record the results (attempts, failures caught) in the plan and as a `docs/solutions/` entry.
+
+## Success Metrics
+
+- Both cards reach `detector_approved` within 3 detector attempts each.
+- At least one near-miss catches a real detector mistake during development. This shows the guard is worth having; if none ever does, reconsider whether it's needed.
+
+## Risks & Dependencies
+
+- **Model writes examples that don't actually break the targeted condition**: the world core keeps them realistic, but not correct. Mitigation: each near-miss script must state which condition it breaks, and the review report shows this for the person to check.
+- **Sandbox escape**: the subprocess plus import hook is not a security boundary. Acceptable for local development with our own prompts. It must be revisited before any multi-user use.
+- **Funnel-account detection needs geography/branch semantics**: `accounts.branch_id` and `transactions.branch_id` with a branch→region mapping may be needed. Add them to the export in Unit 3 if the card requires it.
+
+## Sources & References
+
+- **Origin document:** [docs/brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md](../brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md)
+- Architecture: [docs/architecture.md](../architecture.md)
+- Archived design: [docs/archive/](../archive/)

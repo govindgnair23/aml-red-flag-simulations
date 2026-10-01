@@ -1,0 +1,117 @@
+# Architecture
+
+This is the canonical description of the system. Requirements and their rationale live in [docs/brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md](brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md). The previous four-agent design is archived in [docs/archive/](archive/) and is historical only.
+
+## Purpose
+
+The system synthesizes labeled **episodes** of transactions that verifiably contain known AML red flags. They are used to:
+
+1. Let an institution measure whether its transaction monitoring system (TMS) detects each red flag (recall).
+2. Measure whether an AI investigator can name the red flags present in an episode, out of a list of candidates.
+
+Downstream systems see only the observable CSVs. The answer key is kept separately.
+
+## Two stages
+
+```
+STAGE A: once per red flag (offline, approved by a person)
+  red flag text
+    → Card author (LLM): conditions + thresholds + required fields + variation dimensions
+    → Person approves conditions
+    → Example author (LLM, separate call): 1 positive + 1 near-miss per condition, written against the world core
+    → Detector author (LLM, sandbox): detect() from the card only; iterates until the examples pass
+    → Person approves detector → card + detector frozen and versioned in cards/
+
+STAGE B: per run
+  {approved cards, N episodes, targeted flags}
+    → Generator agent: one episode script per episode (customers, accounts, history, red-flag activity)
+    → World core: runs the script, enforces invariants, exports CSV + evidence tags
+    → Run ALL approved detectors on each episode
+         intended flags fired on the tagged evidence? unintended flags silent?
+         no → specific failure back to generator (bounded repair)
+    → Export: observable CSVs + answer key
+    → Scorer (later): TMS alerts or investigator output vs answer key
+```
+
+## Components
+
+| Component | Kind | Responsibility |
+|---|---|---|
+| Red flag card | Data (YAML) | Source wording, conditions, required fields, variation dimensions, versions |
+| World core | Deterministic Python | Customers, accounts, balances, transaction posting, invariants, CSV export, evidence tags |
+| Sandbox runner | Deterministic Python | Runs model-written scripts/detectors in a subprocess with a timeout and limited imports |
+| Detector runner | Deterministic Python | Loads CSVs into DuckDB, runs detectors, returns `Hit` records |
+| Card / example / detector authors | LLM (Deep Agent) | Stage A authoring; each sees only what it must |
+| Generator agent | LLM (Deep Agent) | Stage B episode design and script writing |
+| Scorer | Deterministic Python | Recall per flag and per variation dimension; investigator precision/recall/F1 |
+
+## Contracts
+
+### Red flag card (sketch)
+
+```yaml
+id: rf_cash_structuring
+version: 1
+source: {document: "FinCEN ...", citation: "...", text: "..."}
+conditions:
+  - id: c1
+    text: "Cash deposits"
+    rule: "channel = CASH and direction = credit"
+  - id: c2
+    text: "Each deposit just under the CTR threshold"
+    rule: "8000 <= amount < 10000"
+  - id: c3
+    text: "At least 3 such deposits"
+  - id: c4
+    text: "Within 5 days, same customer, possibly across accounts"
+required_fields: [transactions.channel, transactions.amount, accounts.customer_id]
+variation_dimensions:
+  - {name: n_deposits, range: [3, 8]}
+  - {name: window_days, range: [1, 5]}
+  - {name: n_accounts, range: [1, 3]}
+  - {name: n_branches, range: [1, 4]}
+status: draft | conditions_approved | detector_approved
+```
+
+### Detector interface
+
+```python
+def detect(con: duckdb.DuckDBPyConnection) -> list[Hit]:
+    """Tables available: customers, accounts, transactions."""
+
+Hit = {flag_id, customer_ids, account_ids, txn_ids, window_start, window_end, explanation}
+```
+
+Detectors default to SQL. Network patterns that need time-ordered paths may use Python and networkx, building the graph from the `transactions` table.
+
+### Observable output (CSV)
+
+- `customers.csv`: customer_id, type, name, occupation_or_industry, onboarded_date, country, expected_monthly_volume
+- `accounts.csv`: account_id, customer_id, product, opened_date, opening_balance, currency, branch_id
+- `transactions.csv`: txn_id, account_id, ts, direction, amount, currency, code, channel, counterparty_name, counterparty_account, counterparty_country, branch_id, memo
+
+The exact columns are fixed by the first plan. IDs are meaningless, and no column encodes a typology or label.
+
+### Answer key (CSV, never shared with the system under test)
+
+- `answer_key.csv`: episode_id, flag_id, card_version, detector_version, evidence_txn_ids, account_ids, variation_settings (JSON)
+- `episodes.csv`: episode_id, customer_ids, window_start, window_end, script_path, seed
+
+## Isolation rules
+
+- The detector author sees the card only, never generated episodes.
+- The example author sees the card only, never the detector code.
+- The generator sees cards and detector *results* (which flag fired or didn't, which condition failed), never detector code.
+- Evidence tags exist only in the answer key, never in the observable CSVs.
+
+## Reproducibility
+
+- An episode is its saved script plus a seed derived from `seeding.derive_effective_seed`. Rerunning the script yields identical CSVs.
+- Cards and detectors are versioned, and the answer key records which versions validated each episode.
+
+## Technology
+
+- Python 3.13, managed with `uv`
+- LangChain Deep Agents (filesystem plus code-execution tools) for the authoring and generator agents
+- DuckDB for detectors, pandas for export, networkx for graph detectors, Faker for names
+- Frontier Claude model via `langchain-anthropic`
