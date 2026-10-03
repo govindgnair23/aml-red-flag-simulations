@@ -39,7 +39,7 @@ from redflag_sim.world.export import export
 PROMPTS = Path(__file__).with_name("prompts")
 MODEL_ENV = "REDFLAG_SIM_MODEL"
 #: Default OpenAI model; override with REDFLAG_SIM_MODEL.
-DEFAULT_MODEL = "gpt-5"
+DEFAULT_MODEL = "gpt-6.1-sol"
 DETECTOR_FILES = ("detector.sql", "detector.py")
 
 
