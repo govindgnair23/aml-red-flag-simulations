@@ -70,6 +70,8 @@ See the origin document. The previous four-agent pipeline is archived. Its tool 
 - Author filesystems: each author gets its own virtual-mode workspace instead of the card directory. Scoping the detector author to the card directory would let it read `examples/`, which breaks isolation. The pipeline copies outputs into the card directory.
 - Geography: the observable export gained `branches.csv` (branch_id, city, state, country) for the funnel-account card.
 - Cards use dataclasses (no new dependency).
+- Near-misses cannot always break exactly one condition: the live funnel run showed that c2–c4 count only out-of-area deposits, so breaking c1 breaks them too (structuring c3/c4 likewise depend on c1/c2). Decision (user, 2026-10-03): conditions declare `depends_on`; a near-miss may also break its condition's dependents.
+- The OpenAI authors use the Responses API: reasoning models reject function tools on chat completions.
 
 ### Deferred to Implementation
 

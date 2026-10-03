@@ -26,7 +26,7 @@ The intended product is a chat interface with the agent behind it. The user past
   - **variation dimensions** with ranges, i.e. the ways the red flag can legitimately appear
 - R2. A person approves each card's conditions before the card is used. This is the main point where human judgment enters, and it is reused across all runs.
 - R3. Each card has a **detector**: code written by a frontier model in a sandbox. It defaults to DuckDB SQL over the exported tables, and uses Python with networkx for time-ordered graph patterns. It returns hits that carry evidence: customer IDs, account IDs, transaction IDs, time window and an explanation.
-- R4. A detector is validated against examples built for its card: one positive example, plus one **near-miss** per condition that breaks that single condition. A separate model call writes these examples and never sees the detector code. The detector must fire on the positive and on none of the near-misses.
+- R4. A detector is validated against examples built for its card: one positive example, plus one **near-miss** per condition that breaks that single condition (and, where unavoidable, the conditions defined on top of it; see `depends_on` in the architecture). A separate model call writes these examples and never sees the detector code. The detector must fire on the positive and on none of the near-misses.
 - R5. A person signs off on a detector (code plus the pass/fail table across examples). Approved cards and detectors are then frozen and versioned.
 
 **Episode generation (Stage B: per run)**

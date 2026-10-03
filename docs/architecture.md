@@ -25,7 +25,7 @@ STAGE A: once per red flag (offline, approved by a person)
   red flag text
     → Card author (LLM): conditions + thresholds + required fields + variation dimensions
     → Person approves conditions
-    → Example author (LLM, separate call): 1 positive + 1 near-miss per condition, written against the world core
+    → Example author (LLM, separate call): 1 positive + 1 near-miss per condition (breaking it, and at most the conditions that depend on it), written against the world core
     → Detector author (LLM, sandbox): detect() from the card only; iterates until the examples pass
     → Person approves detector → card + detector frozen and versioned in cards/
 
@@ -75,8 +75,10 @@ conditions:
     rule: "8000 <= amount < 10000"
   - id: c3
     text: "At least 3 such deposits"
+    depends_on: [c1, c2]   # counts only deposits meeting c1 and c2
   - id: c4
     text: "Within 5 days, same customer, possibly across accounts"
+    depends_on: [c1, c2]
 # Conditions may reference institution profile parameters, e.g. for a
 # deviation-from-baseline card:
 #   rule: "monthly_cash > profile.retail.monthly_cash.mean + k * profile.retail.monthly_cash.sd"
@@ -165,6 +167,7 @@ export(world, out_dir)   # redflag_sim.world.export
 
 - `uv run redflag-sim stage-a cards/<flag_id> [--reuse-examples] [--detector-attempts 3]` runs `run_stage_a`. Work files go to `runtime/stage_a/<flag_id>/`. Outputs installed in the card directory are `examples/*.py`, `detector.sql|py` and `review.md`. A card that still fails after the last attempt is set to `needs_attention`.
 - **Example contract.** Each `examples/<name>.py` defines `EXPECTED` (`"fire"` or `"silent"`), `BREAKS` (`None` or a condition ID), `DESCRIPTION` and `build() -> World`. `positive.py` must fire and must tag evidence; `near_miss_<cond>.py` must be silent. Examples run in the sandbox and are exported like episodes.
+- **Condition dependencies.** A condition may declare `depends_on` (earlier condition IDs) when it is defined on top of them, e.g. "at least 4 *out-of-area* deposits" depends on the out-of-area condition. The near-miss for a condition must keep every other condition true except its (transitive) dependents, which may also fail. Without this, filter-style conditions cannot be broken in isolation.
 - **Pass rule.** The positive passes when the detector fires and its hits cite every evidence `txn_id`. A near-miss passes when the detector is silent. A detector error fails the example.
 - **Authors** are Deep Agents (`create_deep_agent`). Each works in its own `FilesystemBackend(virtual_mode=True)` workspace containing only `card.yaml` and its own output, never the card directory. Code runs through narrow sandbox tools instead of a shell: `run_example` for the example author, and `check_detector` for the detector author, which runs the detector on a background world of ordinary activity.
 - **Failure feedback** to the detector author is the example name, expected vs actual outcome, the condition the near-miss targets and an error message if there was one. It never includes example contents.
