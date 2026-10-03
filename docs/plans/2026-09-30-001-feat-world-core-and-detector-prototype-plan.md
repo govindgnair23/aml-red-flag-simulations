@@ -63,6 +63,14 @@ See the origin document. The previous four-agent pipeline is archived. Its tool 
 - Graph vs tables: tables are canonical; networkx graphs are built inside detectors when needed.
 - Who writes near-misses: an LLM call separate from the detector author, one per condition. Mechanical mutation is a possible later optimization.
 
+### Resolved During Implementation
+
+- Transaction codes: the 15 listed below, in `redflag_sim/world/codes.py`. Teller cash is the only branch channel.
+- Sandbox for Deep Agents: we use our subprocess runner, not a Deep Agents sandbox backend. It is exposed as narrow tools (`run_example`, `check_detector`) rather than a shell `execute`.
+- Author filesystems: each author gets its own virtual-mode workspace instead of the card directory. Scoping the detector author to the card directory would let it read `examples/`, which breaks isolation. The pipeline copies outputs into the card directory.
+- Geography: the observable export gained `branches.csv` (branch_id, city, state, country) for the funnel-account card.
+- Cards use dataclasses (no new dependency).
+
 ### Deferred to Implementation
 
 - The exact transaction `code` list: start with about 15 codes (CASH_DEPOSIT, CASH_WITHDRAWAL, WIRE_IN, WIRE_OUT, ACH_CREDIT, ACH_DEBIT, CARD_PURCHASE, CHECK_DEPOSIT, P2P_IN, P2P_OUT, PAYROLL, BILL_PAY, ATM_WITHDRAWAL, INTERNAL_TRANSFER_IN/OUT) and extend as cards need.

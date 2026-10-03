@@ -158,8 +158,17 @@ world.intervene(
     rule=CashDeposits(count=4, amount=Uniform(9_000, 9_900), channel="CASH"),
     evidence=True,
 )
-world.export(out_dir)
+export(world, out_dir)   # redflag_sim.world.export
 ```
+
+## Stage A implementation (`redflag_sim.stage_a`)
+
+- `uv run redflag-sim stage-a cards/<flag_id> [--reuse-examples] [--detector-attempts 3]` runs `run_stage_a`. Work files go to `runtime/stage_a/<flag_id>/`. Outputs installed in the card directory are `examples/*.py`, `detector.sql|py` and `review.md`. A card that still fails after the last attempt is set to `needs_attention`.
+- **Example contract.** Each `examples/<name>.py` defines `EXPECTED` (`"fire"` or `"silent"`), `BREAKS` (`None` or a condition ID), `DESCRIPTION` and `build() -> World`. `positive.py` must fire and must tag evidence; `near_miss_<cond>.py` must be silent. Examples run in the sandbox and are exported like episodes.
+- **Pass rule.** The positive passes when the detector fires and its hits cite every evidence `txn_id`. A near-miss passes when the detector is silent. A detector error fails the example.
+- **Authors** are Deep Agents (`create_deep_agent`). Each works in its own `FilesystemBackend(virtual_mode=True)` workspace containing only `card.yaml` and its own output, never the card directory. Code runs through narrow sandbox tools instead of a shell: `run_example` for the example author, and `check_detector` for the detector author, which runs the detector on a background world of ordinary activity.
+- **Failure feedback** to the detector author is the example name, expected vs actual outcome, the condition the near-miss targets and an error message if there was one. It never includes example contents.
+- `review.md` lists the conditions, a pass/fail table, each near-miss's transaction diff against the positive (which should be confined to the intervention window), the detector source and the attempt history.
 
 ## Isolation rules
 
