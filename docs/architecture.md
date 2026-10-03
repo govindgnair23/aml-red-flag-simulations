@@ -121,6 +121,15 @@ The exact columns are fixed by the first plan. IDs are meaningless, and no colum
 - **Named draws.** Every random choice has a name (`<customer>/<period>/<rule>/<field>`), and its value is derived from the world seed plus that name, never from a shared sequential generator. Rerunning with a different intervention leaves every draw outside it identical.
 - **Counterfactual replay.** Same seed, same normal model, one intervention changed (e.g. a 9-day window instead of 5). This gives a near-miss that differs from the positive only in the targeted condition.
 
+### World core API and invariants (`redflag_sim.world`)
+
+- `World(seed)`; `add_customer(occupation=, onboarded=, type=, name=, country=, expected_monthly_volume=, segment=)`; `open_account(customer, opened=, opening_balance=, product=, branch_id=, allow_overdraft=)`; `post(account, direction, code, amount, ts, key=, counterparty_*=, branch_id=, memo=, evidence=)`; `transfer(src, dst, amount, ts, ...)`; `build()`; `balance(account)`; `draw(name, dist)`.
+- Postings are validated when made (known code, direction matches code, amount > 0 after rounding, not before the account opened, teller cash only Mon–Sat 08:00–18:00 at a known branch) and applied in `(ts, key)` order on `build()`, where running balances must stay ≥ 0 unless the account opted into overdraft.
+- Amounts are `Decimal`, rounded half up to cents (9999.995 → 10000.00).
+- The opening balance is the account's starting balance, not a transaction row.
+- Each posting has a `key` (its draw scope); its `txn_id` is a named draw of that key, so a posting keeps its ID under counterfactual replay. Customer, account and branch IDs are opaque tokens from named draws; names come from Faker seeded per named draw.
+- The branch network is fixed (`BRANCH_LOCATIONS`, city/state); branch IDs are drawn per world.
+
 Sketch of an episode script:
 
 ```python

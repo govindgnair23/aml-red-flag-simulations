@@ -139,7 +139,7 @@ write review.md; status stays conditions_approved until a person marks detector_
 
 **Verification:** `uv sync && uv run pytest && uv run ruff check .` all pass.
 
-- [ ] **Unit 2: World core**
+- [x] **Unit 2: World core**
 
 **Goal:** A deterministic in-memory world that enforces the invariants, with all randomness coming from named draws.
 
