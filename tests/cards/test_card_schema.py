@@ -122,3 +122,30 @@ def test_set_status_changes_only_the_status_line(tmp_path: Path) -> None:
     assert card.status == "needs_attention"
     changed = [(a, b) for a, b in zip(original.splitlines(), path.read_text().splitlines(), strict=True) if a != b]
     assert changed == [("status: conditions_approved", "status: needs_attention")]
+
+
+def test_depends_on_round_trips_and_gives_transitive_dependents(tmp_path: Path) -> None:
+    data = dict(MINIMAL)
+    data["conditions"] = [
+        {"id": "c1", "text": "a"},
+        {"id": "c2", "text": "b", "depends_on": ["c1"]},
+        {"id": "c3", "text": "c", "depends_on": ["c2"]},
+        {"id": "c4", "text": "d"},
+    ]
+    card = load_card(_write(tmp_path, data))
+
+    assert card.condition("c2").depends_on == ("c1",)
+    assert card.dependents("c1") == ("c2", "c3")
+    assert card.dependents("c4") == ()
+    out = tmp_path / "again.yaml"
+    dump_card(card, out)
+    assert load_card(out) == card
+
+
+@pytest.mark.parametrize("deps", [["c9"], ["c2"]])
+def test_depends_on_must_name_an_earlier_condition(tmp_path: Path, deps: list[str]) -> None:
+    data = dict(MINIMAL)
+    data["conditions"] = [{"id": "c1", "text": "a", "depends_on": deps}, {"id": "c2", "text": "b"}]
+
+    with pytest.raises(CardError, match="depends_on"):
+        load_card(_write(tmp_path, data))

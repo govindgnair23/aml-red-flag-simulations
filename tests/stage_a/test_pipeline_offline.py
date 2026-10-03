@@ -161,7 +161,7 @@ def test_window_ignoring_detector_fails_c4_and_is_fixed_on_next_attempt(tmp_path
     assert "expected silent, got fired" in second_attempt_input
 
     review = (card_dir / "review.md").read_text()
-    assert "| near_miss_c4 | c4 | silent | silent |" in review
+    assert "| near_miss_c4 | c4 | - | silent | silent |" in review
     assert "Attempt 1: failures: near_miss_c4 (fired)" in review
     assert "Near-miss differences" in review
     assert (card_dir / "detector.sql").read_text().strip() == CORRECT_SQL.strip()

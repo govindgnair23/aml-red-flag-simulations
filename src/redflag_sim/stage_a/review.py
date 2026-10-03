@@ -33,7 +33,12 @@ def render_review(result: StageAResult) -> str:
         "## Conditions",
         "",
     ]
-    lines += [f"- **{c.id}**: {c.text}" + (f" (`{c.rule}`)" if c.rule else "") for c in card.conditions]
+    lines += [
+        f"- **{c.id}**: {c.text}"
+        + (f" (`{c.rule}`)" if c.rule else "")
+        + (f"; depends on {', '.join(c.depends_on)}" if c.depends_on else "")
+        for c in card.conditions
+    ]
 
     if result.examples.problems:
         lines += ["", "## Example problems", ""]
@@ -45,12 +50,13 @@ def render_review(result: StageAResult) -> str:
             "",
             "## Examples vs final detector",
             "",
-            "| Example | Breaks | Expected | Actual | Hits | Pass | Description |",
-            "|---|---|---|---|---|---|---|",
+            "| Example | Breaks | May also break | Expected | Actual | Hits | Pass | Description |",
+            "|---|---|---|---|---|---|---|---|",
         ]
         for o in final.outcomes:
+            also = ", ".join(card.dependents(o.run.breaks)) if o.run.breaks else ""
             lines.append(
-                f"| {o.run.name} | {o.run.breaks or '-'} | {o.run.expected} | {o.actual} | "
+                f"| {o.run.name} | {o.run.breaks or '-'} | {also or '-'} | {o.run.expected} | {o.actual} | "
                 f"{len(o.result.hits)} | {'yes' if o.passed else '**no**'} | {_cell(o.run.description)} |"
             )
         errors = [o for o in final.outcomes if not o.result.ok]

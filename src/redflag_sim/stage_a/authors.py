@@ -106,9 +106,17 @@ def format_example_run(run: ExampleRun) -> str:
 
 def example_author_message(card: Card, feedback: list[str] | None = None) -> str:
     names = ", ".join(f"/examples/{n}.py" for n in expected_names(card))
+    targets = []
+    for c in card.conditions:
+        also = card.dependents(c.id)
+        allowed = f"; {', '.join(also)} may also fail because they depend on {c.id}" if also else ""
+        others = [o.id for o in card.conditions if o.id != c.id and o.id not in also]
+        keep = f"; keep {', '.join(others)} true" if others else ""
+        targets.append(f"- near_miss_{c.id}: break {c.id}{allowed}{keep}")
     parts = [
         f"Card `{card.id}` (also at /card.yaml):\n\n```yaml\n{card_yaml(card)}```",
         f"Write: {names}.",
+        "Near-miss targets:\n" + "\n".join(targets),
     ]
     if feedback:
         parts.append(

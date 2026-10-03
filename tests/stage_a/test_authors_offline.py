@@ -145,3 +145,16 @@ def test_make_model_uses_responses_api_and_env_model(monkeypatch: pytest.MonkeyP
 
     assert model.model_name == "some-model"
     assert model.use_responses_api is True
+
+
+def test_example_message_lists_conditions_allowed_to_fail() -> None:
+    from dataclasses import replace
+
+    from redflag_sim.stage_a.authors import example_author_message
+
+    c1, c2, c3 = CARD.conditions[:3]
+    card = replace(CARD, conditions=(c1, c2, replace(c3, depends_on=("c1", "c2")), *CARD.conditions[3:]))
+    message = example_author_message(card)
+
+    assert "- near_miss_c1: break c1; c3 may also fail because they depend on c1; keep c2, c4 true" in message
+    assert "- near_miss_c3: break c3; keep c1, c2, c4 true" in message

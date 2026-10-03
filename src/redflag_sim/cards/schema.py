@@ -36,6 +36,9 @@ class Condition:
     text: str
     rule: str | None = None
     params: dict[str, Param] = field(default_factory=dict)
+    #: Earlier conditions this one is defined on top of (e.g. it counts only deposits
+    #: meeting c1). Breaking any of them may also break this one.
+    depends_on: tuple[str, ...] = ()
 
     @property
     def profile_refs(self) -> tuple[str, ...]:
@@ -48,6 +51,8 @@ class Condition:
             out["rule"] = self.rule
         if self.params:
             out["params"] = {k: p.to_dict() for k, p in self.params.items()}
+        if self.depends_on:
+            out["depends_on"] = list(self.depends_on)
         return out
 
 
@@ -94,6 +99,14 @@ class Card:
                 return c
         raise KeyError(condition_id)
 
+    def dependents(self, condition_id: str) -> tuple[str, ...]:
+        """Conditions that depend on ``condition_id``, directly or transitively, in card order."""
+        broken = {condition_id}
+        for c in self.conditions:
+            if broken.intersection(c.depends_on):
+                broken.add(c.id)
+        return tuple(c.id for c in self.conditions if c.id in broken and c.id != condition_id)
+
     def with_status(self, status: str) -> Card:
         _check_status(status)
         return replace(self, status=status)
@@ -114,6 +127,12 @@ class Card:
         for c in conditions:
             if c.id in seen:
                 raise CardError(f"{card_id}: duplicate condition id {c.id!r}")
+            for dep in c.depends_on:
+                if dep not in seen:
+                    raise CardError(
+                        f"{card_id}: condition {c.id!r} depends_on {dep!r}, which is not an "
+                        "earlier condition"
+                    )
             seen.add(c.id)
         required = tuple(data["required_fields"])
         for ref in required:
@@ -172,7 +191,13 @@ def _condition(card_id: str, raw: dict[str, Any]) -> Condition:
         name: Param(range=_range(f"{card_id}.{raw['id']}.{name}", p.get("range")), default=p.get("default"))
         for name, p in (raw.get("params") or {}).items()
     }
-    return Condition(id=str(raw["id"]), text=raw["text"], rule=raw.get("rule"), params=params)
+    return Condition(
+        id=str(raw["id"]),
+        text=raw["text"],
+        rule=raw.get("rule"),
+        params=params,
+        depends_on=tuple(str(d) for d in raw.get("depends_on") or ()),
+    )
 
 
 def _dimension(card_id: str, raw: dict[str, Any]) -> VariationDimension:

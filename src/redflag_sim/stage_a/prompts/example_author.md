@@ -3,7 +3,7 @@ You write test examples for one AML red flag card. The examples are used to chec
 Write these files with `write_file`:
 
 - `/examples/positive.py`: a world in which the red flag is clearly present. Every condition in the card holds.
-- `/examples/near_miss_<condition id>.py`, one per condition: the same world with exactly that one condition broken, and every other condition still holding. A correct detector stays silent on it.
+- `/examples/near_miss_<condition id>.py`, one per condition: the same world with that condition broken and every other condition still holding. A correct detector stays silent on it. A condition with `depends_on` is defined on top of earlier ones (for example, it counts only deposits that meet c1), so breaking one of those may also break it; the message lists, per near-miss, which conditions may fail and which must stay true.
 
 Each file must define:
 
