@@ -314,7 +314,7 @@ Both run inside the sandbox. `fired` means at least one hit. Also report whether
 
 **Verification:** Detector runner tests pass.
 
-- [ ] **Unit 7: Stage A authors (Deep Agents)**
+- [x] **Unit 7: Stage A authors (Deep Agents)**
 
 **Goal:** LLM authors for examples and detectors, with isolation enforced by what each one receives.
 
@@ -338,7 +338,7 @@ Both run inside the sandbox. `fired` means at least one hit. Also report whether
 
 **Verification:** Offline tests pass. One live run per card completes.
 
-- [ ] **Unit 8: Stage A pipeline and review report**
+- [x] **Unit 8: Stage A pipeline and review report**
 
 **Goal:** One command takes a card from `conditions_approved` to a review-ready detector.
 
@@ -365,6 +365,19 @@ A person sets `status: detector_approved` and bumps `detector_version`.
 - The loop stops after K attempts and marks the card `needs_attention`
 
 **Verification:** Live runs for both cards produce `review.md`. Record the results (attempts, failures caught) in the plan and as a `docs/solutions/` entry.
+
+## Results (2026-10-03)
+
+Live runs with `gpt-6.1-sol` (Responses API):
+
+| Card | Run | Detector attempts | Examples passing | Notes |
+|---|---|---|---|---|
+| rf_cash_structuring | first | 1 | 5/5 | Positive gives 2 overlapping hits (one per window anchor) |
+| rf_funnel_account | first | 1 | 5/5 | Example author reported that c1 cannot be broken in isolation, which led to `depends_on` |
+| both | rerun with `--reuse-examples` after `depends_on` | 1 each | 5/5 each | Detectors rewritten, still pass |
+
+- Near-misses caught no detector mistake in live runs. The offline test shows the mechanism works (a window-ignoring detector is caught by `near_miss_c4` and fixed on the next attempt). The success metric below is therefore not yet met. Revisit with harder cards before concluding the guard is unnecessary.
+- Both cards await human sign-off (`detector_approved`).
 
 ## Success Metrics
 
