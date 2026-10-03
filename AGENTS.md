@@ -18,7 +18,7 @@ Use these, in this order:
 3. `docs/plans/*-plan.md`: active implementation plans
 4. `docs/solutions/`: institutional learnings captured with `/ce:compound`
 
-`docs/archive/` holds the superseded four-agent design (Specifier/Seeder/Simulator/Verifier) and its ExecPlans. It is historical: don't implement from it, and don't update it. If an active doc conflicts with the archive, the active doc wins.
+`docs/archive/` holds the superseded four-agent design (Specifier/Seeder/Simulator/Verifier) and its ExecPlans; `archive/legacy/` holds that design's code and tests. Both are historical: don't implement from it, and don't update it. If an active doc conflicts with the archive, the active doc wins.
 
 ## Workflow (compound engineering)
 
@@ -64,7 +64,7 @@ Rules:
 - `runtime/`: run outputs (gitignored)
 - `docs/`: see Source of truth
 
-Some of this layout is still being built (see the active plan). Legacy `src/tools/` modules other than `seeding.py` are scheduled for removal.
+Some of this layout is still being built (see the active plan). The old code lives in `archive/legacy/`, which is excluded from pytest and ruff. `src/tools/seeding.py` moves into `src/redflag_sim/` in Plan 001, Unit 1.
 
 ## Commands
 

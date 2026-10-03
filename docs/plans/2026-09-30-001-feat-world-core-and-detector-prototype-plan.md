@@ -104,22 +104,22 @@ write review.md; status stays conditions_approved until a person marks detector_
 
 ## Implementation Units
 
-- [ ] **Unit 0: Remove superseded modules**
+- [x] **Unit 0: Archive superseded modules**
 
-**Goal:** Delete the archived design's code so the tree reflects the new architecture.
+**Goal:** Move the archived design's code out of `src/` and `tests/` so the tree reflects the new architecture.
 
 **Requirements:** n/a (cleanup)
 
 **Dependencies:** None
 
 **Files:**
-- Delete: `src/tools/{catalog,discovery,registry,patterns,scheduling,monitoring,networks,reference_loader,io,validation,transactions,entities,distributions}.py`, `src/agents/`, `src/prompts/`, `src/schemas/`, `src/workflow/`, `src/ontology/`, `src/config.py`, `main.py`
-- Delete: matching tests in `tests/tools/`, `tests/agents/`, `tests/workflow/`
+- Move to `archive/legacy/`: `src/tools/{catalog,discovery,registry,patterns,scheduling,monitoring,networks,reference_loader,io,validation,transactions,entities,distributions}.py`, `src/agents/`, `src/prompts/`, `src/schemas/`, `src/workflow/`, `src/ontology/`, `src/config.py`, `main.py`
+- Move to `archive/legacy/tests/`: matching tests in `tests/tools/`, `tests/agents/`, `tests/workflow/`
 - Keep: `src/tools/seeding.py`, `tests/tools/test_seeding.py`
 
-**Approach:** One commit, `Remove superseded four-agent tool library`. Git history keeps the old code.
+**Approach:** `git mv` into `archive/legacy/` (kept for reference, see `archive/README.md`). `pyproject.toml` sets `testpaths = ["tests"]` and ruff `extend-exclude = ["archive"]` so archived code is neither collected nor linted.
 
-**Verification:** `uv run pytest` runs only the seeding tests and they pass.
+**Verification:** Done 2026-10-03. `uv run pytest` gives 3 passed (seeding only), and `uv run ruff check .` is clean.
 
 - [ ] **Unit 1: Package layout and dependencies**
 
