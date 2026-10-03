@@ -48,7 +48,7 @@ Rules:
   - Example authors never see detector code.
   - The generator sees detector results, never detector code.
 - **Reproducibility:** an episode is its script plus a seed (`seeding.derive_effective_seed`).
-- **Framework:** LangChain Deep Agents (filesystem plus code execution) with a frontier Claude model. There is no multi-agent LangGraph pipeline.
+- **Framework:** LangChain Deep Agents (filesystem plus code execution) with a frontier OpenAI model via `langchain-openai` (model name configurable via env; key in `OPENAI_API_KEY`). There is no multi-agent LangGraph pipeline.
 
 ## Project structure
 

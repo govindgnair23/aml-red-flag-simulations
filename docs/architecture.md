@@ -33,7 +33,7 @@ STAGE B: per run
   {approved cards, institution profile, N episodes, targeted flags}
     → Compatibility (LLM / typed decision): coherent pairs/triples + probability
     → Coverage allocator (deterministic): flags, combinations, variation settings → N episode slots
-    → Generator agent: one episode script per slot (customers, accounts, profile-driven history, red-flag activity)
+    → Generator agent: one episode script per slot (customers + normal-model rules, then red-flag interventions)
     → World core: runs the script, enforces invariants, exports CSV + evidence tags
     → Run ALL approved detectors on each episode
          intended flags fired on the tagged evidence? unintended flags silent?
@@ -47,7 +47,7 @@ STAGE B: per run
 | Component | Kind | Responsibility |
 |---|---|---|
 | Red flag card | Data (YAML) | Source wording, conditions, required fields, variation dimensions, versions |
-| World core | Deterministic Python | Customers, accounts, balances, transaction posting, invariants, CSV export, evidence tags |
+| World core | Deterministic Python | Customers, accounts, normal-model rules, interventions, named draws, balances, transaction posting, invariants, CSV export, evidence tags |
 | Sandbox runner | Deterministic Python | Runs model-written scripts/detectors in a subprocess with a timeout and limited imports |
 | Detector runner | Deterministic Python | Loads CSVs into DuckDB, runs detectors, returns `Hit` records |
 | Card / example / detector authors | LLM (Deep Agent) | Stage A authoring; each sees only what it must |
@@ -114,6 +114,29 @@ The exact columns are fixed by the first plan. IDs are meaningless, and no colum
 - `answer_key.csv`: episode_id, flag_id, card_version, detector_version, evidence_txn_ids, account_ids, variation_settings (JSON)
 - `episodes.csv`: episode_id, customer_ids, window_start, window_end, script_path, seed
 
+## World model: normal behavior plus interventions
+
+- **Normal model.** Each customer has a set of rules for everyday activity (salary, rent, card spend, occasional cash, ...). Running the rules over a date range produces history. Plan 001 ships a few generic rules. Plan 003 makes them driven by the institution profile (segment → occupation → expected volumes → transactions).
+- **Interventions.** A red flag is applied as an intervention: for chosen customers and a time window, it replaces or adds rules, and it may add parties (e.g. out-of-area cash depositors, wire beneficiaries). Rules outside the intervention keep running, so balances and history stay consistent. Interventions on the same rule that are incompatible are reported as a conflict.
+- **Named draws.** Every random choice has a name (`<customer>/<period>/<rule>/<field>`), and its value is derived from the world seed plus that name, never from a shared sequential generator. Rerunning with a different intervention leaves every draw outside it identical.
+- **Counterfactual replay.** Same seed, same normal model, one intervention changed (e.g. a 9-day window instead of 5). This gives a near-miss that differs from the positive only in the targeted condition.
+
+Sketch of an episode script:
+
+```python
+world = World(seed=episode_seed)
+maria = world.add_customer(segment="retail", occupation="nurse", onboarded="2025-03-01")
+acct = world.open_account(maria, opened="2025-03-01", opening_balance=25_000)
+world.apply_normal_model(maria, start="2025-09-01", end="2026-03-31")
+world.intervene(
+    customer=maria, window=("2026-02-10", "2026-02-15"),
+    replace="cash_deposits",
+    rule=CashDeposits(count=4, amount=Uniform(9_000, 9_900), channel="CASH"),
+    evidence=True,
+)
+world.export(out_dir)
+```
+
 ## Isolation rules
 
 - The detector author sees the card only, never generated episodes.
@@ -124,6 +147,7 @@ The exact columns are fixed by the first plan. IDs are meaningless, and no colum
 ## Reproducibility
 
 - An episode is its saved script plus a seed derived from `seeding.derive_effective_seed`. Rerunning the script yields identical CSVs.
+- Named draws make results stable under edits: changing one intervention changes only the transactions it governs.
 - Cards and detectors are versioned, and the answer key records which versions validated each episode.
 
 ## Technology
@@ -131,4 +155,4 @@ The exact columns are fixed by the first plan. IDs are meaningless, and no colum
 - Python 3.13, managed with `uv`
 - LangChain Deep Agents (filesystem plus code-execution tools) for the authoring and generator agents
 - DuckDB for detectors, pandas for export, networkx for graph detectors, Faker for names
-- Frontier Claude model via `langchain-anthropic`
+- Frontier OpenAI model via `langchain-openai`; model name configurable via env (`REDFLAG_SIM_MODEL`), key from `OPENAI_API_KEY`

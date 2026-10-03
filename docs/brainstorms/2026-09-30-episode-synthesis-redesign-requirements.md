@@ -53,6 +53,11 @@ The intended product is a chat interface with the agent behind it. The user past
   Failures go back to the generator with specific reasons, for a bounded number of repair attempts.
 - R10. Episodes are spread across each card's variation dimensions so results can show which forms of a red flag a TMS misses, not just a single pass/fail.
 - R11. Each episode is reproducible from its saved script plus its seed.
+- R25. **Normal model plus interventions.**
+  - The world core models each customer's normal behavior as a set of rules (e.g. salary twice a month, rent, card spend, occasional cash). Running these rules produces history.
+  - A red flag is an **intervention**: for chosen customers and a time window, it replaces or adds rules. It may also add parties, such as out-of-area depositors for a funnel account. Everything else keeps running normally, so balances and history stay consistent.
+  - Combining red flags means applying several interventions. Two interventions that change the same rule incompatibly are reported as a conflict before generation.
+- R26. **Named draws.** Every random choice in the world core is identified by a name (e.g. `cust/2026-02/rent_amount`). Its value comes from the seed plus that name, not from its position in a sequence. As a result, rerunning a world with a different intervention leaves every draw outside the intervention identical. This makes a **counterfactual replay** possible: same randomness, one change.
 
 **Outputs and scoring**
 
@@ -118,13 +123,14 @@ The intended product is a chat interface with the agent behind it. The user past
 - **What a red flag means and what normal looks like are kept apart**: card conditions are about what the red flag means, so they're reusable across institutions. The institution profile describes what normal looks like at one institution. Keeping them separate lets cards be shared and makes the profile a lightweight first step toward the later calibration phase.
 - **The LLM proposes combinations, an optimizer allocates them, detectors verify them**: LLMs judge well which red flags fit together but tend to cluster on the obvious choices. A deterministic allocator guarantees coverage.
 - **Decision points are typed and their backend is swappable**: calibrated probabilities make "ask the user only when unsure" work. Keeping the interface typed lets us compare backends (frontier model vs Jev) without changing the logic around them.
+- **Normal model plus interventions, with named draws (a lightweight structural-causal-model framing)**: normal behavior is a set of rules, a red flag is an intervention on them, and a near-miss is the same intervention with one setting changed, replayed with the same randomness. Named draws guarantee that a near-miss differs from its positive only in the targeted condition, which an LLM-written near-miss cannot guarantee. No causal-inference library and no learning causal graphs from data. Plan 001 keeps the normal model simple. A richer, profile-driven rule chain (segment → occupation → expected volumes → transactions) comes with the institution profile in Plan 003. The two halves of the chat intake map onto this: "what is normal" sets up the normal model, and "what the red flag means" defines the intervention.
 - **The UI protocol is an adapter, not a dependency**: AG-UI and A2UI are still evolving. The core produces structured questions and results, and the chosen protocol renders them.
 
 ## Dependencies / Assumptions
 
 - The red flags come from public regulator material (FinCEN alerts and advisories, FATF, FFIEC).
 - Institutions can run CSV-format transactions through their TMS, or map from the CSV layout to their own.
-- A frontier Claude model is available through `langchain-anthropic`.
+- A frontier OpenAI model is available through `langchain-openai` (`OPENAI_API_KEY` is set in the environment).
 
 ## Outstanding Questions
 
@@ -132,16 +138,16 @@ The intended product is a chat interface with the agent behind it. The user past
 
 - [Affects R3][Technical] How should the sandbox run code: a local subprocess with a timeout and limited imports, or a Deep Agents sandbox backend?
 - [Affects R12][Technical] Which exact CSV columns and transaction code list? Start generic (ISO 20022-inspired codes) and allow a mapping per institution later.
-- [Affects R4][Needs research] Can near-misses be produced by mutating a positive mechanically, or do they need a model call per condition?
+- [Affects R4, R26][Needs research] Can most near-misses be produced by counterfactual replay (the positive's intervention with one setting changed), with the separate LLM example author kept only as a fallback? Plan 001 uses the LLM author. Replay is a follow-up once named draws are proven.
 - [Affects R6][User decision, non-blocking] Which FinCEN alert supplies the first set of real red flags? The prototype defaults to cash structuring and funnel accounts (FIN-2014-A005).
 - [Affects R21][Needs research] Evaluate TypeSafe Jev (typed decisions with calibrated probabilities; early access since 2026-09-15) against frontier-model structured output on the hand-labelled triage set. Compare accuracy and calibration (is a 0.7 probability right about 70% of the time?). Adopt it only if it clearly wins on calibration; at this volume, speed and cost don't decide it.
-- [Affects R19][Technical] Profile structure: which segments (retail, small business, MSB, ...) and which statistics (amount and frequency distributions per transaction code, balance ranges)? Keep it small, and grow it only as cards need parameters.
+- [Affects R19, R25][Technical] Profile structure, including how profile parameters feed the normal-model rules: which segments (retail, small business, MSB, ...) and which statistics (amount and frequency distributions per transaction code, balance ranges)? Keep it small, and grow it only as cards need parameters.
 - [Affects R23][Technical] Allocator algorithm: greedy pairwise covering is probably enough. Decide k and how to relax constraints when N is small.
 - [Affects R24][Technical] AG-UI vs A2UI vs both, and the front-end stack. Deferred until the intake flow works in a CLI.
 
 ## Next Steps
 
-- Plan 001 (in progress): `docs/plans/2026-09-30-001-feat-world-core-and-detector-prototype-plan.md`. The world core and Stage A detector prototype; its card schema supports profile parameter references (R19).
+- Plan 001 (in progress): `docs/plans/2026-09-30-001-feat-world-core-and-detector-prototype-plan.md`. The world core and Stage A detector prototype; its card schema supports profile parameter references (R19), and its world core implements the normal model, interventions and named draws (R25–R26).
 - Plan 002 (`/ce:plan`): Stage B. Episode generator, coverage planning (R22–R23), answer key, scoring.
 - Plan 003 (`/ce:plan`): intake. Triage, structured questions, institution profile, typed decision interface (R16–R21), run first through a CLI.
 - Plan 004 (`/ce:plan`): chat UI adapter (R24).

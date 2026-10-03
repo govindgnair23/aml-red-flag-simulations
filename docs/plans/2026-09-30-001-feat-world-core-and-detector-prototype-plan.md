@@ -23,6 +23,7 @@ See the origin document. The previous four-agent pipeline is archived. Its tool 
 - R4. Positive and per-condition near-miss examples, written apart from the detector
 - R5. Review report to support human sign-off; frozen, versioned detectors
 - R7, R8. World core with KYC, accounts, opening balances, history, invariants
+- R25, R26. Normal model plus interventions; named draws and counterfactual replay
 - R11. Script + seed reproducibility
 - R12. Observable CSV layout (examples are exported in it)
 
@@ -52,6 +53,7 @@ See the origin document. The previous four-agent pipeline is archived. Its tool 
 - **DuckDB in memory per detector run**: CSVs are loaded as `customers`, `accounts`, `transactions`, and the detector gets a connection.
 - **Sandbox v1 = subprocess**: `python -I` with a wall-clock timeout, a scratch working directory, read-only inputs, and an import allowlist (duckdb, pandas, numpy, networkx, stdlib) enforced by a small import hook. Good enough for model-written code on a dev machine. Revisit before running untrusted inputs.
 - **Examples are scripts against the world core**: the example author writes Python that uses `World`, not raw CSV. Examples therefore inherit the invariants and are reproducible like episodes.
+- **Normal model plus interventions, with named draws (R25–R26)**: a lightweight structural-causal-model framing. Normal behavior is a set of rules, a red flag is an intervention, and named draws make counterfactual replay exact. This is built into the world core from the start because adding it later would mean rewriting the randomness and its determinism tests. Plan 001 ships generic rules only.
 - **The detector author gets only the card plus the failing example's name and the condition it targets.** It never gets example contents beyond what a failure message says. This keeps detector and examples separate (the isolation rules in `docs/architecture.md`).
 
 ## Open Questions
@@ -80,7 +82,8 @@ cards/rf_cash_structuring/
 
 src/redflag_sim/
   seeding.py
-  world/   core.py (World, Customer, Account, post), codes.py, export.py
+  world/   core.py (World, Customer, Account, post), draws.py (named draws), rules.py (normal model),
+           interventions.py, codes.py, export.py
   cards/   schema.py (Card, Condition, VariationDimension), load.py
   sandbox/ runner.py (run_script, run_detector with timeout + import allowlist)
   detect/  hit.py, runner.py (DuckDB load, execute detector, normalize hits)
@@ -127,7 +130,7 @@ write review.md; status stays conditions_approved until a person marks detector_
 **Dependencies:** Unit 0
 
 **Files:**
-- Modify: `pyproject.toml` (add build backend and package; add `duckdb`, `pyyaml`; drop `langgraph` and `scipy` if unused; dev: `pytest`, `ruff`)
+- Modify: `pyproject.toml` (add build backend and package; add `duckdb`, `pyyaml`; drop `langgraph`, `langchain-anthropic` and `scipy` (OpenAI via `langchain-openai` is the model provider); dev: `pytest`, `ruff`)
 - Create: `src/redflag_sim/__init__.py`; move `seeding.py` there
 - Modify: `tests/conftest.py` (remove the `sys.path` hack); move the seeding test to `tests/test_seeding.py`
 
@@ -138,17 +141,18 @@ write review.md; status stays conditions_approved until a person marks detector_
 
 - [ ] **Unit 2: World core**
 
-**Goal:** A deterministic in-memory world that enforces the invariants.
+**Goal:** A deterministic in-memory world that enforces the invariants, with all randomness coming from named draws.
 
-**Requirements:** R7, R8, R11
+**Requirements:** R7, R8, R11, R26
 
 **Dependencies:** Unit 1
 
 **Files:**
-- Create: `src/redflag_sim/world/core.py`, `src/redflag_sim/world/codes.py`
-- Test: `tests/world/test_world_invariants.py`, `tests/world/test_world_determinism.py`
+- Create: `src/redflag_sim/world/core.py`, `src/redflag_sim/world/codes.py`, `src/redflag_sim/world/draws.py`
+- Test: `tests/world/test_world_invariants.py`, `tests/world/test_world_determinism.py`, `tests/world/test_named_draws.py`
 
 **Approach:**
+- **Named draws (`draws.py`):** `world.draw(name, dist)` derives a per-name seed as `hash(world_seed, name)` (reuse the hashing in `seeding.py`), then samples from it. No code in the world core uses a shared sequential generator. IDs and Faker names also go through named draws (e.g. `cust/<n>/name`).
 - `World(seed)` holds customers, accounts and an append-only ledger.
 - `add_customer(...)` and `open_account(customer, opened, opening_balance, ...)`. Opening the account posts an opening-balance entry.
 - `post(account, direction, code, amount, ts, counterparty=..., evidence=False)` validates:
@@ -157,8 +161,8 @@ write review.md; status stays conditions_approved until a person marks detector_
   - `ts` is not before the account was opened
   - the running balance stays at or above 0 (`allow_overdraft` is an explicit per-account opt-in)
 - `transfer(src, dst, ...)` posts a matching debit/credit pair with the same timestamp.
-- IDs are drawn from the seeded RNG as opaque tokens. Names come from seeded Faker.
-- Helpers: `generate_history(account, profile, start, end)` for ordinary activity (payroll, rent, card spend), with realistic time of day.
+- IDs are opaque tokens from named draws. Names come from Faker seeded per named draw.
+- Posting order: the world collects intended postings and then applies them in timestamp order, so balance checks see true chronology, whichever order the rules ran in.
 
 **Execution note:** Test-first. The invariants are the point of this unit.
 
@@ -169,9 +173,45 @@ write review.md; status stays conditions_approved until a person marks detector_
 - Unknown code rejected
 - `transfer` keeps total balance across the two accounts unchanged
 - Same seed and same calls give identical ledgers and IDs; a different seed gives different IDs
-- History for a salaried profile has about 2 payroll credits per month and no unintended balance violations
+- `draw("a/b", ...)` returns the same value whether or not other draws happened before it, and in any call order
+- Two different names under the same seed give independent values (spot-check that they aren't equal or correlated)
 
-**Verification:** World tests pass. A 180-day history for 3 customers builds in under 1 second.
+**Verification:** World tests pass.
+
+- [ ] **Unit 2b: Normal model and interventions**
+
+**Goal:** Customers' everyday activity comes from rules. Red flags are applied as interventions on those rules, and counterfactual replay leaves everything outside the intervention unchanged.
+
+**Requirements:** R7, R25, R26
+
+**Dependencies:** Unit 2
+
+**Files:**
+- Create: `src/redflag_sim/world/rules.py` (rule protocol plus a few generic rules), `src/redflag_sim/world/interventions.py`
+- Test: `tests/world/test_normal_model.py`, `tests/world/test_interventions.py`, `tests/world/test_counterfactual_replay.py`
+
+**Approach:**
+- **Rule:** a named object that, given a customer, an account and a period, proposes postings, using only named draws scoped under `<customer>/<period>/<rule>/...`.
+- **Generic rules:** `Salary`, `Rent`, `CardSpend`, `OccasionalCash`, `AtmWithdrawal`. Each takes simple parameters (amount distribution, frequency) and posts at realistic times of day.
+- `world.apply_normal_model(customer, start, end, rules=DEFAULT_RETAIL_RULES)` attaches the rules to the customer. Postings are generated when the world is materialized (on export, or on an explicit `build()`).
+- `world.intervene(customer, window, replace=<rule name> | None, rule=<Rule>, evidence=True)`:
+  - `replace` suspends that normal rule inside the window.
+  - `rule` adds the red-flag behavior. It may create extra parties, e.g. counterpart customers and accounts.
+  - Postings from the added rule are tagged as evidence.
+- **Conflict check:** two interventions that both replace the same rule for the same customer, in overlapping windows, raise `InterventionConflict`.
+- Keep it small: this unit ships enough rules for retail customers and the two prototype cards. Driving rules from the institution profile is Plan 003.
+
+**Execution note:** Write the counterfactual replay test first. It's the property this unit exists for.
+
+**Test scenarios:**
+- A salaried retail customer over 180 days has about 2 salary credits per month, rent monthly, and no balance violations
+- **Counterfactual replay:** build world A with a structuring intervention (5-day window) and world B with the same seed, customer and normal model but a 9-day window. Every transaction outside both windows is identical in A and B (same ID, amount and timestamp), and only the cash-deposit transactions inside the windows differ.
+- Removing the intervention entirely leaves the normal-model transactions identical, except for the replaced rule inside the window
+- An intervention that would overdraw is rejected with a clear error naming the rule and date
+- Overlapping `replace` of the same rule raises `InterventionConflict`; non-overlapping windows are fine
+- Evidence tags land only on the added rule's postings
+
+**Verification:** Tests pass. A 180-day history for 3 customers with one intervention builds in under 1 second.
 
 - [ ] **Unit 3: CSV export with evidence separation**
 
@@ -270,16 +310,17 @@ Both run inside the sandbox. `fired` means at least one hit. Also report whether
 
 **Requirements:** R3, R4
 
-**Dependencies:** Units 4–6
+**Dependencies:** Units 2b, 4–6
 
 **Files:**
 - Create: `src/redflag_sim/stage_a/authors.py`, `src/redflag_sim/stage_a/prompts/{example_author,detector_author}.md`
 - Test: `tests/stage_a/test_authors_offline.py` (fake model; checks inputs and outputs, not model quality)
 
 **Approach:**
-- Example author: input is the card plus the `World` API reference. Output is `examples/positive.py` and one `examples/near_miss_<cond>.py` per condition. Each script declares its expected outcome and the condition it breaks.
+- Example author: input is the card plus the `World` API reference. Output is `examples/positive.py` and one `examples/near_miss_<cond>.py` per condition. Each script declares its expected outcome and the condition it breaks. Prompt it to write the positive as normal model plus one intervention, and each near-miss as the same script with only the intervention's settings changed. Named draws then keep everything else identical.
+- *Follow-up, not in this plan:* produce near-misses mechanically by counterfactual replay of the positive's intervention, keeping the LLM author as a fallback for conditions that one setting change can't break.
 - Detector author: input is the card plus a list of failures from previous attempts (example name, expected vs actual, the condition targeted). Output is `detector.sql` or `detector.py`.
-- Both run as Deep Agents with a filesystem scoped to the card directory and a sandbox `execute` tool. Use a frontier Claude model (configurable via env).
+- Both run as Deep Agents with a filesystem scoped to the card directory and a sandbox `execute` tool. Use a frontier OpenAI model via `langchain-openai`. Read the model name from `REDFLAG_SIM_MODEL`, with a default chosen at implementation time (check the current OpenAI model list), and the key from `OPENAI_API_KEY`. Never hardcode or log the key.
 
 **Test scenarios:**
 - With a fake model, the detector author's prompt never includes example file contents
@@ -304,6 +345,7 @@ Both run inside the sandbox. `fired` means at least one hit. Also report whether
 - the card's conditions
 - the detector source
 - a pass/fail table per example
+- for each near-miss, a diff of its transactions against the positive, which should be confined to the intervention window
 - the number of attempts used
 
 A person sets `status: detector_approved` and bumps `detector_version`.
@@ -321,7 +363,8 @@ A person sets `status: detector_approved` and bumps `detector_version`.
 
 ## Risks & Dependencies
 
-- **Model writes examples that don't actually break the targeted condition**: the world core keeps them realistic, but not correct. Mitigation: each near-miss script must state which condition it breaks, and the review report shows this for the person to check.
+- **Model writes examples that don't actually break the targeted condition**: the world core keeps them realistic, but not correct. Mitigation: each near-miss script must state which condition it breaks, and the review report shows this for the person to check. The review report also shows a diff of each near-miss's transactions against the positive. With named draws, that diff should be confined to the intervention window.
+- **Over-engineering the normal model**: keep Unit 2b to a handful of generic rules. Add a rule only when a card needs it.
 - **Sandbox escape**: the subprocess plus import hook is not a security boundary. Acceptable for local development with our own prompts. It must be revisited before any multi-user use.
 - **Funnel-account detection needs geography/branch semantics**: `accounts.branch_id` and `transactions.branch_id` with a branch→region mapping may be needed. Add them to the export in Unit 3 if the card requires it.
 
