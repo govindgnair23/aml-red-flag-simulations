@@ -257,7 +257,7 @@ write review.md; status stays conditions_approved until a person marks detector_
 
 **Verification:** Cards load. The user approves both conditions lists (status `conditions_approved`).
 
-- [ ] **Unit 5: Sandbox runner**
+- [x] **Unit 5: Sandbox runner**
 
 **Goal:** Run model-written scripts and detectors safely enough for local development.
 
