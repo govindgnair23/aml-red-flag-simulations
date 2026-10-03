@@ -98,11 +98,15 @@ Cards are loaded by `redflag_sim.cards.load_card` (`Card`, `Condition`, `Param`,
 ### Detector interface
 
 ```python
-def detect(con: duckdb.DuckDBPyConnection) -> list[Hit]:
+def detect(con: duckdb.DuckDBPyConnection) -> list[dict]:
     """Tables available: customers, accounts, transactions, branches."""
 
-Hit = {flag_id, customer_ids, account_ids, txn_ids, window_start, window_end, explanation}
+# each row: {customer_ids: [str], account_ids: [str], txn_ids: [str] (non-empty),
+#            window_start, window_end, explanation}
+# the runner adds flag_id and returns redflag_sim.detect.Hit
 ```
+
+A `detector.sql` is a single `SELECT` returning those columns (lists as DuckDB `LIST`s). A `detector.py` defines `detect(con)`. `run_detector(detector, observable_dir, flag_id=, evidence_txn_ids=)` runs either one in the sandbox: it loads the observable CSVs with explicit types (dates, timestamps and amounts typed; everything else `VARCHAR`), then disables DuckDB file access. It rejects rows with missing columns, non-list IDs, unknown `txn_id`s or reversed windows, and reports `fired` (at least one hit) and `covers_evidence` (every evidence `txn_id` is cited by some hit). Python detectors may import only `duckdb`, `pandas`, `numpy`, `networkx` and safe standard-library modules.
 
 Detectors default to SQL. Network patterns that need time-ordered paths may use Python and networkx, building the graph from the `transactions` table.
 
