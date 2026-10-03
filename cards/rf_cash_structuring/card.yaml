@@ -19,6 +19,7 @@ conditions:
   - id: c3
     text: At least 3 such deposits.
     rule: count(deposits meeting c1 and c2) >= 3
+    depends_on: [c1, c2]
   - id: c4
     text: >-
       All counted deposits fall within 5 consecutive calendar days and belong to the same
@@ -26,6 +27,7 @@ conditions:
     rule: >-
       max(ts) - min(ts) < 5 days over the counted deposits, grouped by
       accounts.customer_id
+    depends_on: [c1, c2]
 required_fields:
   - transactions.code
   - transactions.amount

@@ -22,9 +22,11 @@ conditions:
   - id: c2
     text: The out-of-area deposits are made in at least 2 different states.
     rule: count(distinct deposit branch state) >= 2
+    depends_on: [c1]
   - id: c3
     text: At least 4 out-of-area cash deposits into the account within 30 days.
     rule: count(out-of-area cash deposits) >= 4 with max(ts) - min(ts) <= 30 days
+    depends_on: [c1]
   - id: c4
     text: >-
       Money leaves quickly: debits from the account between the first out-of-area deposit
@@ -32,6 +34,7 @@ conditions:
     rule: >-
       sum(debits in [first_deposit_ts, last_deposit_ts + 7 days]) >= 0.8 * sum(out-of-area
       deposits)
+    depends_on: [c1]
 required_fields:
   - transactions.code
   - transactions.amount
