@@ -129,6 +129,9 @@ The exact columns are fixed by the first plan. IDs are meaningless, and no colum
 - The opening balance is the account's starting balance, not a transaction row.
 - Each posting has a `key` (its draw scope); its `txn_id` is a named draw of that key, so a posting keeps its ID under counterfactual replay. Customer, account and branch IDs are opaque tokens from named draws; names come from Faker seeded per named draw.
 - The branch network is fixed (`BRANCH_LOCATIONS`, city/state); branch IDs are drawn per world.
+- `apply_normal_model(customer, start=, end=, rules=DEFAULT_RETAIL_RULES)` runs each rule per calendar month with draws scoped `<customer>/<YYYY-MM>/<rule>/...` (and `<customer>/<rule>/...` for per-customer constants such as salary amount), keeping postings inside `[start, end]`. Default retail rules: `salary`, `rent`, `card_spend`, `cash_deposits`, `atm_withdrawals`.
+- `intervene(customer, window=, rule=, replace=, evidence=, name=)` runs `rule` once over the window with draws scoped `<customer>/iv/<name>/...`; its postings must fall inside the window and carry the evidence tag. `replace` drops that normal rule's postings inside the window. Overlapping replacements of the same rule, or a reused intervention name, raise `InterventionConflict`.
+- A rule is any object with `name` and `propose(ctx: RuleContext) -> list[Transaction]`; it draws only through `ctx` and posts through `ctx.post(...)`. Generic intervention rules: `CashDeposits`, `Payments`.
 
 Sketch of an episode script:
 

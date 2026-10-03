@@ -178,7 +178,7 @@ write review.md; status stays conditions_approved until a person marks detector_
 
 **Verification:** World tests pass.
 
-- [ ] **Unit 2b: Normal model and interventions**
+- [x] **Unit 2b: Normal model and interventions**
 
 **Goal:** Customers' everyday activity comes from rules. Red flags are applied as interventions on those rules, and counterfactual replay leaves everything outside the intervention unchanged.
 

@@ -34,3 +34,15 @@ testpaths = ["tests"]
 
 [tool.ruff]
 extend-exclude = ["archive"]
+
+[tool.ruff.lint.flake8-bugbear]
+# Frozen distribution dataclasses are safe as dataclass defaults.
+extend-immutable-calls = [
+    "redflag_sim.world.draws.Choice",
+    "redflag_sim.world.draws.Fixed",
+    "redflag_sim.world.draws.IntRange",
+    "redflag_sim.world.draws.LogNormal",
+    "redflag_sim.world.draws.Normal",
+    "redflag_sim.world.draws.Poisson",
+    "redflag_sim.world.draws.Uniform",
+]

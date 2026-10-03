@@ -1,0 +1,294 @@
+"""Normal-model rules: named generators of everyday postings.
+
+A rule proposes postings for one period (a calendar month for the normal model,
+the window for an intervention). It draws every random value through its
+``RuleContext``, whose scope is ``<customer>/<period>/<rule>``, so rules never
+share randomness and a change to one rule leaves the others untouched.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, Protocol
+
+from redflag_sim.world.codes import BRANCH_CHANNELS, CODES
+from redflag_sim.world.draws import (
+    Choice,
+    Distribution,
+    Fixed,
+    LogNormal,
+    Normal,
+    Poisson,
+    Uniform,
+)
+
+if TYPE_CHECKING:
+    from redflag_sim.world.core import Account, Customer, Transaction, World
+
+
+class Rule(Protocol):
+    name: str
+
+    def propose(self, ctx: RuleContext) -> Iterable[Transaction]: ...
+
+
+@dataclass(frozen=True)
+class RuleContext:
+    """What a rule may see and use while proposing postings for one period."""
+
+    world: World
+    customer: Customer
+    account: Account
+    accounts: tuple[Account, ...]
+    start: date
+    end: date
+    scope: str
+    stable_scope: str
+    evidence: str | None = None
+
+    def draw(self, name: str, dist: Distribution) -> Any:
+        """A draw scoped to this period: ``<scope>/<name>``."""
+        return self.world.draw(f"{self.scope}/{name}", dist)
+
+    def stable_draw(self, name: str, dist: Distribution) -> Any:
+        """A draw scoped to the customer and rule only, constant across periods."""
+        return self.world.draw(f"{self.stable_scope}/{name}", dist)
+
+    def stable_fake(self, name: str):
+        return self.world.draws.fake(f"{self.stable_scope}/{name}")
+
+    def days(self) -> list[date]:
+        return [self.start + timedelta(days=i) for i in range((self.end - self.start).days + 1)]
+
+    def business_days(self) -> list[date]:
+        """Days in the period when branches are open (Monday–Saturday)."""
+        return [d for d in self.days() if d.weekday() != 6]
+
+    def pick(self, name: str, options: list[Any]) -> Any:
+        """Pick one option by a uniform draw, so the draw survives a change in options."""
+        if not options:
+            raise ValueError(f"no options to pick from for {self.scope}/{name}")
+        u = self.draw(name, Uniform(0, 1))
+        return options[min(int(u * len(options)), len(options) - 1)]
+
+    def time_on(self, name: str, day: date, start_hour: int, end_hour: int) -> datetime:
+        """A time of day in [start_hour, end_hour), to the minute."""
+        minute = int(self.draw(name, Uniform(start_hour * 60, end_hour * 60)))
+        return datetime.combine(day, time(minute // 60, minute % 60))
+
+    def post(
+        self,
+        name: str,
+        account: Account,
+        direction: str,
+        code: str,
+        amount: float | Decimal,
+        ts: datetime | str,
+        **details: Any,
+    ) -> Transaction:
+        """Build a validated posting keyed ``<scope>/<name>``, tagged with this context's evidence."""
+        return self.world.make_posting(
+            account, direction, code, amount, ts,  # type: ignore[arg-type]
+            key=f"{self.scope}/{name}", evidence=self.evidence, **details,
+        )
+
+
+def _weekday_on_or_before(day: date) -> date:
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day
+
+
+@dataclass(frozen=True)
+class Salary:
+    """Payroll credited twice a month at 06:00, moved to Friday if it falls on a weekend."""
+
+    amount: Distribution = Normal(2_400, 300, low=1_500)
+    pay_days: tuple[int, ...] = (1, 15)
+    name: str = "salary"
+
+    def propose(self, ctx: RuleContext) -> list[Transaction]:
+        amount = ctx.stable_draw("amount", self.amount)
+        employer = ctx.stable_fake("employer").company()
+        postings = []
+        for i, pay_day in enumerate(self.pay_days):
+            day = _weekday_on_or_before(ctx.start.replace(day=pay_day))
+            day = max(day, ctx.start)
+            postings.append(
+                ctx.post(
+                    f"pay{i}", ctx.account, "credit", "PAYROLL", amount,
+                    datetime.combine(day, time(6, 0)), counterparty_name=employer,
+                    counterparty_country="US",
+                )
+            )
+        return postings
+
+
+@dataclass(frozen=True)
+class Rent:
+    """Monthly rent paid online in the first three days of the month."""
+
+    amount: Distribution = Normal(1_300, 250, low=600, high=1_800)
+    name: str = "rent"
+
+    def propose(self, ctx: RuleContext) -> list[Transaction]:
+        amount = ctx.stable_draw("amount", self.amount)
+        landlord = ctx.stable_fake("landlord").company()
+        day = ctx.pick("day", ctx.days()[:3])
+        return [
+            ctx.post(
+                "payment", ctx.account, "debit", "BILL_PAY", amount,
+                ctx.time_on("time", day, 8, 12), counterparty_name=landlord,
+                counterparty_country="US",
+            )
+        ]
+
+
+MERCHANTS = (
+    "Corner Grocery", "City Pharmacy", "Fuel Stop", "Main St Diner", "Online Retail",
+    "Hardware Depot", "Coffee House", "Transit Authority", "Streaming Service", "Pet Supplies",
+)
+
+
+@dataclass(frozen=True)
+class CardSpend:
+    """Everyday card purchases between 08:00 and 22:00."""
+
+    count: Distribution = Poisson(18)
+    amount: Distribution = LogNormal(median=32, sigma=0.8)
+    name: str = "card_spend"
+
+    def propose(self, ctx: RuleContext) -> list[Transaction]:
+        days = ctx.days()
+        postings = []
+        for i in range(ctx.draw("count", self.count)):
+            day = ctx.pick(f"p{i}/day", days)
+            postings.append(
+                ctx.post(
+                    f"p{i}", ctx.account, "debit", "CARD_PURCHASE",
+                    max(ctx.draw(f"p{i}/amount", self.amount), 1.0),
+                    ctx.time_on(f"p{i}/time", day, 8, 22),
+                    counterparty_name=ctx.draw(f"p{i}/merchant", Choice(MERCHANTS)),
+                    counterparty_country="US",
+                )
+            )
+        return postings
+
+
+@dataclass(frozen=True)
+class OccasionalCash:
+    """Now and then, a modest cash deposit at the home branch."""
+
+    probability: float = 0.3
+    amount: Distribution = Uniform(100, 900)
+    name: str = "cash_deposits"
+
+    def propose(self, ctx: RuleContext) -> list[Transaction]:
+        if ctx.draw("happens", Uniform(0, 1)) >= self.probability:
+            return []
+        day = ctx.pick("day", ctx.business_days())
+        return [
+            ctx.post(
+                "deposit", ctx.account, "credit", "CASH_DEPOSIT",
+                ctx.draw("amount", self.amount), ctx.time_on("time", day, 9, 17),
+            )
+        ]
+
+
+@dataclass(frozen=True)
+class AtmWithdrawal:
+    """A few ATM withdrawals a month in round amounts."""
+
+    count: Distribution = Poisson(3)
+    amount: Distribution = Choice((40, 60, 80, 100, 200))
+    name: str = "atm_withdrawals"
+
+    def propose(self, ctx: RuleContext) -> list[Transaction]:
+        days = ctx.days()
+        return [
+            ctx.post(
+                f"w{i}", ctx.account, "debit", "ATM_WITHDRAWAL",
+                ctx.draw(f"w{i}/amount", self.amount),
+                ctx.time_on(f"w{i}/time", ctx.pick(f"w{i}/day", days), 7, 23),
+            )
+            for i in range(ctx.draw("count", self.count))
+        ]
+
+
+DEFAULT_RETAIL_RULES: tuple[Rule, ...] = (
+    Salary(),
+    Rent(),
+    CardSpend(),
+    OccasionalCash(),
+    AtmWithdrawal(),
+)
+
+
+# --------------------------------------------------------------- intervention rules
+@dataclass(frozen=True)
+class CashDeposits:
+    """A series of teller cash deposits spread over the period's business days.
+
+    Each deposit's slot, time and amount are separate named draws, so a change
+    to the window moves deposits without changing their amounts.
+    """
+
+    count: int
+    amount: Distribution
+    branch_states: tuple[str, ...] | None = None
+    across_accounts: bool = False
+    name: str = "cash_deposit_series"
+
+    def propose(self, ctx: RuleContext) -> list[Transaction]:
+        days = ctx.business_days()
+        branches = None
+        if self.branch_states is not None:
+            branches = [b.branch_id for b in ctx.world.branches if b.state in self.branch_states]
+        postings = []
+        for i in range(self.count):
+            account = ctx.pick(f"dep{i}/account", list(ctx.accounts)) if self.across_accounts else ctx.account
+            postings.append(
+                ctx.post(
+                    f"dep{i}", account, "credit", "CASH_DEPOSIT",
+                    ctx.draw(f"dep{i}/amount", self.amount),
+                    ctx.time_on(f"dep{i}/time", ctx.pick(f"dep{i}/day", days), 9, 17),
+                    branch_id=ctx.pick(f"dep{i}/branch", branches) if branches else None,
+                )
+            )
+        return postings
+
+
+@dataclass(frozen=True)
+class Payments:
+    """``count`` postings of one code spread over the period (generic in- or outflow)."""
+
+    name: str
+    code: str
+    count: int
+    amount: Distribution = Fixed(100)
+    counterparty_country: str | None = "US"
+
+    def propose(self, ctx: RuleContext) -> list[Transaction]:
+        spec = CODES[self.code]
+        at_branch = spec.channel in BRANCH_CHANNELS
+        days = ctx.business_days() if at_branch else ctx.days()
+        postings = []
+        for i in range(self.count):
+            details: dict[str, Any] = {}
+            if not at_branch:
+                details = {
+                    "counterparty_name": ctx.world.draws.fake(f"{ctx.scope}/p{i}/party").company(),
+                    "counterparty_country": self.counterparty_country,
+                }
+            postings.append(
+                ctx.post(
+                    f"p{i}", ctx.account, spec.direction, self.code,
+                    ctx.draw(f"p{i}/amount", self.amount),
+                    ctx.time_on(f"p{i}/time", ctx.pick(f"p{i}/day", days), 9, 17),
+                    **details,
+                )
+            )
+        return postings

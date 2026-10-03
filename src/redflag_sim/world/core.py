@@ -11,10 +11,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from redflag_sim.world.codes import BRANCH_CHANNELS, CODES, Direction
 from redflag_sim.world.draws import Choice, Distribution, Draws
+
+if TYPE_CHECKING:
+    from redflag_sim.world.interventions import Intervention, NormalModel
+    from redflag_sim.world.rules import Rule
 
 CURRENCY = "USD"
 CENT = Decimal("0.01")
@@ -148,6 +152,8 @@ class World:
         self._accounts_by_customer: dict[str, list[Account]] = {}
         self._postings: list[Transaction] = []
         self._manual_count = 0
+        self._normal_models: list[NormalModel] = []
+        self._interventions: list[Intervention] = []
         self._ledger: list[Transaction] | None = None
         self._balances: dict[str, Decimal] = {}
 
@@ -366,10 +372,94 @@ class World:
         self._invalidate()
         return out_txn, in_txn
 
+    # ------------------------------------------------ normal model + interventions
+    def apply_normal_model(
+        self,
+        customer: Customer,
+        *,
+        start: date | str,
+        end: date | str,
+        rules: Iterable[Rule] | None = None,
+        account: Account | None = None,
+    ) -> None:
+        """Attach everyday-activity rules to a customer; postings appear on ``build()``."""
+        from redflag_sim.world.interventions import NormalModel
+        from redflag_sim.world.rules import DEFAULT_RETAIL_RULES
+
+        account = account or self._primary_account(customer)
+        start_date, end_date = to_date(start), to_date(end)
+        if start_date < account.opened_date:
+            raise WorldInvariantError(
+                f"normal model starts {start_date}, before account {account.handle} opened "
+                f"({account.opened_date})"
+            )
+        if any(m.customer.customer_id == customer.customer_id for m in self._normal_models):
+            raise WorldInvariantError(f"customer {customer.handle} already has a normal model")
+        rule_list = tuple(DEFAULT_RETAIL_RULES if rules is None else rules)
+        names = [r.name for r in rule_list]
+        if len(names) != len(set(names)):
+            raise WorldInvariantError(f"normal-model rule names must be unique: {names}")
+        self._normal_models.append(NormalModel(customer, account, start_date, end_date, rule_list))
+        self._invalidate()
+
+    def intervene(
+        self,
+        customer: Customer,
+        *,
+        window: tuple[date | str, date | str],
+        rule: Rule,
+        replace: str | None = None,
+        evidence: bool | str = True,
+        name: str | None = None,
+        account: Account | None = None,
+    ) -> None:
+        """Apply red-flag behavior to a customer for a window.
+
+        ``replace`` suspends that normal-model rule inside the window; ``rule`` adds
+        the new behavior, and its postings carry ``evidence`` as their tag.
+        """
+        from redflag_sim.world.interventions import Intervention, check_conflicts
+
+        w0, w1 = to_date(window[0]), to_date(window[1])
+        if w1 < w0:
+            raise WorldInvariantError(f"window ends before it starts: {w0}..{w1}")
+        if replace is not None:
+            model_rules = [
+                r.name
+                for m in self._normal_models
+                if m.customer.customer_id == customer.customer_id
+                for r in m.rules
+            ]
+            if replace not in model_rules:
+                raise WorldInvariantError(
+                    f"no normal rule {replace!r} for customer {customer.handle}; "
+                    f"rules: {model_rules}"
+                )
+        intervention = Intervention(
+            customer=customer,
+            account=account or self._primary_account(customer),
+            window=(w0, w1),
+            rule=rule,
+            replace=replace,
+            evidence=evidence_tag(evidence),
+            name=name or rule.name,
+        )
+        check_conflicts(self._interventions, intervention)
+        self._interventions.append(intervention)
+        self._invalidate()
+
+    def _primary_account(self, customer: Customer) -> Account:
+        own = self._accounts_by_customer[customer.customer_id]
+        if not own:
+            raise WorldInvariantError(f"customer {customer.handle} has no account")
+        return own[0]
+
     # ---------------------------------------------------------------- build
     def _generated_postings(self) -> Iterable[Transaction]:
-        """Postings produced by rules at build time (none in the bare world core)."""
-        return ()
+        """Postings produced by normal-model rules and interventions."""
+        from redflag_sim.world.interventions import generate_postings
+
+        return generate_postings(self, self._normal_models, self._interventions)
 
     def build(self) -> list[Transaction]:
         """Apply all postings in timestamp order and check the ledger invariants."""
