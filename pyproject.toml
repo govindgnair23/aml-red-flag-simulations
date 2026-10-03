@@ -36,7 +36,8 @@ dev = [
 testpaths = ["tests"]
 
 [tool.ruff]
-extend-exclude = ["archive"]
+# cards/ holds model-written examples and detectors: frozen, human-reviewed artifacts.
+extend-exclude = ["archive", "cards"]
 
 [tool.ruff.lint.flake8-bugbear]
 # Frozen distribution dataclasses are safe as dataclass defaults.
