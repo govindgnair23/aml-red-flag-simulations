@@ -1,0 +1,136 @@
+"""Offline author tests: fake model; check what each author receives, not model quality."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from langchain_core.messages import AIMessage, ToolMessage
+
+from redflag_sim.cards import load_card
+from redflag_sim.stage_a.authors import (
+    Failure,
+    author_detector,
+    author_examples,
+    detector_author_message,
+)
+
+from .fakes import ScriptedModel, call, write
+
+REPO = Path(__file__).resolve().parents[2]
+CARD = load_card(REPO / "cards" / "rf_cash_structuring")
+MARKER = "EXAMPLE_SECRET_MARKER_7731"
+
+DETECTOR_SQL = """
+SELECT [a.customer_id] AS customer_ids, [a.account_id] AS account_ids, [t.txn_id] AS txn_ids,
+       t.ts AS window_start, t.ts AS window_end, 'big cash' AS explanation
+FROM transactions t JOIN accounts a USING (account_id)
+WHERE t.code = 'CASH_DEPOSIT' AND t.amount >= 8000 AND t.amount < 10000
+"""
+
+OVERDRAWING_EXAMPLE = f'''
+"""{MARKER}"""
+from redflag_sim.world import World, Fixed
+from redflag_sim.world.rules import Payments
+
+EXPECTED = "fire"
+BREAKS = None
+DESCRIPTION = "overdraws on purpose"
+
+
+def build():
+    world = World(seed=1)
+    c = world.add_customer(occupation="nurse", onboarded="2025-01-01")
+    world.open_account(c, opened="2025-01-01", opening_balance=10)
+    world.intervene(c, window=("2025-02-03", "2025-02-04"),
+                    rule=Payments(name="wires", code="WIRE_OUT", count=1, amount=Fixed(5000)))
+    return world
+'''
+
+
+def _card_dir_with_examples(tmp_path: Path) -> Path:
+    card_dir = tmp_path / "cards" / CARD.id
+    (card_dir / "examples").mkdir(parents=True)
+    (card_dir / "examples" / "positive.py").write_text(f"# {MARKER}\n")
+    return card_dir
+
+
+def test_detector_author_never_receives_example_contents(tmp_path: Path) -> None:
+    _card_dir_with_examples(tmp_path)
+    model = ScriptedModel(replies=[
+        write("/detector.sql", DETECTOR_SQL, "w1"),
+        call("check_detector", {}, "c1"),
+        AIMessage(content="c1..c4 implemented"),
+    ])
+    failures = [Failure("near_miss_c4", "silent", "fired", "c4", CARD.condition("c4").text)]
+
+    detector = author_detector(CARD, tmp_path / "work" / "detector", model, failures=failures)
+
+    assert detector.name == "detector.sql"
+    seen = model.seen_text()
+    assert MARKER not in seen
+    assert "near_miss_c4" in seen
+    assert "breaks only c4" in seen
+    workspace_files = {p.name for p in (tmp_path / "work" / "detector").rglob("*") if p.is_file()}
+    assert workspace_files == {"card.yaml", "detector.sql"}
+
+
+def test_detector_author_check_tool_runs_in_sandbox(tmp_path: Path) -> None:
+    model = ScriptedModel(replies=[
+        write("/detector.sql", "SELEC broken", "w1"),
+        call("check_detector", {}, "c1"),
+        AIMessage(content="done"),
+    ])
+
+    author_detector(CARD, tmp_path / "detector", model)
+
+    tool_results = [m for batch in model.received for m in batch if isinstance(m, ToolMessage)]
+    assert any("ERROR running detector.sql" in str(m.content) for m in tool_results)
+
+
+def test_detector_message_lists_failures_without_data() -> None:
+    message = detector_author_message(
+        CARD, [Failure("positive", "fire", "silent", detail="0 hits")]
+    )
+
+    assert "positive example where every condition holds" in message
+    assert "expected fire, got silent" in message
+
+
+def test_invariant_breaking_example_is_reported_to_example_author(tmp_path: Path) -> None:
+    model = ScriptedModel(replies=[
+        write("/examples/positive.py", OVERDRAWING_EXAMPLE, "w1"),
+        call("run_example", {"name": "positive"}, "r1"),
+        AIMessage(content="done"),
+    ])
+
+    result = author_examples(CARD, tmp_path / "examples_ws", model)
+
+    tool_results = [str(m.content) for batch in model.received for m in batch if isinstance(m, ToolMessage)]
+    assert any("ERROR in positive.py" in r and "overdraft" in r for r in tool_results)
+    assert any("positive.py failed to run" in p and "overdraft" in p for p in result.problems)
+    assert any("near_miss_c1.py is missing" in p for p in result.problems)
+
+
+def test_example_author_receives_card_but_no_detector(tmp_path: Path) -> None:
+    card_dir = _card_dir_with_examples(tmp_path)
+    (card_dir / "detector.sql").write_text(f"-- {MARKER}\nSELECT 1")
+    model = ScriptedModel(replies=[AIMessage(content="nothing to do")])
+
+    author_examples(CARD, tmp_path / "examples_ws", model, feedback=["near_miss_c2.py is missing"])
+
+    seen = model.seen_text()
+    assert MARKER not in seen
+    assert "rf_cash_structuring" in seen
+    assert "near_miss_c2.py is missing" in seen
+    assert "world.intervene" in seen  # the world API reference is in the system prompt
+    files = {p.relative_to(tmp_path / "examples_ws").as_posix() for p in (tmp_path / "examples_ws").rglob("*") if p.is_file()}
+    assert files == {"card.yaml"}
+
+
+def test_make_model_requires_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from redflag_sim.stage_a.authors import AuthorError, make_model
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(AuthorError, match="OPENAI_API_KEY"):
+        make_model()
