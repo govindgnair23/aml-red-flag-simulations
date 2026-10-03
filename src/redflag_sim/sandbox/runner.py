@@ -55,12 +55,18 @@ class SandboxResult:
 
     @property
     def error(self) -> str:
-        """One-line reason for a failure ("" when ok)."""
+        """The exception that ended the run, without the stack ("" when ok)."""
         if self.timed_out:
             return "timed out"
         if self.ok:
             return ""
-        lines = [line for line in self.stderr.splitlines() if line.strip()]
+        lines = self.stderr.rstrip().splitlines()
+        starts = [i for i, line in enumerate(lines) if line.startswith("Traceback (most recent call last)")]
+        if starts:
+            tail = lines[starts[-1] + 1 :]
+            header = next((i for i, line in enumerate(tail) if not line.startswith(" ")), None)
+            if header is not None:
+                return "\n".join(tail[header:]).strip()
         return lines[-1] if lines else f"exit code {self.returncode}"
 
 

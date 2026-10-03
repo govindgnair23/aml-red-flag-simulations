@@ -279,7 +279,7 @@ write review.md; status stays conditions_approved until a person marks detector_
 
 **Verification:** Runner tests pass.
 
-- [ ] **Unit 6: Detector runner and Hit**
+- [x] **Unit 6: Detector runner and Hit**
 
 **Goal:** Execute a detector against exported CSVs and normalize the hits.
 
