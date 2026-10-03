@@ -94,7 +94,7 @@ status: draft | conditions_approved | detector_approved
 
 ```python
 def detect(con: duckdb.DuckDBPyConnection) -> list[Hit]:
-    """Tables available: customers, accounts, transactions."""
+    """Tables available: customers, accounts, transactions, branches."""
 
 Hit = {flag_id, customer_ids, account_ids, txn_ids, window_start, window_end, explanation}
 ```
@@ -106,8 +106,11 @@ Detectors default to SQL. Network patterns that need time-ordered paths may use 
 - `customers.csv`: customer_id, type, name, occupation_or_industry, onboarded_date, country, expected_monthly_volume
 - `accounts.csv`: account_id, customer_id, product, opened_date, opening_balance, currency, branch_id
 - `transactions.csv`: txn_id, account_id, ts, direction, amount, currency, code, channel, counterparty_name, counterparty_account, counterparty_country, branch_id, memo
+- `branches.csv`: branch_id, city, state, country
 
-The exact columns are fixed by the first plan. IDs are meaningless, and no column encodes a typology or label.
+The exact columns are fixed by Plan 001 (`redflag_sim.world.export.COLUMNS`; a test checks this list against the code). IDs are meaningless, and no column encodes a typology or label. `branches.csv` gives branch geography, which geographic red flags such as funnel accounts need. `transactions.branch_id` is set only for teller (CASH channel) transactions. Timestamps are naive local time, `YYYY-MM-DD HH:MM:SS`; amounts have two decimals.
+
+`export(world, out_dir)` writes the observable tables to `out_dir/observable/` and the evidence tags to `out_dir/answer/evidence.csv` (txn_id, flag_id). Export refuses to write if any observable value contains an evidence tag. Detectors load only `observable/`.
 
 ### Answer key (CSV, never shared with the system under test)
 

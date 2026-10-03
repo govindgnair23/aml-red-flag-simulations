@@ -213,7 +213,7 @@ write review.md; status stays conditions_approved until a person marks detector_
 
 **Verification:** Tests pass. A 180-day history for 3 customers with one intervention builds in under 1 second.
 
-- [ ] **Unit 3: CSV export with evidence separation**
+- [x] **Unit 3: CSV export with evidence separation**
 
 **Goal:** Export the observable CSVs plus a separate evidence file.
 
