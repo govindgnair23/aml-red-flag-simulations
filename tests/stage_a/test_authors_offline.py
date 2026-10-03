@@ -152,8 +152,8 @@ def test_example_message_lists_conditions_allowed_to_fail() -> None:
 
     from redflag_sim.stage_a.authors import example_author_message
 
-    c1, c2, c3 = CARD.conditions[:3]
-    card = replace(CARD, conditions=(c1, c2, replace(c3, depends_on=("c1", "c2")), *CARD.conditions[3:]))
+    c1, c2, c3, c4 = (replace(c, depends_on=()) for c in CARD.conditions)
+    card = replace(CARD, conditions=(c1, c2, replace(c3, depends_on=("c1", "c2")), c4))
     message = example_author_message(card)
 
     assert "- near_miss_c1: break c1; c3 may also fail because they depend on c1; keep c2, c4 true" in message
