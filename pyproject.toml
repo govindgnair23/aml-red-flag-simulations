@@ -22,3 +22,9 @@ dev = [
     "pytest>=8,<9",
     "ruff>=0.16.9",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+extend-exclude = ["archive"]
