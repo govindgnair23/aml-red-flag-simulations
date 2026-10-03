@@ -134,3 +134,14 @@ def test_make_model_requires_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(AuthorError, match="OPENAI_API_KEY"):
         make_model()
+
+
+def test_make_model_uses_responses_api_and_env_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    from redflag_sim.stage_a.authors import make_model
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+    monkeypatch.setenv("REDFLAG_SIM_MODEL", "some-model")
+    model = make_model()
+
+    assert model.model_name == "some-model"
+    assert model.use_responses_api is True

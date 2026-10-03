@@ -57,7 +57,8 @@ def make_model() -> BaseChatModel:
 
     if not os.environ.get("OPENAI_API_KEY"):
         raise AuthorError("OPENAI_API_KEY is not set")
-    return ChatOpenAI(model=model_name())
+    # Reasoning models accept function tools only on the Responses API.
+    return ChatOpenAI(model=model_name(), use_responses_api=True)
 
 
 def card_yaml(card: Card) -> str:
