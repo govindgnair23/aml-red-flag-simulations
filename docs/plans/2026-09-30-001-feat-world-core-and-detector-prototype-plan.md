@@ -234,7 +234,7 @@ write review.md; status stays conditions_approved until a person marks detector_
 
 **Verification:** Export tests pass. Files load in DuckDB with the expected types.
 
-- [ ] **Unit 4: Card schema and the two hand-written cards**
+- [x] **Unit 4: Card schema and the two hand-written cards**
 
 **Goal:** A typed card model and the first two cards, with conditions ready for human approval.
 
