@@ -20,7 +20,7 @@ from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
 
-from redflag_sim.cards import Card, dump_card, load_card
+from redflag_sim.cards import Card, load_card, set_status
 from redflag_sim.detect import DetectorResult, run_detector
 from redflag_sim.stage_a.authors import (
     DETECTOR_FILES,
@@ -210,7 +210,7 @@ def run_stage_a(
         install(final, card_dir / final.name)
 
     status = "conditions_approved" if result.passed else "needs_attention"
-    result.card = card.with_status(status)
-    dump_card(result.card, card_dir)
+    if status != card.status:
+        result.card = set_status(card_dir, status)
     write_review(result, card_dir / "review.md")
     return result

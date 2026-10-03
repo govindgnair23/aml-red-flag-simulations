@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import yaml
@@ -32,3 +33,14 @@ def dump_card(card: Card, path: Path | str) -> None:
         yaml.safe_dump(card.to_dict(), sort_keys=False, allow_unicode=True, width=100),
         encoding="utf-8",
     )
+
+
+def set_status(path: Path | str, status: str) -> Card:
+    """Change only the card's ``status:`` line, keeping the rest of the file as written."""
+    file = card_path(path)
+    card = load_card(file).with_status(status)
+    text, count = re.subn(r"(?m)^status:.*$", f"status: {status}", file.read_text(encoding="utf-8"), count=1)
+    if count != 1:
+        raise CardError(f"{file}: no top-level status line")
+    file.write_text(text, encoding="utf-8")
+    return card

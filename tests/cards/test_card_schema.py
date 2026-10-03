@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from redflag_sim.cards import CardError, dump_card, load_card
+from redflag_sim.cards import CardError, dump_card, load_card, set_status
 from redflag_sim.cards.schema import Card
 
 REPO = Path(__file__).resolve().parents[2]
@@ -110,3 +110,15 @@ def test_with_status_returns_updated_copy() -> None:
     approved = card.with_status("conditions_approved")
     assert approved.status == "conditions_approved"
     assert card.status == "draft"
+
+
+def test_set_status_changes_only_the_status_line(tmp_path: Path) -> None:
+    path = tmp_path / "card.yaml"
+    original = (REPO / "cards" / "rf_cash_structuring" / "card.yaml").read_text()
+    path.write_text(original)
+
+    card = set_status(path, "needs_attention")
+
+    assert card.status == "needs_attention"
+    changed = [(a, b) for a, b in zip(original.splitlines(), path.read_text().splitlines(), strict=True) if a != b]
+    assert changed == [("status: conditions_approved", "status: needs_attention")]
