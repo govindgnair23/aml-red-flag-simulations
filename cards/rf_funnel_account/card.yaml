@@ -1,0 +1,69 @@
+id: rf_funnel_account
+version: 1
+status: draft
+source:
+  document: >-
+    FinCEN Advisory FIN-2014-A005, Update on U.S. Currency Restrictions in Mexico: Funnel
+    Accounts and TBML (May 28, 2014)
+  citation: FIN-2014-A005
+  text: >-
+    Paraphrase: an account opened in one geographic area receives multiple cash deposits,
+    often below $10,000, made at branches in other, distant geographic areas. The money
+    is withdrawn or moved out of the account soon after it arrives, for example by wire,
+    check or cash withdrawal.
+conditions:
+  - id: c1
+    text: >-
+      Cash deposits into one account are made at branches in a state different from the
+      state of the account's home branch (out-of-area deposits).
+    rule: >-
+      transactions.code = 'CASH_DEPOSIT' and branches[transactions.branch_id].state !=
+      branches[accounts.branch_id].state
+  - id: c2
+    text: The out-of-area deposits are made in at least 2 different states.
+    rule: count(distinct deposit branch state) >= 2
+  - id: c3
+    text: At least 4 out-of-area cash deposits into the account within 30 days.
+    rule: count(out-of-area cash deposits) >= 4 with max(ts) - min(ts) <= 30 days
+  - id: c4
+    text: >-
+      Money leaves quickly: debits from the account between the first out-of-area deposit
+      and 7 days after the last one add up to at least 80% of the out-of-area deposits.
+    rule: >-
+      sum(debits in [first_deposit_ts, last_deposit_ts + 7 days]) >= 0.8 * sum(out-of-area
+      deposits)
+required_fields:
+  - transactions.code
+  - transactions.amount
+  - transactions.ts
+  - transactions.direction
+  - transactions.account_id
+  - transactions.branch_id
+  - accounts.branch_id
+  - branches.state
+variation_dimensions:
+  - name: n_deposits
+    range: [4, 15]
+    description: Number of out-of-area cash deposits.
+  - name: n_states
+    range: [2, 5]
+    description: Number of distinct out-of-area states the deposits are made in.
+  - name: deposit_amount
+    range: [1000, 9900]
+    description: Amount of each deposit (often, but not necessarily, under $10,000).
+  - name: window_days
+    range: [5, 30]
+    description: Calendar days spanned by the out-of-area deposits.
+  - name: outflow_channel
+    values: [WIRE_OUT, CASH_WITHDRAWAL, ATM_WITHDRAWAL, P2P_OUT]
+    description: How the money leaves the account.
+  - name: outflow_ratio
+    range: [0.8, 1.0]
+    description: Share of the deposited amount that leaves within the outflow period.
+  - name: outflow_delay_days
+    range: [0, 7]
+    description: Days between a deposit and the outflow that follows it.
+notes: >-
+  Not observable in the exported data, so excluded from the conditions: that the
+  deposits are made by several different, unrelated people, and that the funds are later
+  used for trade-based money laundering.

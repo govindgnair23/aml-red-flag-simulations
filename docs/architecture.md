@@ -87,8 +87,13 @@ variation_dimensions:
   - {name: window_days, range: [1, 5]}
   - {name: n_accounts, range: [1, 3]}
   - {name: n_branches, range: [1, 4]}
-status: draft | conditions_approved | detector_approved
+  - {name: outflow_channel, values: [WIRE_OUT, CASH_WITHDRAWAL]}  # categorical dimension
+status: draft | conditions_approved | detector_approved | needs_attention
+detector_version: 1        # set when a person approves the detector
+notes: "aspects of the red flag left out because they are not observable"
 ```
+
+Cards are loaded by `redflag_sim.cards.load_card` (`Card`, `Condition`, `Param`, `VariationDimension`). The loader rejects duplicate condition IDs, unknown statuses, variation dimensions with neither `range` nor `values`, and `required_fields` that are not exported columns. `Condition.profile_refs` lists `profile.*` references, which Plan 003 resolves. `needs_attention` marks a card whose detector failed its examples after the maximum number of attempts.
 
 ### Detector interface
 
