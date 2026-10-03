@@ -64,7 +64,7 @@ Rules:
 - `runtime/`: run outputs (gitignored)
 - `docs/`: see Source of truth
 
-Some of this layout is still being built (see the active plan). The old code lives in `archive/legacy/`, which is excluded from pytest and ruff. `src/tools/seeding.py` moves into `src/redflag_sim/` in Plan 001, Unit 1.
+Some of this layout is still being built (see the active plan). The old code lives in `archive/legacy/`, which is excluded from pytest and ruff.
 
 ## Commands
 

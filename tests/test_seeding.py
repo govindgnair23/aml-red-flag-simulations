@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from src.tools.seeding import derive_effective_seed, derive_tool_seed
+from redflag_sim.seeding import derive_effective_seed, derive_tool_seed
 
 
 def test_derive_effective_seed_is_deterministic_for_same_inputs() -> None:

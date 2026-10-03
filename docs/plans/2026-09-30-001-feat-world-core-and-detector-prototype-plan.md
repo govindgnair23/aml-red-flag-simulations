@@ -121,7 +121,7 @@ write review.md; status stays conditions_approved until a person marks detector_
 
 **Verification:** Done 2026-10-03. `uv run pytest` gives 3 passed (seeding only), and `uv run ruff check .` is clean.
 
-- [ ] **Unit 1: Package layout and dependencies**
+- [x] **Unit 1: Package layout and dependencies**
 
 **Goal:** Proper `redflag_sim` package with the new dependencies.
 
