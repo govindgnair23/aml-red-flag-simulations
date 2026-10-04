@@ -47,6 +47,8 @@ class SandboxResult:
     stderr: str
     timed_out: bool
     workdir: Path
+    #: The run's root directory. The caller owns it (and deletes it when done).
+    root: Path
     outputs: dict[str, Path] = field(default_factory=dict)
 
     @property
@@ -83,7 +85,8 @@ def run_script(
 
     ``inputs`` are copied read-only into ``work/inputs/``; ``files`` (e.g. a detector
     module the script imports) are copied into ``work/`` and are import-checked
-    like the script itself.
+    like the script itself. Without ``root`` a temporary directory is created; the
+    caller owns it (``SandboxResult.root``).
     """
     root = Path(root) if root is not None else Path(tempfile.mkdtemp(prefix="redflag-sandbox-"))
     root = root.resolve()
@@ -130,7 +133,10 @@ def run_script(
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
-        os.killpg(proc.pid, signal.SIGKILL)
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:  # the group exited between the timeout and the kill
+            pass
         stdout, stderr = proc.communicate()
 
     outputs = {
@@ -142,5 +148,6 @@ def run_script(
         stderr=stderr,
         timed_out=timed_out,
         workdir=work,
+        root=root,
         outputs=outputs,
     )

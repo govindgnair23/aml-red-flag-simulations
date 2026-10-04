@@ -73,6 +73,8 @@ def run_detector(
         )
         if not result.ok:
             return DetectorResult(ok=False, error=result.error, stderr=result.stderr)
+        if "hits.json" not in result.outputs:
+            return DetectorResult(ok=False, error="the detector exited without returning rows")
         rows = json.loads(result.outputs["hits.json"].read_text())
     finally:
         shutil.rmtree(root, ignore_errors=True)

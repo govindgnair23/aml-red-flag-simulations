@@ -59,6 +59,8 @@ def to_hit(index: int, row: Any, flag_id: str, known_txn_ids: set[str] | None = 
             raise HitValidationError(f"hit {index}: unknown txn_id(s) {unknown[:5]}")
     start = _when(index, "window_start", row["window_start"])
     end = _when(index, "window_end", row["window_end"])
+    if (start.tzinfo is None) != (end.tzinfo is None):
+        raise HitValidationError(f"hit {index}: window_start and window_end mix naive and aware times")
     if end < start:
         raise HitValidationError(f"hit {index}: window_end {end} is before window_start {start}")
     return Hit(

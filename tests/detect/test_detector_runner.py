@@ -91,6 +91,13 @@ def _row_sql(txn_ids: str) -> str:
         ("SELECT 1 AS foo", "missing column"),
         (_row_sql("'abc'"), "txn_ids"),
         (_row_sql("['NOPE']"), "unknown txn_id"),
+        (_row_sql("[]::VARCHAR[]"), "empty"),
+        (
+            _row_sql("[(SELECT min(txn_id) FROM transactions)]").replace(
+                "TIMESTAMP '2025-01-02' AS window_end", "TIMESTAMP '2024-01-02' AS window_end"
+            ),
+            "before window_start",
+        ),
     ],
 )
 def test_malformed_rows_give_clear_error(tmp_path: Path, sql: str, message: str) -> None:
@@ -193,3 +200,34 @@ def test_fixed_amount_world_has_branch_table(tmp_path: Path) -> None:
 
     assert result.ok, result.error
     assert len(result.hits[0].explanation) == 2
+
+
+def test_partial_evidence_coverage_is_reported(tmp_path: Path) -> None:
+    observable, evidence = _episode(tmp_path, count=4)
+    sql = STRUCTURING_SQL.replace("list(d2.txn_id ORDER BY d2.ts) AS txn_ids", "[min(d2.txn_id)] AS txn_ids")
+
+    result = run_detector(_detector(tmp_path, "detector.sql", sql), observable, flag_id="rf_x", evidence_txn_ids=evidence)
+
+    assert result.ok, result.error
+    assert result.fired
+    assert result.covers_evidence is False
+
+
+def test_python_detector_must_return_a_list(tmp_path: Path) -> None:
+    observable, _ = _episode(tmp_path, count=4)
+    detector = _detector(tmp_path, "detector.py", "def detect(con):\n    return {}\n")
+
+    result = run_detector(detector, observable, flag_id="rf_x")
+
+    assert not result.ok
+    assert "list of dicts" in result.error
+
+
+def test_python_detector_cannot_import_world_core(tmp_path: Path) -> None:
+    observable, _ = _episode(tmp_path, count=4)
+    source = "from redflag_sim.world import World\n\ndef detect(con):\n    return []\n"
+
+    result = run_detector(_detector(tmp_path, "detector.py", source), observable, flag_id="rf_x")
+
+    assert not result.ok
+    assert "not allowed in the sandbox" in result.error
