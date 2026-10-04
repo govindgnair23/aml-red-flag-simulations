@@ -6,3 +6,8 @@ __pycache__/
 # Runtime artifacts
 runtime/
 references/
+
+# Secrets (also covered by many global ignores; kept here so every clone is safe)
+.env
+.env.*
+!.env.example
