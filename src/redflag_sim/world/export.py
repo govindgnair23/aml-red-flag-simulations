@@ -44,7 +44,8 @@ DUCKDB_TYPES: dict[str, dict[str, str]] = {
     "branches": {},
 }
 
-EVIDENCE_COLUMNS = ("txn_id", "flag_id")
+#: ``tag`` is the intervention's evidence tag: a flag id when the script passes one, else "evidence".
+EVIDENCE_COLUMNS = ("txn_id", "tag")
 
 
 @dataclass(frozen=True)

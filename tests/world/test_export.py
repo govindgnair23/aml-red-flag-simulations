@@ -38,7 +38,7 @@ def test_writes_observable_tables_and_separate_evidence(tmp_path: Path) -> None:
     assert paths.evidence.parent != paths.observable_dir
     rows = list(csv.DictReader(paths.evidence.open()))
     assert len(rows) == 4
-    assert {r["flag_id"] for r in rows} == {TAG}
+    assert {r["tag"] for r in rows} == {TAG}
 
 
 def test_observable_files_leak_nothing(tmp_path: Path) -> None:
