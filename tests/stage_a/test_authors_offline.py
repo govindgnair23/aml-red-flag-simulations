@@ -71,8 +71,8 @@ def test_detector_author_never_receives_example_contents(tmp_path: Path) -> None
     assert MARKER not in seen
     assert "near_miss_c4" in seen
     assert "breaks c4" in seen
-    workspace_files = {p.name for p in (tmp_path / "work" / "detector").rglob("*") if p.is_file()}
-    assert workspace_files == {"card.yaml", "detector.sql"}
+    visible = {p.name for p in (tmp_path / "work" / "detector").iterdir() if not p.name.startswith(".")}
+    assert visible == {"card.yaml", "detector.sql"}
 
 
 def test_detector_author_check_tool_runs_in_sandbox(tmp_path: Path) -> None:
@@ -128,20 +128,20 @@ def test_example_author_receives_card_but_no_detector(tmp_path: Path) -> None:
     assert files == {"card.yaml"}
 
 
-def test_make_model_requires_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    from redflag_sim.stage_a.authors import AuthorError, make_model
+def test_openai_model_requires_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from redflag_sim.stage_a.backends import BackendError, make_openai_model
 
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    with pytest.raises(AuthorError, match="OPENAI_API_KEY"):
-        make_model()
+    with pytest.raises(BackendError, match="OPENAI_API_KEY"):
+        make_openai_model()
 
 
 def test_make_model_uses_responses_api_and_env_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    from redflag_sim.stage_a.authors import make_model
+    from redflag_sim.stage_a.backends import make_openai_model
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
     monkeypatch.setenv("REDFLAG_SIM_MODEL", "some-model")
-    model = make_model()
+    model = make_openai_model()
 
     assert model.model_name == "some-model"
     assert model.use_responses_api is True

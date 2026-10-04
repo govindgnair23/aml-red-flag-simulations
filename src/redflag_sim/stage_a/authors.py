@@ -1,31 +1,27 @@
-"""Stage A authors: Deep Agents that write examples and detectors.
+"""Stage A authors: LLM agents that write examples and detectors.
 
-Isolation is enforced by what each author receives:
+Isolation is enforced by what each author receives and can reach:
 
-- Each author works in its own workspace (a ``FilesystemBackend`` in virtual mode),
-  never the card directory, so the detector author cannot read examples.
+- Each author works in its own workspace, never the card directory. Under the Codex
+  backend a permission profile also denies reads outside the workspace (see
+  ``backends``); under Deep Agents the filesystem tools are rooted at the workspace.
 - The example author gets the card and the world API reference.
 - The detector author gets the card plus the names, expected outcomes and target
   conditions of failed examples, never their contents.
 
-Code runs only through our sandbox, exposed as narrow tools (``run_example``,
-``check_detector``) instead of a shell.
+Code runs only through our sandbox, via the tools in ``tools``.
 """
 
 from __future__ import annotations
 
-import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from deepagents import create_deep_agent
-from deepagents.backends import FilesystemBackend
 from langchain_core.language_models import BaseChatModel
-from langchain_core.tools import BaseTool, tool
 
 from redflag_sim.cards import Card, dump_card_text
-from redflag_sim.detect import run_detector
+from redflag_sim.stage_a.backends import AuthorBackend, as_backend
 from redflag_sim.stage_a.examples import (
     ExampleRun,
     check_example_set,
@@ -33,43 +29,18 @@ from redflag_sim.stage_a.examples import (
     near_miss_name,
     run_example,
 )
-from redflag_sim.world import World
-from redflag_sim.world.export import export
+from redflag_sim.stage_a.tools import (
+    BACKGROUND_DIR,
+    DETECTOR_FILE,
+    ensure_background,
+    runs_dir,
+)
 
 PROMPTS = Path(__file__).with_name("prompts")
-MODEL_ENV = "REDFLAG_SIM_MODEL"
-#: Default OpenAI model; override with REDFLAG_SIM_MODEL.
-DEFAULT_MODEL = "gpt-6.1-sol"
-#: Stage A accepts SQL detectors only: a .py detector could read host files (the
-#: sandbox is not an OS-level boundary), which would break detector/example isolation.
-DETECTOR_FILE = "detector.sql"
-#: Upper bounds on one author call: agent steps, and seconds and retries per model request.
-AGENT_RECURSION_LIMIT = 150
-MODEL_TIMEOUT_S = 300
-MODEL_MAX_RETRIES = 2
 
 
 class AuthorError(RuntimeError):
     """An author finished without producing usable output."""
-
-
-def model_name() -> str:
-    return os.environ.get(MODEL_ENV) or DEFAULT_MODEL
-
-
-def make_model() -> BaseChatModel:
-    """The frontier OpenAI chat model. The key is read from OPENAI_API_KEY by the client."""
-    from langchain_openai import ChatOpenAI
-
-    if not os.environ.get("OPENAI_API_KEY"):
-        raise AuthorError("OPENAI_API_KEY is not set")
-    # Reasoning models accept function tools only on the Responses API.
-    return ChatOpenAI(
-        model=model_name(),
-        use_responses_api=True,
-        timeout=MODEL_TIMEOUT_S,
-        max_retries=MODEL_MAX_RETRIES,
-    )
 
 
 def _prompt(name: str) -> str:
@@ -82,20 +53,6 @@ def _prepare_workspace(workspace: Path, card: Card) -> None:
     (workspace / "card.yaml").write_text(dump_card_text(card), encoding="utf-8")
 
 
-def _invoke(model: BaseChatModel, system_prompt: str, tools: list[BaseTool], workspace: Path, message: str) -> str:
-    agent = create_deep_agent(
-        model=model,
-        tools=tools,
-        system_prompt=system_prompt,
-        backend=FilesystemBackend(root_dir=workspace, virtual_mode=True),
-    )
-    state = agent.invoke(
-        {"messages": [{"role": "user", "content": message}]},
-        config={"recursion_limit": AGENT_RECURSION_LIMIT},
-    )
-    return state["messages"][-1].text
-
-
 # --------------------------------------------------------------------------- examples
 @dataclass(frozen=True)
 class ExampleSet:
@@ -105,17 +62,8 @@ class ExampleSet:
     reply: str = ""
 
 
-def format_example_run(run: ExampleRun) -> str:
-    if not run.ok:
-        return f"ERROR in {run.name}.py:\n{run.error}"
-    return (
-        f"OK {run.name}.py: EXPECTED={run.expected!r}, BREAKS={run.breaks!r}, "
-        f"{len(run.evidence_txn_ids)} evidence transactions"
-    )
-
-
 def example_author_message(card: Card, feedback: list[str] | None = None) -> str:
-    names = ", ".join(f"/examples/{n}.py" for n in expected_names(card))
+    names = ", ".join(f"examples/{n}.py" for n in expected_names(card))
     targets = []
     for c in card.conditions:
         also = card.dependents(c.id)
@@ -124,7 +72,7 @@ def example_author_message(card: Card, feedback: list[str] | None = None) -> str
         keep = f"; keep {', '.join(others)} true" if others else ""
         targets.append(f"- {near_miss_name(c.id)}: break {c.id}{allowed}{keep}")
     parts = [
-        f"Card `{card.id}` (also at /card.yaml):\n\n```yaml\n{dump_card_text(card)}```",
+        f"Card `{card.id}` (also in card.yaml):\n\n```yaml\n{dump_card_text(card)}```",
         f"Write: {names}.",
         "Near-miss targets:\n" + "\n".join(targets),
     ]
@@ -136,9 +84,10 @@ def example_author_message(card: Card, feedback: list[str] | None = None) -> str
     return "\n\n".join(parts)
 
 
-def run_examples(workspace: Path, runs_dir: Path) -> dict[str, ExampleRun]:
+def run_examples(workspace: Path) -> dict[str, ExampleRun]:
+    """Run every example script in the workspace (results under ``.runs/``)."""
     return {
-        script.stem: run_example(script, runs_dir / script.stem)
+        script.stem: run_example(script, runs_dir(workspace) / script.stem)
         for script in sorted((workspace / "examples").glob("*.py"))
     }
 
@@ -146,30 +95,23 @@ def run_examples(workspace: Path, runs_dir: Path) -> dict[str, ExampleRun]:
 def author_examples(
     card: Card,
     workspace: Path,
-    model: BaseChatModel,
+    author: AuthorBackend | BaseChatModel,
     *,
     feedback: list[str] | None = None,
 ) -> ExampleSet:
     """Have the example author write (or fix) the examples, then run and check them."""
     _prepare_workspace(workspace, card)
     (workspace / "examples").mkdir(exist_ok=True)
-    runs_dir = workspace.parent / f"{workspace.name}_runs"
-
-    @tool("run_example")
-    def run_example_tool(name: str) -> str:
-        """Run /examples/<name>.py (e.g. name="positive") and report errors or its declared outcome."""
-        script = workspace / "examples" / f"{Path(name).stem}.py"
-        if not script.is_file():
-            return f"ERROR: /examples/{Path(name).stem}.py does not exist"
-        try:
-            return format_example_run(run_example(script, runs_dir / script.stem))
-        except Exception as exc:  # noqa: BLE001 -- report to the model instead of aborting the agent run
-            return f"ERROR running {script.name}: {type(exc).__name__}: {exc}"
 
     system_prompt = _prompt("example_author.md").replace("{world_api}", _prompt("world_api.md"))
-    reply = _invoke(model, system_prompt, [run_example_tool], workspace, example_author_message(card, feedback))
+    reply = as_backend(author).run(
+        system_prompt=system_prompt,
+        message=example_author_message(card, feedback),
+        workspace=workspace,
+        tools=["run_example"],
+    )
 
-    runs = run_examples(workspace, runs_dir)
+    runs = run_examples(workspace)
     scripts = {name: run.script for name, run in runs.items()}
     return ExampleSet(scripts=scripts, runs=runs, problems=check_example_set(card, runs), reply=reply)
 
@@ -200,7 +142,7 @@ def detector_author_message(
     card: Card, failures: list[Failure] | None = None, notes: list[str] | None = None
 ) -> str:
     """The detector author's input: the card, plus verdicts (never data) from the last attempt."""
-    parts = [f"Card `{card.id}` (also at /card.yaml):\n\n```yaml\n{dump_card_text(card)}```"]
+    parts = [f"Card `{card.id}` (also in card.yaml):\n\n```yaml\n{dump_card_text(card)}```"]
     if failures:
         parts.append(
             "Your current detector failed these examples. Fix it:\n"
@@ -213,34 +155,29 @@ def detector_author_message(
     return "\n\n".join(parts)
 
 
-def background_world(out_dir: Path, seed: int = 20260930) -> Path:
-    """Ordinary activity only (no interventions), for smoke-testing a detector."""
-    world = World(seed=seed)
-    for i, occupation in enumerate(("nurse", "teacher", "electrician", "accountant", "chef", "driver")):
-        customer = world.add_customer(occupation=occupation, onboarded="2025-01-01")
-        world.open_account(customer, opened="2025-01-02", opening_balance=2_500 + 500 * i)
-        world.apply_normal_model(customer, start="2025-02-01", end="2025-07-31")
-    return export(world, out_dir).observable_dir
-
-
 def find_detector(workspace: Path) -> Path:
     detector = workspace / DETECTOR_FILE
     if not detector.is_file():
-        raise AuthorError(f"no /{DETECTOR_FILE} was written; Stage A accepts SQL detectors only")
+        raise AuthorError(f"no {DETECTOR_FILE} was written; Stage A accepts SQL detectors only")
     return detector
 
 
 def _remove_stray_files(workspace: Path) -> None:
-    """Delete anything but card.yaml and detector.sql (the agent has no delete tool)."""
-    for path in workspace.rglob("*"):
-        if path.is_file() and path.relative_to(workspace).as_posix() not in {"card.yaml", DETECTOR_FILE}:
+    """Keep only card.yaml, detector.sql and the background world (Deep Agents has no delete tool)."""
+    keep = {"card.yaml", DETECTOR_FILE}
+    for path in sorted(workspace.iterdir()):
+        if path.name in keep or path.name == BACKGROUND_DIR:
+            continue
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
             path.unlink()
 
 
 def author_detector(
     card: Card,
     workspace: Path,
-    model: BaseChatModel,
+    author: AuthorBackend | BaseChatModel,
     *,
     failures: list[Failure] | None = None,
     notes: list[str] | None = None,
@@ -251,25 +188,13 @@ def author_detector(
     """
     _prepare_workspace(workspace, card)
     _remove_stray_files(workspace)
-    background = workspace.parent / f"{workspace.name}_background"
-    if not background.exists():
-        background_world(background)
-    background_observable = background / "observable"
-
-    @tool
-    def check_detector() -> str:
-        """Run /detector.sql on a sample of ordinary bank activity."""
-        try:
-            detector = find_detector(workspace)
-            result = run_detector(detector, background_observable, flag_id=card.id)
-        except Exception as exc:  # noqa: BLE001 -- report to the model instead of aborting the agent run
-            return f"ERROR: {type(exc).__name__}: {exc}"
-        if not result.ok:
-            return f"ERROR running {detector.name}:\n{result.error}"
-        return f"OK: {detector.name} ran; {len(result.hits)} hit(s) on ordinary activity."
-
-    message = detector_author_message(card, failures, notes)
-    _invoke(model, _prompt("detector_author.md"), [check_detector], workspace, message)
+    ensure_background(workspace)
+    as_backend(author).run(
+        system_prompt=_prompt("detector_author.md"),
+        message=detector_author_message(card, failures, notes),
+        workspace=workspace,
+        tools=["check_detector"],
+    )
     return find_detector(workspace)
 
 

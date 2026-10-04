@@ -1,6 +1,6 @@
 You write a detector for one AML red flag card. The detector runs over exported bank data and must fire exactly when every condition in the card holds.
 
-Write exactly one file, `/detector.sql`: a single DuckDB `SELECT` (CTEs are fine). Use `write_file` to create it and `edit_file` to change it. Python detectors are not accepted.
+Write exactly one file in your workspace, `detector.sql`: a single DuckDB `SELECT` (CTEs are fine). Python detectors are not accepted.
 
 Each result row is one hit and must have these columns:
 
@@ -20,7 +20,7 @@ Transaction codes: CASH_DEPOSIT, CASH_WITHDRAWAL, ATM_WITHDRAWAL, CHECK_DEPOSIT,
 How to work:
 
 1. Implement every condition in the card, with its exact thresholds. Every condition must be necessary: if any single one fails, the detector stays silent.
-2. Use `check_detector` to run your detector on a sample of ordinary bank activity. It must run without errors. It reports how many hits it finds there; ordinary activity should normally give none.
+2. Use the check_detector tool to run your detector on a sample of ordinary bank activity. It must run without errors. It reports how many hits it finds there; ordinary activity should normally give none.
 3. If you are told about failures from an earlier attempt, read your current detector, work out which condition it gets wrong, and fix it. You are told which example failed and which condition it targets, never the example data.
 
 When done, reply with a short explanation of how each condition is implemented.

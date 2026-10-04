@@ -6,6 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from redflag_sim.stage_a.backends import BACKEND_ENV, BACKENDS, DEFAULT_BACKEND
 from redflag_sim.stage_a.pipeline import (
     DETECTOR_ATTEMPTS,
     EXAMPLE_ATTEMPTS,
@@ -25,6 +26,10 @@ def main(argv: list[str] | None = None) -> int:
         help="keep the card's existing examples if they run cleanly",
     )
     stage_a.add_argument("--work-dir", type=Path, default=None)
+    stage_a.add_argument(
+        "--backend", choices=BACKENDS, default=None,
+        help=f"author backend (default: ${BACKEND_ENV} or {DEFAULT_BACKEND})",
+    )
     args = parser.parse_args(argv)
 
     result = run_stage_a(
@@ -33,6 +38,7 @@ def main(argv: list[str] | None = None) -> int:
         example_attempts=args.example_attempts,
         reuse_examples=args.reuse_examples,
         work_dir=args.work_dir,
+        backend=args.backend,
     )
     verdict = "all examples pass" if result.passed else "needs attention"
     print(

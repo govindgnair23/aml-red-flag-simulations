@@ -1,0 +1,113 @@
+"""What an author may run, as plain functions over its workspace.
+
+Deep Agents exposes these as LangChain tools; Codex runs them as shell commands
+(``python -m redflag_sim.stage_a.tools run-example positive``) from the workspace
+root. Everything they read or write stays inside the workspace, so they also work
+under Codex's sandbox, which denies reads and writes elsewhere.
+
+Workspace layout::
+
+    card.yaml              the card (both authors)
+    examples/<name>.py     example author's scripts
+    .runs/<name>/          example runs (exported worlds)
+    detector.sql           detector author's detector
+    .background/           ordinary-activity world for check-detector
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from redflag_sim.cards import load_card
+from redflag_sim.detect import run_detector
+from redflag_sim.stage_a.examples import ExampleRun, run_example
+from redflag_sim.world import World
+from redflag_sim.world.export import export
+
+RUNS_DIR = ".runs"
+BACKGROUND_DIR = ".background"
+#: Stage A accepts SQL detectors only: a .py detector could read host files, which
+#: would break detector/example isolation under the Deep Agents backend.
+DETECTOR_FILE = "detector.sql"
+
+
+def runs_dir(workspace: Path) -> Path:
+    return workspace / RUNS_DIR
+
+
+def format_example_run(run: ExampleRun) -> str:
+    if not run.ok:
+        return f"ERROR in {run.name}.py:\n{run.error}"
+    return (
+        f"OK {run.name}.py: EXPECTED={run.expected!r}, BREAKS={run.breaks!r}, "
+        f"{len(run.evidence_txn_ids)} evidence transactions"
+    )
+
+
+def run_example_report(workspace: Path, name: str) -> str:
+    """Run ``examples/<name>.py`` and report errors or its declared outcome."""
+    stem = Path(name).stem
+    script = workspace / "examples" / f"{stem}.py"
+    if not script.is_file():
+        return f"ERROR: examples/{stem}.py does not exist"
+    try:
+        return format_example_run(run_example(script, runs_dir(workspace) / stem))
+    except Exception as exc:  # noqa: BLE001 -- report to the author instead of aborting its run
+        return f"ERROR running {script.name}: {type(exc).__name__}: {exc}"
+
+
+def background_world(out_dir: Path, seed: int = 20260930) -> Path:
+    """Ordinary activity only (no interventions), for smoke-testing a detector."""
+    world = World(seed=seed)
+    for i, occupation in enumerate(("nurse", "teacher", "electrician", "accountant", "chef", "driver")):
+        customer = world.add_customer(occupation=occupation, onboarded="2025-01-01")
+        world.open_account(customer, opened="2025-01-02", opening_balance=2_500 + 500 * i)
+        world.apply_normal_model(customer, start="2025-02-01", end="2025-07-31")
+    return export(world, out_dir).observable_dir
+
+
+def ensure_background(workspace: Path) -> Path:
+    observable = workspace / BACKGROUND_DIR / "observable"
+    if not observable.is_dir():
+        background_world(workspace / BACKGROUND_DIR)
+    return observable
+
+
+def check_detector_report(workspace: Path) -> str:
+    """Run ``detector.sql`` on a sample of ordinary bank activity."""
+    detector = workspace / DETECTOR_FILE
+    if not detector.is_file():
+        return f"ERROR: no {DETECTOR_FILE} in the workspace; Stage A accepts SQL detectors only"
+    try:
+        card = load_card(workspace / "card.yaml")
+        result = run_detector(
+            detector, ensure_background(workspace), flag_id=card.id, scratch_dir=workspace / ".scratch"
+        )
+    except Exception as exc:  # noqa: BLE001 -- report to the author instead of aborting its run
+        return f"ERROR: {type(exc).__name__}: {exc}"
+    if not result.ok:
+        return f"ERROR running {detector.name}:\n{result.error}"
+    return f"OK: {detector.name} ran; {len(result.hits)} hit(s) on ordinary activity."
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m redflag_sim.stage_a.tools")
+    parser.add_argument("--workspace", type=Path, default=Path.cwd())
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run-example", help="run examples/<name>.py")
+    run.add_argument("name")
+    commands.add_parser("check-detector", help="run detector.sql on ordinary activity")
+    args = parser.parse_args(argv)
+
+    workspace = args.workspace.resolve()
+    if args.command == "run-example":
+        print(run_example_report(workspace, args.name))
+    else:
+        print(check_detector_report(workspace))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

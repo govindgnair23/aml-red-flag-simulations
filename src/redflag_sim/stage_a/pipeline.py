@@ -23,19 +23,18 @@ from langchain_core.language_models import BaseChatModel
 from redflag_sim.cards import Card, load_card, set_status
 from redflag_sim.detect import DetectorResult, run_detector
 from redflag_sim.stage_a.authors import (
-    DETECTOR_FILE,
     AuthorError,
     ExampleSet,
     Failure,
     author_detector,
     author_examples,
     install,
-    make_model,
-    model_name,
     run_examples,
 )
+from redflag_sim.stage_a.backends import AuthorBackend, as_backend, make_backend
 from redflag_sim.stage_a.examples import ExampleRun, check_example_set, expected_names
 from redflag_sim.stage_a.review import write_review
+from redflag_sim.stage_a.tools import DETECTOR_FILE
 
 DETECTOR_ATTEMPTS = 3
 EXAMPLE_ATTEMPTS = 2
@@ -141,7 +140,7 @@ def _examples(
     card: Card,
     card_dir: Path,
     work: Path,
-    model: BaseChatModel | None,
+    author: AuthorBackend | None,
     *,
     reuse: bool,
     attempts: int,
@@ -152,7 +151,7 @@ def _examples(
         (workspace / "examples").mkdir(parents=True, exist_ok=True)
         for script in existing:
             shutil.copyfile(script, workspace / "examples" / script.name)
-        runs = run_examples(workspace, work / "examples_ws_runs")
+        runs = run_examples(workspace)
         examples = ExampleSet(
             scripts={n: r.script for n, r in runs.items()},
             runs=runs,
@@ -163,13 +162,13 @@ def _examples(
         feedback = examples.problems
     else:
         feedback = None
-    if model is None:
-        raise StageAError("an example model is required to write examples")
-    examples = author_examples(card, workspace, model, feedback=feedback)
+    if author is None:
+        raise StageAError("an example author is required to write examples")
+    examples = author_examples(card, workspace, author, feedback=feedback)
     for _ in range(attempts - 1):
         if not examples.problems:
             break
-        examples = author_examples(card, workspace, model, feedback=examples.problems)
+        examples = author_examples(card, workspace, author, feedback=examples.problems)
     return examples
 
 
@@ -186,7 +185,7 @@ def _prepare_work(work: Path) -> None:
 
 
 def _detector_attempts(
-    card: Card, examples: ExampleSet, workspace: Path, model: BaseChatModel, attempts: int
+    card: Card, examples: ExampleSet, workspace: Path, author: AuthorBackend, attempts: int
 ) -> list[Attempt]:
     """Up to ``attempts`` rounds of: author writes/fixes the detector, every example is run through it."""
     history: list[Attempt] = []
@@ -194,7 +193,7 @@ def _detector_attempts(
     notes: list[str] = []
     for number in range(1, attempts + 1):
         try:
-            detector = author_detector(card, workspace, model, failures=failures, notes=notes)
+            detector = author_detector(card, workspace, author, failures=failures, notes=notes)
         except AuthorError as exc:
             history.append(Attempt(number, None, "", [], error=str(exc)))
             failures, notes = [], [str(exc)]
@@ -225,8 +224,9 @@ def _install(card_dir: Path, result: StageAResult) -> None:
 def run_stage_a(
     card_dir: Path | str,
     *,
-    example_model: BaseChatModel | None = None,
-    detector_model: BaseChatModel | None = None,
+    example_model: AuthorBackend | BaseChatModel | None = None,
+    detector_model: AuthorBackend | BaseChatModel | None = None,
+    backend: str | None = None,
     work_dir: Path | str | None = None,
     detector_attempts: int = DETECTOR_ATTEMPTS,
     example_attempts: int = EXAMPLE_ATTEMPTS,
@@ -235,9 +235,14 @@ def run_stage_a(
 ) -> StageAResult:
     """Run Stage A for one card.
 
+    Authors default to the backend named by ``backend`` / REDFLAG_SIM_BACKEND (codex
+    unless set); ``example_model`` / ``detector_model`` override it (a bare chat model
+    runs as a Deep Agent).
+
     The card directory is changed only at the end: examples and detector are
     installed together, then status and review.md are written. If an author call
-    raises (e.g. an API error), the card directory is left exactly as it was.
+    raises (e.g. an API error or a failed codex run), the card directory is left
+    exactly as it was.
     When the examples still have problems, the card's examples and detector are
     kept and only status (needs_attention) and review.md change.
     """
@@ -251,18 +256,18 @@ def run_stage_a(
         )
     work = Path(work_dir) if work_dir is not None else Path("runtime") / "stage_a" / card.id
     _prepare_work(work)
-    needs_model = example_model is None or detector_model is None
-    default_model = make_model() if needs_model else None
-    example_model = example_model or default_model
-    detector_model = detector_model or default_model
+    default = make_backend(backend) if example_model is None or detector_model is None else None
+    example_author = as_backend(example_model) if example_model is not None else default
+    detector_author = as_backend(detector_model) if detector_model is not None else default
 
     examples = _examples(
-        card, card_dir, work, example_model, reuse=reuse_examples, attempts=example_attempts
+        card, card_dir, work, example_author, reuse=reuse_examples, attempts=example_attempts
     )
-    result = StageAResult(card=card, examples=examples, model=model_label or model_name(), work=work)
+    label = model_label or detector_author.label
+    result = StageAResult(card=card, examples=examples, model=label, work=work)
     if not examples.problems:
         result.attempts = _detector_attempts(
-            card, examples, work / "detector_ws", detector_model, detector_attempts
+            card, examples, work / "detector_ws", detector_author, detector_attempts
         )
         _install(card_dir, result)
 

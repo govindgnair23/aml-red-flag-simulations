@@ -51,6 +51,7 @@ def run_detector(
     flag_id: str,
     evidence_txn_ids: list[str] | None = None,
     timeout: float = DEFAULT_TIMEOUT,
+    scratch_dir: Path | None = None,
 ) -> DetectorResult:
     """Run one detector on one exported world; ``fired`` means at least one valid hit."""
     detector = Path(detector)
@@ -59,7 +60,10 @@ def run_detector(
     if kind is None:
         raise ValueError(f"detector suffix must be .sql or .py, got {detector.name}")
 
-    root = Path(tempfile.mkdtemp(prefix="redflag-detect-"))
+    if scratch_dir is not None:
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+    # Temporary; removed below. ``scratch_dir`` keeps it inside a sandboxed author's workspace.
+    root = Path(tempfile.mkdtemp(prefix="redflag-detect-", dir=scratch_dir))
     try:
         config = root / "detector_config.json"
         config.write_text(json.dumps({"kind": kind, "tables": table_types()}))
