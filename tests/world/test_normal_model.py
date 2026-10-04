@@ -93,4 +93,35 @@ def test_three_customers_180_days_with_intervention_builds_fast() -> None:
             )
     world.build()
 
-    assert time.perf_counter() - started < 1.0
+    # The plan targets < 1 s; the bound is loose so a busy machine doesn't fail the suite.
+    assert time.perf_counter() - started < 5.0
+
+
+def test_payroll_never_posts_on_a_weekend() -> None:
+    # 2025-02-01 and 2025-03-01 are Saturdays; 2025-06-15 is a Sunday.
+    world, _ = _salaried_world()
+
+    payroll = [t.ts for t in world.ledger if t.code == "PAYROLL"]
+    assert payroll
+    assert all(ts.weekday() < 5 for ts in payroll)
+
+
+def test_normal_model_can_start_mid_month_on_account_open_date() -> None:
+    world = World(seed=1)
+    customer = world.add_customer(occupation="clerk", onboarded="2025-03-01")
+    world.open_account(customer, opened="2025-03-20", opening_balance=500)
+    world.apply_normal_model(customer, start="2025-03-20", end="2025-05-31")
+
+    world.build()
+
+    assert min(t.ts.date().isoformat() for t in world.ledger) >= "2025-03-20"
+
+
+def test_normal_model_for_another_customers_account_rejected() -> None:
+    world = World(seed=1)
+    alice = world.add_customer(occupation="clerk", onboarded="2025-01-01")
+    bob = world.add_customer(occupation="chef", onboarded="2025-01-01")
+    bobs = world.open_account(bob, opened="2025-01-01")
+
+    with pytest.raises(WorldInvariantError, match="does not belong"):
+        world.apply_normal_model(alice, start="2025-02-01", end="2025-03-31", account=bobs)

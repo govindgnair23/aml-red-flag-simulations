@@ -84,6 +84,7 @@ def generate_postings(
                     accounts=accounts, start=month_start, end=month_end,
                     scope=f"{handle}/{month_start:%Y-%m}/{rule.name}",
                     stable_scope=f"{handle}/{rule.name}",
+                    check_open_date=False,
                 )
                 for txn in rule.propose(ctx):
                     day = txn.ts.date()

@@ -194,3 +194,34 @@ def test_overdraft_error_names_the_posting_and_date() -> None:
     message = str(excinfo.value)
     assert "c0/2025-02/rent/0" in message
     assert "2025-02-03" in message
+
+
+def test_duplicate_posting_key_rejected() -> None:
+    world, account = _world_with_account()
+    world.post(account, "credit", "P2P_IN", 5, "2025-01-11T12:00", key="k")
+    world.post(account, "credit", "P2P_IN", 6, "2025-01-12T12:00", key="k")
+
+    with pytest.raises(WorldInvariantError, match="duplicate posting key"):
+        world.build()
+
+
+def test_timezone_aware_timestamp_rejected() -> None:
+    world, account = _world_with_account()
+
+    with pytest.raises(WorldInvariantError, match="naive"):
+        world.post(account, "credit", "P2P_IN", 5, "2025-01-11T12:00+00:00")
+
+
+def test_branch_id_on_non_branch_channel_rejected() -> None:
+    world, account = _world_with_account()
+
+    with pytest.raises(WorldInvariantError, match="not a branch channel"):
+        world.post(account, "debit", "CARD_PURCHASE", 5, "2025-01-11T12:00", branch_id=account.branch_id)
+
+
+def test_negative_opening_balance_rejected() -> None:
+    world = World(seed=1)
+    customer = world.add_customer(occupation="nurse", onboarded="2025-01-01")
+
+    with pytest.raises(WorldInvariantError, match="opening balance"):
+        world.open_account(customer, opened="2025-01-10", opening_balance=-1)

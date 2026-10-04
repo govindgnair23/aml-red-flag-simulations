@@ -10,7 +10,7 @@ from redflag_sim.world.rules import CashDeposits, Payments
 def _world():
     world = World(seed=21)
     customer = world.add_customer(occupation="driver", onboarded="2025-01-01")
-    world.open_account(customer, opened="2025-01-01", opening_balance=1_000)
+    world.open_account(customer, opened="2025-01-01", opening_balance=3_000)
     world.apply_normal_model(customer, start="2025-03-01", end="2025-05-31")
     return world, customer
 
@@ -138,3 +138,50 @@ def test_rule_posting_outside_window_rejected() -> None:
 
     with pytest.raises(WorldInvariantError, match="outside"):
         world.build()
+
+
+def test_replaced_rule_is_suppressed_inside_window_only() -> None:
+    def world_with(replace: bool) -> World:
+        world = World(seed=3)
+        customer = world.add_customer(occupation="driver", onboarded="2025-01-01")
+        world.open_account(customer, opened="2025-01-01", opening_balance=0)
+        # A dense normal cash rule, so the window is sure to contain some of its postings.
+        world.apply_normal_model(
+            customer, start="2025-03-01", end="2025-05-31",
+            rules=[CashDeposits(count=25, amount=Fixed(50), name="cash_deposits")],
+        )
+        if replace:
+            world.intervene(
+                customer, window=("2025-04-07", "2025-04-12"), replace="cash_deposits",
+                rule=CashDeposits(count=3, amount=Fixed(9_500)),
+            )
+        return world
+
+    def in_window(t) -> bool:
+        return "2025-04-07" <= t.ts.date().isoformat() <= "2025-04-12"
+
+    base = world_with(replace=False).ledger
+    replaced = world_with(replace=True).ledger
+    normal = [t for t in replaced if not t.evidence]
+
+    assert any(in_window(t) for t in base)
+    assert not any(in_window(t) for t in normal)
+    assert [t for t in base if not in_window(t)] == normal
+
+
+def test_cash_deposits_with_unknown_branch_state_rejected() -> None:
+    world, customer = _world()
+    world.intervene(
+        customer, window=("2025-04-07", "2025-04-11"),
+        rule=CashDeposits(count=2, amount=Fixed(500), branch_states=("WA",)),
+    )
+
+    with pytest.raises(WorldInvariantError, match="no branch in states"):
+        world.build()
+
+
+def test_reversed_window_rejected() -> None:
+    world, customer = _world()
+
+    with pytest.raises(WorldInvariantError, match="window ends before"):
+        world.intervene(customer, window=("2025-04-10", "2025-04-01"), rule=CashDeposits(count=1, amount=Fixed(1)))

@@ -268,8 +268,14 @@ class World:
         branch_id: str | None = None,
         memo: str | None = None,
         evidence: bool | str | None = None,
+        check_open_date: bool = True,
     ) -> Transaction:
-        """Validate one posting without adding it to the ledger."""
+        """Validate one posting without adding it to the ledger.
+
+        ``check_open_date=False`` is for normal-model rules, which propose a whole
+        month and are then filtered to the model's range (which starts on or after
+        the account's open date).
+        """
         spec = CODES.get(code)
         if spec is None:
             raise WorldInvariantError(f"unknown transaction code {code!r} ({key})")
@@ -281,7 +287,7 @@ class World:
         if value <= 0:
             raise WorldInvariantError(f"amount must be > 0 after rounding, got {value} ({key})")
         when = to_datetime(ts)
-        if when.date() < account.opened_date:
+        if check_open_date and when.date() < account.opened_date:
             raise WorldInvariantError(
                 f"posting on {when.date()} is before account {account.handle} opened "
                 f"({account.opened_date}) ({key})"
@@ -387,7 +393,10 @@ class World:
         from redflag_sim.world.rules import DEFAULT_RETAIL_RULES
 
         account = account or self._primary_account(customer)
+        self._check_owner(customer, account)
         start_date, end_date = to_date(start), to_date(end)
+        if end_date < start_date:
+            raise WorldInvariantError(f"normal model ends before it starts: {start_date}..{end_date}")
         if start_date < account.opened_date:
             raise WorldInvariantError(
                 f"normal model starts {start_date}, before account {account.handle} opened "
@@ -435,9 +444,11 @@ class World:
                     f"no normal rule {replace!r} for customer {customer.handle}; "
                     f"rules: {model_rules}"
                 )
+        account = account or self._primary_account(customer)
+        self._check_owner(customer, account)
         intervention = Intervention(
             customer=customer,
-            account=account or self._primary_account(customer),
+            account=account,
             window=(w0, w1),
             rule=rule,
             replace=replace,
@@ -447,6 +458,13 @@ class World:
         check_conflicts(self._interventions, intervention)
         self._interventions.append(intervention)
         self._invalidate()
+
+    @staticmethod
+    def _check_owner(customer: Customer, account: Account) -> None:
+        if account.customer_id != customer.customer_id:
+            raise WorldInvariantError(
+                f"account {account.handle} does not belong to customer {customer.handle}"
+            )
 
     def _primary_account(self, customer: Customer) -> Account:
         own = self._accounts_by_customer[customer.customer_id]

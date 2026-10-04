@@ -14,7 +14,10 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol
 
-from redflag_sim.world.codes import BRANCH_CHANNELS, CODES
+from faker import Faker
+
+from redflag_sim.world.codes import BRANCH_CHANNELS, CODES, Direction
+from redflag_sim.world.core import WorldInvariantError
 from redflag_sim.world.draws import (
     Choice,
     Distribution,
@@ -48,6 +51,9 @@ class RuleContext:
     scope: str
     stable_scope: str
     evidence: str | None = None
+    #: Normal-model contexts cover a whole month and are filtered to the model's
+    #: range afterwards, so the account-open check is applied after filtering.
+    check_open_date: bool = True
 
     def draw(self, name: str, dist: Distribution) -> Any:
         """A draw scoped to this period: ``<scope>/<name>``."""
@@ -57,8 +63,12 @@ class RuleContext:
         """A draw scoped to the customer and rule only, constant across periods."""
         return self.world.draw(f"{self.stable_scope}/{name}", dist)
 
-    def stable_fake(self, name: str):
+    def stable_fake(self, name: str) -> Faker:
         return self.world.draws.fake(f"{self.stable_scope}/{name}")
+
+    def fake(self, name: str) -> Faker:
+        """A Faker seeded for ``<scope>/<name>``; use it for one value."""
+        return self.world.draws.fake(f"{self.scope}/{name}")
 
     def days(self) -> list[date]:
         return [self.start + timedelta(days=i) for i in range((self.end - self.start).days + 1)]
@@ -83,7 +93,7 @@ class RuleContext:
         self,
         name: str,
         account: Account,
-        direction: str,
+        direction: Direction,
         code: str,
         amount: float | Decimal,
         ts: datetime | str,
@@ -91,20 +101,21 @@ class RuleContext:
     ) -> Transaction:
         """Build a validated posting keyed ``<scope>/<name>``, tagged with this context's evidence."""
         return self.world.make_posting(
-            account, direction, code, amount, ts,  # type: ignore[arg-type]
-            key=f"{self.scope}/{name}", evidence=self.evidence, **details,
+            account, direction, code, amount, ts,
+            key=f"{self.scope}/{name}", evidence=self.evidence,
+            check_open_date=self.check_open_date, **details,
         )
 
 
-def _weekday_on_or_before(day: date) -> date:
+def _weekday_on_or_after(day: date) -> date:
     while day.weekday() >= 5:
-        day -= timedelta(days=1)
+        day += timedelta(days=1)
     return day
 
 
 @dataclass(frozen=True)
 class Salary:
-    """Payroll credited twice a month at 06:00, moved to Friday if it falls on a weekend."""
+    """Payroll credited twice a month at 06:00, rolled forward to Monday if it falls on a weekend."""
 
     amount: Distribution = Normal(2_400, 300, low=1_500)
     pay_days: tuple[int, ...] = (1, 15)
@@ -115,8 +126,8 @@ class Salary:
         employer = ctx.stable_fake("employer").company()
         postings = []
         for i, pay_day in enumerate(self.pay_days):
-            day = _weekday_on_or_before(ctx.start.replace(day=pay_day))
-            day = max(day, ctx.start)
+            # A weekend pay day rolls forward to Monday, which keeps it in its month.
+            day = _weekday_on_or_after(ctx.start.replace(day=pay_day))
             postings.append(
                 ctx.post(
                     f"pay{i}", ctx.account, "credit", "PAYROLL", amount,
@@ -129,7 +140,7 @@ class Salary:
 
 @dataclass(frozen=True)
 class Rent:
-    """Monthly rent paid online in the first three days of the month."""
+    """Monthly rent paid online on the 3rd–5th of the month, after the first payroll."""
 
     amount: Distribution = Normal(1_300, 250, low=600, high=1_800)
     name: str = "rent"
@@ -137,7 +148,8 @@ class Rent:
     def propose(self, ctx: RuleContext) -> list[Transaction]:
         amount = ctx.stable_draw("amount", self.amount)
         landlord = ctx.stable_fake("landlord").company()
-        day = ctx.pick("day", ctx.days()[:3])
+        # Days 3–5: after the first payroll, which rolls forward to the 3rd at the latest.
+        day = ctx.pick("day", ctx.days()[2:5])
         return [
             ctx.post(
                 "payment", ctx.account, "debit", "BILL_PAY", amount,
@@ -247,6 +259,11 @@ class CashDeposits:
         branches = None
         if self.branch_states is not None:
             branches = [b.branch_id for b in ctx.world.branches if b.state in self.branch_states]
+            if not branches:
+                raise WorldInvariantError(
+                    f"{self.name}: no branch in states {self.branch_states}; "
+                    f"available: {sorted({b.state for b in ctx.world.branches})}"
+                )
         postings = []
         for i in range(self.count):
             account = ctx.pick(f"dep{i}/account", list(ctx.accounts)) if self.across_accounts else ctx.account
@@ -280,7 +297,7 @@ class Payments:
             details: dict[str, Any] = {}
             if not at_branch:
                 details = {
-                    "counterparty_name": ctx.world.draws.fake(f"{ctx.scope}/p{i}/party").company(),
+                    "counterparty_name": ctx.fake(f"p{i}/party").company(),
                     "counterparty_country": self.counterparty_country,
                 }
             postings.append(
