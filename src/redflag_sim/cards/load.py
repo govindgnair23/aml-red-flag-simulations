@@ -27,12 +27,13 @@ def load_card(path: Path | str) -> Card:
     return Card.from_dict(data)
 
 
+def dump_card_text(card: Card) -> str:
+    """The card as YAML, as written by ``dump_card`` and shown to authors."""
+    return yaml.safe_dump(card.to_dict(), sort_keys=False, allow_unicode=True, width=100)
+
+
 def dump_card(card: Card, path: Path | str) -> None:
-    file = card_path(path)
-    file.write_text(
-        yaml.safe_dump(card.to_dict(), sort_keys=False, allow_unicode=True, width=100),
-        encoding="utf-8",
-    )
+    card_path(path).write_text(dump_card_text(card), encoding="utf-8")
 
 
 def set_status(path: Path | str, status: str) -> Card:

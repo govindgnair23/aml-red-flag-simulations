@@ -120,6 +120,9 @@ class Card:
                 raise CardError(f"card is missing required key {key!r}")
         _check_status(data["status"])
         card_id = data["id"]
+        for key in ("conditions", "required_fields", "variation_dimensions"):
+            if not isinstance(data[key], list):
+                raise CardError(f"{card_id}: {key} must be a list")
         conditions = tuple(_condition(card_id, c) for c in data["conditions"])
         if not conditions:
             raise CardError(f"{card_id}: a card needs at least one condition")
@@ -140,9 +143,13 @@ class Card:
             if column not in COLUMNS.get(table, ()):
                 raise CardError(f"{card_id}: required field {ref!r} is not an exported column")
         source = data["source"]
+        if not isinstance(source, dict) or not {"document", "citation", "text"} <= source.keys():
+            raise CardError(f"{card_id}: source needs document, citation and text")
+        if not isinstance(data["version"], int) or isinstance(data["version"], bool):
+            raise CardError(f"{card_id}: version must be an integer, got {data['version']!r}")
         return cls(
             id=card_id,
-            version=int(data["version"]),
+            version=data["version"],
             status=data["status"],
             source=Source(source["document"], source["citation"], source["text"]),
             conditions=conditions,
@@ -179,18 +186,23 @@ def _check_status(status: str) -> None:
 
 
 def _range(owner: str, raw: Any) -> tuple[float, float]:
-    if not isinstance(raw, list | tuple) or len(raw) != 2 or raw[0] > raw[1]:
+    numeric = isinstance(raw, list | tuple) and len(raw) == 2 and all(
+        isinstance(v, int | float) and not isinstance(v, bool) for v in raw
+    )
+    if not numeric or raw[0] > raw[1]:
         raise CardError(f"{owner}: range must be [low, high], got {raw!r}")
     return (raw[0], raw[1])
 
 
 def _condition(card_id: str, raw: dict[str, Any]) -> Condition:
-    if "id" not in raw or "text" not in raw:
+    if not isinstance(raw, dict) or "id" not in raw or "text" not in raw:
         raise CardError(f"{card_id}: every condition needs id and text, got {raw!r}")
-    params = {
-        name: Param(range=_range(f"{card_id}.{raw['id']}.{name}", p.get("range")), default=p.get("default"))
-        for name, p in (raw.get("params") or {}).items()
-    }
+    owner = f"{card_id}.{raw['id']}"
+    params = {}
+    for name, p in (raw.get("params") or {}).items():
+        if not isinstance(p, dict):
+            raise CardError(f"{owner}: param {name!r} must be a mapping with a range")
+        params[name] = Param(range=_range(f"{owner}.{name}", p.get("range")), default=p.get("default"))
     return Condition(
         id=str(raw["id"]),
         text=raw["text"],
@@ -201,6 +213,8 @@ def _condition(card_id: str, raw: dict[str, Any]) -> Condition:
 
 
 def _dimension(card_id: str, raw: dict[str, Any]) -> VariationDimension:
+    if not isinstance(raw, dict):
+        raise CardError(f"{card_id}: variation dimension must be a mapping, got {raw!r}")
     name = raw.get("name")
     if not name:
         raise CardError(f"{card_id}: variation dimension needs a name, got {raw!r}")

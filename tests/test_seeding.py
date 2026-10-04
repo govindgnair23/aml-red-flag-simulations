@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from redflag_sim.seeding import derive_effective_seed, derive_tool_seed
+from redflag_sim.seeding import derive_draw_seed, derive_effective_seed
 
 
 def test_derive_effective_seed_is_deterministic_for_same_inputs() -> None:
@@ -23,8 +23,7 @@ def test_derive_effective_seed_changes_with_root_seed() -> None:
 
 
 
-def test_derive_tool_seed_is_deterministic() -> None:
-    first = derive_tool_seed(123456, tool_id="sample_distribution", call_index=2)
-    second = derive_tool_seed(123456, tool_id="sample_distribution", call_index=2)
-
-    assert first == second
+def test_derive_draw_seed_depends_only_on_seed_and_name() -> None:
+    assert derive_draw_seed(7, "c0/2025-03/salary/amount") == derive_draw_seed(7, "c0/2025-03/salary/amount")
+    assert derive_draw_seed(7, "a") != derive_draw_seed(7, "b")
+    assert derive_draw_seed(7, "a") != derive_draw_seed(8, "a")

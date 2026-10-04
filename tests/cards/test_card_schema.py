@@ -114,7 +114,7 @@ def test_with_status_returns_updated_copy() -> None:
 
 def test_set_status_changes_only_the_status_line(tmp_path: Path) -> None:
     path = tmp_path / "card.yaml"
-    original = (REPO / "cards" / "rf_cash_structuring" / "card.yaml").read_text()
+    original = yaml.safe_dump({**MINIMAL, "status": "conditions_approved"}, sort_keys=False)
     path.write_text(original)
 
     card = set_status(path, "needs_attention")
@@ -149,3 +149,19 @@ def test_depends_on_must_name_an_earlier_condition(tmp_path: Path, deps: list[st
 
     with pytest.raises(CardError, match="depends_on"):
         load_card(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"version": "one"}, "version"),
+        ({"source": {"document": "Doc"}}, "source"),
+        ({"conditions": ["c1"]}, "condition"),
+        ({"conditions": "c1"}, "conditions must be a list"),
+        ({"variation_dimensions": [{"name": "n", "range": ["a", "b"]}]}, "range"),
+        ({"variation_dimensions": ["n"]}, "mapping"),
+    ],
+)
+def test_malformed_values_raise_card_error(tmp_path: Path, change: dict, message: str) -> None:
+    with pytest.raises(CardError, match=message):
+        load_card(_write(tmp_path, {**MINIMAL, **change}))
