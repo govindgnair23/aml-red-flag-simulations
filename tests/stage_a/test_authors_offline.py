@@ -70,7 +70,7 @@ def test_detector_author_never_receives_example_contents(tmp_path: Path) -> None
     seen = model.seen_text()
     assert MARKER not in seen
     assert "near_miss_c4" in seen
-    assert "breaks only c4" in seen
+    assert "breaks c4" in seen
     workspace_files = {p.name for p in (tmp_path / "work" / "detector").rglob("*") if p.is_file()}
     assert workspace_files == {"card.yaml", "detector.sql"}
 

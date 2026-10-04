@@ -61,6 +61,11 @@ def run_example(script: Path, out_dir: Path, *, timeout: float = EXAMPLE_TIMEOUT
     )
     if not result.ok:
         return ExampleRun(name=name, script=script, ok=False, error=result.error)
+    if "meta.json" not in result.outputs:
+        return ExampleRun(
+            name=name, script=script, ok=False,
+            error="the script exited before build() finished (no world was exported)",
+        )
     meta = json.loads(result.outputs["meta.json"].read_text())
     world_dir = result.workdir / "out" / "world"
     with (world_dir / "answer" / "evidence.csv").open(newline="") as handle:
@@ -80,6 +85,7 @@ def run_example(script: Path, out_dir: Path, *, timeout: float = EXAMPLE_TIMEOUT
 def check_example_set(card: Card, runs: dict[str, ExampleRun]) -> list[str]:
     """Problems with a set of example runs, phrased as feedback for the example author."""
     problems = []
+    near_misses = {near_miss_name(c.id): c.id for c in card.conditions}
     for name in expected_names(card):
         if name not in runs:
             problems.append(f"{name}.py is missing")
@@ -92,8 +98,8 @@ def check_example_set(card: Card, runs: dict[str, ExampleRun]) -> list[str]:
                 problems.append(f"{name}.py must declare EXPECTED = 'fire' and BREAKS = None")
             if not run.evidence_txn_ids:
                 problems.append(f"{name}.py tags no transactions as evidence")
-        elif name.startswith("near_miss_"):
-            condition = name.removeprefix("near_miss_")
+        elif name in near_misses:
+            condition = near_misses[name]
             if run.expected != "silent" or run.breaks != condition:
                 problems.append(
                     f"{name}.py must declare EXPECTED = 'silent' and BREAKS = {condition!r}"

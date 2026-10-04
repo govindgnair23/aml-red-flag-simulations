@@ -1,13 +1,10 @@
 You write a detector for one AML red flag card. The detector runs over exported bank data and must fire exactly when every condition in the card holds.
 
-Write exactly one file with `write_file`:
-
-- `/detector.sql` (preferred): a single DuckDB `SELECT`, or
-- `/detector.py`: `def detect(con) -> list[dict]` using the DuckDB connection `con`. Use Python (with networkx if needed) only for time-ordered graph patterns. Allowed imports: duckdb, pandas, numpy, networkx and the safe standard library.
+Write exactly one file, `/detector.sql`: a single DuckDB `SELECT` (CTEs are fine). Use `write_file` to create it and `edit_file` to change it. Python detectors are not accepted.
 
 Each result row is one hit and must have these columns:
 
-- `customer_ids`, `account_ids`, `txn_ids`: lists of strings (DuckDB `LIST`s in SQL). `txn_ids` must cite the transactions that make the red flag true and must not be empty.
+- `customer_ids`, `account_ids`, `txn_ids`: lists of strings (DuckDB `LIST`s). `txn_ids` must cite the transactions that make the red flag true and must not be empty.
 - `window_start`, `window_end`: timestamps bounding the evidence.
 - `explanation`: one sentence a compliance reviewer can read.
 

@@ -11,22 +11,22 @@ from redflag_sim.world.rules import CashDeposits, Payments, RuleContext, DEFAULT
 - `world.add_customer(occupation=..., onboarded="YYYY-MM-DD", type="individual"|"business", name=None, country="US", expected_monthly_volume=None, segment="retail") -> Customer`
 - `world.open_account(customer, opened="YYYY-MM-DD", opening_balance=0, product="checking", branch_id=None, allow_overdraft=False) -> Account`. Without `branch_id`, a home branch is drawn. `account.branch_id` is the home branch.
 - `world.branches`: list of `Branch(branch_id, city, state, country)`. `world.branches_in("TX")` lists a state's branches. States available: NY, NJ, PA, IL, TX, AZ, CA, FL, GA.
-- `world.apply_normal_model(customer, start=..., end=..., rules=DEFAULT_RETAIL_RULES)`: everyday activity (rules named `salary`, `rent`, `card_spend`, `cash_deposits`, `atm_withdrawals`), generated month by month.
+- `world.apply_normal_model(customer, start=..., end=..., rules=DEFAULT_RETAIL_RULES, account=None)`: everyday activity on `account` (default: the customer's first account), generated month by month and kept inside `[start, end]`. `start` must be on or after the account's open date. Default rules: `salary` (payroll on the 1st and 15th, a weekend pay day rolls to Monday), `rent` (3rd–5th), `card_spend`, `cash_deposits` (an occasional teller deposit), `atm_withdrawals`. Keep an opening balance of a few thousand dollars so early spending can't overdraw.
 - `world.intervene(customer, window=(start, end), rule=<Rule>, replace=None|"<normal rule name>", evidence=True|"<flag id>"|False, name=None, account=None)`: the red-flag behavior. `replace` suspends that normal rule inside the window. Postings from `rule` must fall inside the window and are tagged as evidence.
-- `world.post(account, direction, code, amount, ts, key=None, counterparty_name=None, counterparty_account=None, counterparty_country=None, branch_id=None, memo=None, evidence=False)` and `world.transfer(src, dst, amount, ts, code_out="INTERNAL_TRANSFER_OUT", code_in="INTERNAL_TRANSFER_IN")` add single postings. Prefer interventions.
+- `world.post(account, direction, code, amount, ts, key=None, counterparty_name=None, counterparty_account=None, counterparty_country=None, branch_id=None, memo=None, evidence=False)` and `world.transfer(src, dst, amount, ts, code_out="INTERNAL_TRANSFER_OUT", code_in="INTERNAL_TRANSFER_IN", key=None, memo=None, evidence=None)` add single postings. Prefer interventions.
 
 ## Rules
 
 A rule is any object with a `name: str` and `propose(self, ctx: RuleContext) -> list[Transaction]`. Use only `ctx` for randomness and postings:
 
 - `ctx.start`, `ctx.end` (dates, inclusive), `ctx.days()`, `ctx.business_days()` (Mon–Sat)
-- `ctx.account` (primary account), `ctx.accounts` (all of the customer's accounts), `ctx.customer`, `ctx.world` (read branches only)
-- `ctx.draw(name, dist)`, `ctx.pick(name, options)`, `ctx.time_on(name, day, start_hour, end_hour) -> datetime`
+- `ctx.account` (the account the model or intervention applies to), `ctx.accounts` (all of the customer's accounts), `ctx.customer`, `ctx.world` (read branches only)
+- `ctx.draw(name, dist)`, `ctx.pick(name, options)`, `ctx.time_on(name, day, start_hour, end_hour) -> datetime`, `ctx.fake(name)` (a seeded Faker, e.g. `ctx.fake("p0/party").company()`)
 - `ctx.post(name, account, direction, code, amount, ts, **details) -> Transaction`; `name` must be unique within the rule (e.g. `f"dep{i}"`).
 
 Ready-made rules:
 
-- `CashDeposits(count, amount: Distribution, branch_states=None, across_accounts=False, name="cash_deposit_series")`: `count` teller cash deposits on business days in the window, 09:00–17:00. `branch_states=("TX", "CA")` makes them at branches in those states; `across_accounts=True` spreads them over the customer's accounts.
+- `CashDeposits(count, amount: Distribution, branch_states=None, across_accounts=False, name="cash_deposit_series")`: `count` teller cash deposits on business days in the window, 09:00–17:00. `branch_states=("TX", "CA")` makes them at branches in those states (a state with no branch is an error); `across_accounts=True` spreads them over the customer's accounts.
 - `Payments(name, code, count, amount=Fixed(100), counterparty_country="US")`: `count` postings of one code spread over the window.
 
 Distributions: `Fixed(v)`, `Uniform(low, high)`, `IntRange(low, high)` (inclusive), `Normal(mean, sd, low=None, high=None)`, `LogNormal(median, sigma)`, `Poisson(lam)`, `Choice(options, weights=None)`.

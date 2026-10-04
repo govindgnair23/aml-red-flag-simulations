@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from langchain_core.messages import AIMessage
 
-from redflag_sim.cards import load_card
+from redflag_sim.cards import load_card, set_status
 from redflag_sim.stage_a.pipeline import StageAError, run_stage_a
 
 from .fakes import ScriptedModel, call, write
@@ -114,10 +114,12 @@ FROM w WHERE n >= 3
 """
 
 
-def _card_copy(tmp_path: Path) -> Path:
+def _card_copy(tmp_path: Path, status: str = "conditions_approved") -> Path:
+    """A copy of the repo card with a known status (the repo card's status changes on sign-off)."""
     card_dir = tmp_path / "cards" / "rf_cash_structuring"
     card_dir.mkdir(parents=True)
     shutil.copyfile(REPO / "cards" / "rf_cash_structuring" / "card.yaml", card_dir / "card.yaml")
+    set_status(card_dir, status)
     return card_dir
 
 
@@ -157,11 +159,17 @@ def test_window_ignoring_detector_fails_c4_and_is_fixed_on_next_attempt(tmp_path
 
     second_attempt_input = "\n".join(str(m.content) for m in detector_model.received[2])
     assert "near_miss_c4" in second_attempt_input
-    assert "breaks only c4" in second_attempt_input
+    assert "breaks c4" in second_attempt_input
     assert "expected silent, got fired" in second_attempt_input
 
     review = (card_dir / "review.md").read_text()
     assert "| near_miss_c4 | c4 | - | silent | silent |" in review
+    # near_miss_c2 changes only the four deposit amounts, inside the 2025-05-05..09 window.
+    assert "| near_miss_c2 | 0 | 0 | 4 | 2025-05-0" in review
+    # The detector author never sees example source, only verdicts.
+    seen = detector_model.seen_text()
+    assert "SpreadDeposits" not in seen
+    assert "SEED = 4242" not in seen
     assert "Attempt 1: failures: near_miss_c4 (fired)" in review
     assert "Near-miss differences" in review
     assert (card_dir / "detector.sql").read_text().strip() == CORRECT_SQL.strip()
@@ -192,9 +200,10 @@ def test_reuse_examples_skips_example_author(tmp_path: Path) -> None:
     for name, source in EXAMPLES.items():
         (card_dir / "examples" / f"{name}.py").write_text(source)
 
+    example_model = ScriptedModel(replies=[])
     result = run_stage_a(
         card_dir,
-        example_model=ScriptedModel(replies=[]),
+        example_model=example_model,
         detector_model=_detector_author(CORRECT_SQL),
         work_dir=tmp_path / "work",
         reuse_examples=True,
@@ -202,12 +211,112 @@ def test_reuse_examples_skips_example_author(tmp_path: Path) -> None:
 
     assert result.passed
     assert len(result.attempts) == 1
+    assert example_model.received == []
 
 
 def test_draft_card_is_refused(tmp_path: Path) -> None:
-    card_dir = _card_copy(tmp_path)
-    text = (card_dir / "card.yaml").read_text().replace("status: conditions_approved", "status: draft")
-    (card_dir / "card.yaml").write_text(text)
+    card_dir = _card_copy(tmp_path, status="draft")
 
     with pytest.raises(StageAError, match="draft"):
         run_stage_a(card_dir, example_model=ScriptedModel(replies=[]), detector_model=ScriptedModel(replies=[]))
+
+
+UNCITED_SQL = CORRECT_SQL.replace("list(d2.txn_id) AS txn_ids", "[min(d2.txn_id)] AS txn_ids")
+
+
+def test_firing_without_citing_evidence_fails_the_positive(tmp_path: Path) -> None:
+    card_dir = _card_copy(tmp_path)
+    detector_model = _detector_author(UNCITED_SQL, CORRECT_SQL)
+
+    result = run_stage_a(
+        card_dir, example_model=_example_author(), detector_model=detector_model,
+        work_dir=tmp_path / "work",
+    )
+
+    first = result.attempts[0]
+    assert [(o.run.name, o.actual) for o in first.failures] == [("positive", "fired without citing evidence")]
+    second_input = "\n".join(str(m.content) for m in detector_model.received[2])
+    assert "did not include all the transactions" in second_input
+    assert result.passed
+
+
+def test_example_problems_skip_detector_and_keep_card_files(tmp_path: Path) -> None:
+    card_dir = _card_copy(tmp_path)
+    (card_dir / "examples").mkdir()
+    (card_dir / "examples" / "positive.py").write_text("# previous example\n")
+    (card_dir / "detector.sql").write_text("-- previous detector\n")
+    broken = ScriptedModel(replies=[write("/examples/positive.py", "raise SystemExit(3)\n", "e0"),
+                                    AIMessage(content="done"), AIMessage(content="still done")])
+    detector_model = ScriptedModel(replies=[])
+
+    result = run_stage_a(
+        card_dir, example_model=broken, detector_model=detector_model,
+        work_dir=tmp_path / "work", example_attempts=2,
+    )
+
+    assert result.examples.problems
+    assert result.attempts == []
+    assert detector_model.received == []
+    assert (card_dir / "examples" / "positive.py").read_text() == "# previous example\n"
+    assert (card_dir / "detector.sql").read_text() == "-- previous detector\n"
+    assert load_card(card_dir).status == "needs_attention"
+    review = (card_dir / "review.md").read_text()
+    assert "## Example problems" in review
+    # Second example attempt got the first attempt's problems as feedback.
+    second_call = "\n".join(str(m.content) for m in broken.received[-1])
+    assert "near_miss_c1.py is missing" in second_call
+
+
+def test_missing_detector_counts_as_a_failed_attempt(tmp_path: Path) -> None:
+    card_dir = _card_copy(tmp_path)
+    detector_model = ScriptedModel(replies=[
+        write("/detector.py", "def detect(con):\n    return []\n", "p0"), AIMessage(content="wrote python"),
+        write("/detector.sql", CORRECT_SQL, "d1"), AIMessage(content="wrote sql"),
+    ])
+
+    result = run_stage_a(
+        card_dir, example_model=_example_author(), detector_model=detector_model,
+        work_dir=tmp_path / "work",
+    )
+
+    first, second = result.attempts
+    assert first.detector is None and "SQL detectors only" in first.error
+    assert second.ok
+    second_input = "\n".join(str(m.content) for m in detector_model.received[2])
+    assert "Problems with your last attempt" in second_input
+    assert not (tmp_path / "work" / "detector_ws" / "detector.py").exists()
+    assert result.passed
+
+
+def test_author_crash_leaves_card_directory_untouched(tmp_path: Path) -> None:
+    card_dir = _card_copy(tmp_path)
+    before = {p.name: p.read_bytes() for p in card_dir.rglob("*") if p.is_file()}
+
+    class Boom(ScriptedModel):
+        def _generate(self, *args, **kwargs):
+            raise RuntimeError("API unavailable")
+
+    with pytest.raises(RuntimeError, match="API unavailable"):
+        run_stage_a(card_dir, example_model=_example_author(), detector_model=Boom(replies=[]),
+                    work_dir=tmp_path / "work")
+
+    after = {p.name: p.read_bytes() for p in card_dir.rglob("*") if p.is_file()}
+    assert after == before
+
+
+@pytest.mark.parametrize("kwargs", [{"detector_attempts": 0}, {"example_attempts": 0}])
+def test_attempts_must_be_positive(tmp_path: Path, kwargs: dict) -> None:
+    with pytest.raises(StageAError, match="at least 1"):
+        run_stage_a(_card_copy(tmp_path), example_model=ScriptedModel(replies=[]),
+                    detector_model=ScriptedModel(replies=[]), **kwargs)
+
+
+def test_refuses_to_delete_a_foreign_work_dir(tmp_path: Path) -> None:
+    foreign = tmp_path / "precious"
+    foreign.mkdir()
+    (foreign / "notes.txt").write_text("keep me")
+
+    with pytest.raises(StageAError, match="refusing to delete"):
+        run_stage_a(_card_copy(tmp_path), example_model=ScriptedModel(replies=[]),
+                    detector_model=ScriptedModel(replies=[]), work_dir=foreign)
+    assert (foreign / "notes.txt").read_text() == "keep me"

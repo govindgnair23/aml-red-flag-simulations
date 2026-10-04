@@ -43,9 +43,16 @@ def render_review(result: StageAResult) -> str:
     if result.examples.problems:
         lines += ["", "## Example problems", ""]
         lines += [f"- {p}" for p in result.examples.problems]
+        lines += [
+            "",
+            (
+                "No detector was attempted. The card's previous examples and detector were kept; "
+                f"the rejected examples are in `{result.work}`."
+            ),
+        ]
 
-    if result.attempts:
-        final = result.attempts[-1]
+    final = result.final_detector
+    if final is not None:
         lines += [
             "",
             "## Examples vs final detector",
@@ -83,12 +90,14 @@ def render_review(result: StageAResult) -> str:
                 f"| {name} | {d.added} | {d.removed} | {d.changed} | {d.first_day or '-'} | {d.last_day or '-'} |"
             )
 
+    if final is not None:
+        lines += ["", f"## Detector (attempt {final.number})", "", "```sql", final.source.strip(), "```"]
     if result.attempts:
-        final = result.attempts[-1]
-        lang = "sql" if final.detector.suffix == ".sql" else "python"
-        lines += ["", f"## Detector (`{final.detector.name}`)", "", f"```{lang}", final.source.strip(), "```"]
         lines += ["", "## Attempt history", ""]
         for attempt in result.attempts:
+            if attempt.error:
+                lines.append(f"- Attempt {attempt.number}: no detector: {_cell(attempt.error)}")
+                continue
             failed = ", ".join(f"{o.run.name} ({o.actual})" for o in attempt.failures) or "none"
             lines.append(f"- Attempt {attempt.number}: failures: {failed}")
     return "\n".join(lines) + "\n"
