@@ -48,7 +48,7 @@ Rules:
   - Example authors never see detector code.
   - The generator sees detector results, never detector code.
 - **Reproducibility:** an episode is its script plus a seed (`seeding.derive_effective_seed`).
-- **Framework:** LangChain Deep Agents (filesystem plus code execution) with a frontier OpenAI model via `langchain-openai` (model name configurable via env; key in `OPENAI_API_KEY`). There is no multi-agent LangGraph pipeline.
+- **Agent backends:** authors run through the Codex CLI by default (`codex exec -m <model>`, ChatGPT login, sandboxed by a Codex permission profile). The other backend is LangChain Deep Agents with an OpenAI model via `langchain-openai` (key in `OPENAI_API_KEY`). Choose with `REDFLAG_SIM_BACKEND=codex|openai` or `--backend`. Both read the model from `REDFLAG_SIM_MODEL` (default `gpt-6.1-sol`). There is no multi-agent LangGraph pipeline.
 
 ## Project structure
 
