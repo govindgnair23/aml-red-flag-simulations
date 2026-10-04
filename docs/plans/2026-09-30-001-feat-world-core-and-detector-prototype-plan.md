@@ -377,7 +377,9 @@ Live runs with `gpt-6.1-sol` (Responses API):
 | both | rerun with `--reuse-examples` after `depends_on` | 1 each | 5/5 each | Detectors rewritten, still pass |
 
 - Near-misses caught no detector mistake in live runs. The offline test shows the mechanism works (a window-ignoring detector is caught by `near_miss_c4` and fixed on the next attempt). The success metric below is therefore not yet met. Revisit with harder cards before concluding the guard is unnecessary.
-- Both cards await human sign-off (`detector_approved`).
+- `/ce:review` fixes (2026-10-03): atomic card updates, SQL-only Stage A detectors, mid-month normal models, weekend payroll/rent timing. The committed examples and detectors for both cards still pass 5/5 when re-evaluated offline. Their `review.md` diff tables predate the payroll/rent change, so rerun with `--reuse-examples` before sign-off.
+- Both cards await human sign-off (`detector_approved`). The plan stays `active` until then.
+- Learnings: `docs/solutions/{security-issues,logic-errors,integration-issues}/`.
 
 ## Success Metrics
 
