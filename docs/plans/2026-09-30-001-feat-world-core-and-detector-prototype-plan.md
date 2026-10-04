@@ -366,6 +366,28 @@ A person sets `status: detector_approved` and bumps `detector_version`.
 
 **Verification:** Live runs for both cards produce `review.md`. Record the results (attempts, failures caught) in the plan and as a `docs/solutions/` entry.
 
+- [ ] **Unit 9: Codex CLI author backend (default), OpenAI API backend kept**
+
+**Goal:** Authors run through `codex exec -m <model>` by default. Deep Agents with `langchain-openai` remains available as a second backend. Requested by the user on 2026-10-04.
+
+**Dependencies:** Units 7–8
+
+**Files:**
+- Create: `src/redflag_sim/stage_a/backends.py` (`AuthorBackend`, `CodexBackend`, `DeepAgentsBackend`, `make_backend`), `src/redflag_sim/stage_a/tools.py` (author tools as functions plus a CLI for Codex)
+- Modify: `stage_a/authors.py`, `stage_a/pipeline.py`, `cli.py`, prompts, `detect/runner.py`
+- Test: `tests/stage_a/test_codex_backend.py`, `tests/stage_a/test_tools_cli.py`
+
+**Approach:**
+- The backend is selected by `REDFLAG_SIM_BACKEND` (`codex` by default, or `openai`) or `--backend`. Both use `REDFLAG_SIM_MODEL` (default `gpt-6.1-sol`).
+- Codex runs `codex exec -m <model> -C <workspace> --ephemeral --skip-git-repo-check --ignore-user-config -o <reply file>`, with the prompt on stdin and `OPENAI_API_KEY` removed from its environment.
+- Tools are shell commands: `<venv python> -m redflag_sim.stage_a.tools run-example <name>` and `... check-detector`. They run our existing sandbox, nested inside Codex's sandbox.
+- **Isolation via a Codex permission profile:** reads are denied for `$HOME`, except the workspace (write), the repo `src/` and `.venv/`, and the base Python (read). Network is off. So an author can read neither the other author's workspace, nor `cards/`, `.git`, `.env`, saved Codex sessions or agent transcripts. This was verified offline with `codex sandbox` on 2026-10-04: sibling reads are blocked, the workspace is writable, a nested `run_example` works, and network is blocked.
+- A Codex failure (non-zero exit or timeout) raises, so the card directory is left unchanged, the same as a Deep Agents API error.
+
+**Test scenarios:** a fake `codex` executable records argv, stdin and env. Check that the prompt holds no example contents, that the deny profile and model flag are passed, that `OPENAI_API_KEY` is absent, and that the reply is read from `-o`. Also run a full offline pipeline with the fake codex, and a non-zero exit that leaves the card untouched.
+
+**Verification:** offline tests pass. One live Codex run per card, after the user confirms.
+
 ## Results (2026-10-03)
 
 Live runs with `gpt-6.1-sol` (Responses API):
