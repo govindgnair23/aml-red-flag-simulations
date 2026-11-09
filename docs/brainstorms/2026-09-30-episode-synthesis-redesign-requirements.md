@@ -130,7 +130,7 @@ The intended product is a chat interface with the agent behind it. The user past
 
 - The red flags come from public regulator material (FinCEN alerts and advisories, FATF, FFIEC).
 - Institutions can run CSV-format transactions through their TMS, or map from the CSV layout to their own.
-- A frontier OpenAI model is available through `langchain-openai` (`OPENAI_API_KEY` is set in the environment).
+- A frontier model is available through a LangChain provider package, with its key in the provider's usual environment variable. The default is an OpenAI model via `langchain-openai` (`OPENAI_API_KEY`).
 
 ## Outstanding Questions
 

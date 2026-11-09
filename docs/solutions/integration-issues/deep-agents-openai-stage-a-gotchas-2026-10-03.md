@@ -16,7 +16,7 @@ tags: [deepagents, langchain-openai, responses-api, stage-a, ruff, offline-tests
 
 **Symptom.** The first live call failed: `openai.BadRequestError 400: Function tools with reasoning_effort are not supported for gpt-6.1-sol in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.`
 
-**Fix.** `ChatOpenAI(model=..., use_responses_api=True, timeout=300, max_retries=2)` in `stage_a/authors.make_model`. Bound each agent call as well: `agent.invoke(..., config={"recursion_limit": 150})`. Deep Agents defaults to 1000, and the OpenAI client defaults to a 600 s timeout. Read the final reply with `message.text`, because Responses-API content is a list of blocks.
+**Fix.** `ChatOpenAI(model=..., use_responses_api=True, timeout=300, max_retries=2)` in `stage_a/backends.make_chat_model` (originally `stage_a/authors.make_model`). Bound each agent call as well: `agent.invoke(..., config={"recursion_limit": 150})`. Deep Agents defaults to 1000, and the OpenAI client defaults to a 600 s timeout. Read the final reply with `message.text`, because Responses-API content is a list of blocks.
 
 ## 2. `write_file` refuses to overwrite, and there is no delete tool
 
