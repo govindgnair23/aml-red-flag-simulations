@@ -159,6 +159,21 @@ def test_other_providers_are_built_from_provider_model_specs(monkeypatch: pytest
     assert backend.label == "deepagents:anthropic:claude-test"
 
 
+def test_google_model_requests_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from redflag_sim.stage_a.backends import (
+        MODEL_MAX_RETRIES,
+        MODEL_TIMEOUT_S,
+        make_chat_model,
+    )
+
+    pytest.importorskip("langchain_google_genai")
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-not-real")
+    model = make_chat_model("google_genai:gemini-test")
+
+    assert model.timeout == MODEL_TIMEOUT_S
+    assert model.max_retries == MODEL_MAX_RETRIES
+
+
 def test_missing_provider_package_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     import importlib.util
 

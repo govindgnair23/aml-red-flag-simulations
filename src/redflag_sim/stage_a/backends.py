@@ -229,8 +229,11 @@ def make_chat_model(spec: str | None = None) -> BaseChatModel:
             raise BackendError(f"OPENAI_API_KEY is not set (needed for model {spec!r})")
         # Reasoning models accept function tools only on the Responses API.
         kwargs = {"use_responses_api": True, "timeout": MODEL_TIMEOUT_S, "max_retries": MODEL_MAX_RETRIES}
-    elif provider == "anthropic":
+    elif provider in ("anthropic", "google_genai"):
         kwargs = {"timeout": MODEL_TIMEOUT_S, "max_retries": MODEL_MAX_RETRIES}
+    elif provider == "ollama":
+        # ChatOllama has no timeout field; the bound goes to its HTTP client.
+        kwargs = {"client_kwargs": {"timeout": MODEL_TIMEOUT_S}}
     try:
         return init_chat_model(spec, **kwargs)
     except ImportError as exc:
