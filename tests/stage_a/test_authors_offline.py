@@ -129,22 +129,45 @@ def test_example_author_receives_card_but_no_detector(tmp_path: Path) -> None:
 
 
 def test_openai_model_requires_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    from redflag_sim.stage_a.backends import BackendError, make_openai_model
+    from redflag_sim.stage_a.backends import BackendError, make_chat_model
 
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(BackendError, match="OPENAI_API_KEY"):
-        make_openai_model()
+        make_chat_model("openai:gpt-6.1-sol")
 
 
-def test_make_model_uses_responses_api_and_env_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    from redflag_sim.stage_a.backends import make_openai_model
+def test_openai_model_uses_responses_api_and_env_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    from redflag_sim.stage_a.backends import make_chat_model
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
-    monkeypatch.setenv("REDFLAG_SIM_MODEL", "some-model")
-    model = make_openai_model()
+    monkeypatch.setenv("REDFLAG_SIM_MODEL", "some-model")  # a bare name means OpenAI
+    model = make_chat_model()
 
     assert model.model_name == "some-model"
     assert model.use_responses_api is True
+
+
+def test_other_providers_are_built_from_provider_model_specs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from redflag_sim.stage_a.backends import make_backend
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-not-real")
+    monkeypatch.setenv("REDFLAG_SIM_MODEL", "anthropic:claude-test")
+    monkeypatch.delenv("REDFLAG_SIM_BACKEND", raising=False)
+    backend = make_backend()
+
+    assert type(backend.model).__name__ == "ChatAnthropic"
+    assert backend.label == "deepagents:anthropic:claude-test"
+
+
+def test_missing_provider_package_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    from redflag_sim.stage_a.backends import BackendError, make_chat_model
+
+    if importlib.util.find_spec("langchain_ollama") is not None:
+        pytest.skip("langchain-ollama is installed")
+    with pytest.raises(BackendError, match="provider package"):
+        make_chat_model("ollama:llama-test")
 
 
 def test_example_message_lists_conditions_allowed_to_fail() -> None:

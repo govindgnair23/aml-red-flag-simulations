@@ -235,7 +235,7 @@ def run_stage_a(
 ) -> StageAResult:
     """Run Stage A for one card.
 
-    Authors default to the backend named by ``backend`` / REDFLAG_SIM_BACKEND (codex
+    Authors use the backend named by ``backend`` / REDFLAG_SIM_BACKEND (Deep Agents
     unless set); ``example_model`` / ``detector_model`` override it (a bare chat model
     runs as a Deep Agent).
 

@@ -1,4 +1,4 @@
-"""Codex backend tests with a fake `codex` executable (no model calls)."""
+"""Backend selection, and the opt-in Codex backend with a fake `codex` executable (no model calls)."""
 
 from __future__ import annotations
 
@@ -39,8 +39,8 @@ def fake_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("FAKE_CODEX_LOG", str(tmp_path / "codex_log.json"))
     monkeypatch.setenv("FAKE_CODEX_PLAN", str(tmp_path / "codex_plan.json"))
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
-    monkeypatch.setenv("REDFLAG_SIM_MODEL", "gpt-test")
-    monkeypatch.delenv("REDFLAG_SIM_BACKEND", raising=False)
+    monkeypatch.setenv("REDFLAG_SIM_MODEL", "openai:gpt-test")
+    monkeypatch.setenv("REDFLAG_SIM_BACKEND", "codex")
 
     def set_plan(sessions: list) -> None:
         (tmp_path / "codex_plan.json").write_text(json.dumps(sessions))
@@ -57,18 +57,25 @@ def _config(argv: list[str]) -> dict[str, str]:
     return dict(v.split("=", 1) for v in values)
 
 
-def test_default_backend_is_codex(fake_codex) -> None:
+def test_default_backend_is_deep_agents(fake_codex, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("REDFLAG_SIM_BACKEND", raising=False)
+
+    assert backend_name() == "deepagents"
+    assert isinstance(make_backend(), DeepAgentsBackend)
+
+
+def test_codex_backend_selected_by_env(fake_codex) -> None:
     backend = make_backend()
 
-    assert backend_name() == "codex"
     assert isinstance(backend, CodexBackend)
     assert backend.model == "gpt-test"
 
 
-def test_openai_backend_selected_by_env(fake_codex, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("REDFLAG_SIM_BACKEND", "openai")
+def test_codex_backend_rejects_non_openai_models(fake_codex, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REDFLAG_SIM_MODEL", "anthropic:claude-test")
 
-    assert isinstance(make_backend(), DeepAgentsBackend)
+    with pytest.raises(BackendError, match="OpenAI models only"):
+        make_backend()
 
 
 def test_unknown_backend_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -156,7 +163,7 @@ def test_codex_failure_leaves_card_untouched(fake_codex, tmp_path: Path) -> None
 
 
 def test_explicit_backend_argument_overrides_env(fake_codex, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("REDFLAG_SIM_BACKEND", "openai")
+    monkeypatch.setenv("REDFLAG_SIM_BACKEND", "deepagents")
     set_plan, read_log = fake_codex
     set_plan([[{"exit": 2}]])
 
@@ -176,4 +183,4 @@ def test_scripted_chat_model_still_runs_as_deep_agent(tmp_path: Path) -> None:
     )
 
     assert result.examples.problems  # nothing was written
-    assert result.model.startswith("openai:")
+    assert result.model.startswith("deepagents:")

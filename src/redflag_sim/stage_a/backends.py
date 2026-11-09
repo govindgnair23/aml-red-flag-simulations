@@ -1,15 +1,19 @@
 """Author backends: how a Stage A author (an LLM agent) is run in its workspace.
 
-- ``codex`` (default): ``codex exec -m <model>`` with the workspace as its root. Tools
-  are shell commands (``python -m redflag_sim.stage_a.tools ...``). A Codex permission
-  profile denies reads under ``$HOME`` except the workspace, the package source, the
-  venv and the base Python, and turns the network off. So an author cannot read the
-  other author's workspace, the card directory, git history, ``.env`` or saved
-  sessions.
-- ``openai``: a LangChain Deep Agent over the OpenAI API (``langchain-openai``), with
-  a virtual-mode filesystem rooted at the workspace and the tools as LangChain tools.
+- ``deepagents`` (default): a LangChain Deep Agent with a virtual-mode filesystem
+  rooted at the workspace and the tools as LangChain tools. The model is any LangChain
+  chat model, named ``provider:model`` (``openai:gpt-6.1-sol``,
+  ``anthropic:<model>``, ``google_genai:<model>``, ``ollama:<model>``, ...) and built
+  with ``init_chat_model``. Provider packages other than OpenAI and Anthropic are
+  optional extras.
+- ``codex`` (opt-in): ``codex exec -m <model>`` with the workspace as its root, for
+  OpenAI models through a local Codex CLI login. Tools are shell commands
+  (``python -m redflag_sim.stage_a.tools ...``). A Codex permission profile denies
+  reads under ``$HOME`` except the workspace, the package source, the venv and the
+  base Python, and turns the network off. That gives OS-level isolation the Deep
+  Agents path does not have.
 
-Both read the model name from ``REDFLAG_SIM_MODEL``.
+Both read the model from ``REDFLAG_SIM_MODEL``.
 """
 
 from __future__ import annotations
@@ -31,10 +35,11 @@ import redflag_sim
 from redflag_sim.stage_a.tools import check_detector_report, run_example_report
 
 BACKEND_ENV = "REDFLAG_SIM_BACKEND"
-DEFAULT_BACKEND = "codex"
-BACKENDS = ("codex", "openai")
+DEFAULT_BACKEND = "deepagents"
+BACKENDS = ("deepagents", "codex")
 MODEL_ENV = "REDFLAG_SIM_MODEL"
-DEFAULT_MODEL = "gpt-6.1-sol"
+#: ``provider:model`` as understood by LangChain's ``init_chat_model``.
+DEFAULT_MODEL = "openai:gpt-6.1-sol"
 #: Never passed to Codex: it authenticates with the user's ChatGPT login.
 SECRET_ENV = ("OPENAI_API_KEY",)
 
@@ -65,8 +70,15 @@ class AuthorBackend(Protocol):
         ...
 
 
-def model_name() -> str:
-    return os.environ.get(MODEL_ENV) or DEFAULT_MODEL
+def model_spec() -> str:
+    """The configured model as ``provider:model``; a bare model name means OpenAI."""
+    spec = os.environ.get(MODEL_ENV) or DEFAULT_MODEL
+    return spec if ":" in spec else f"openai:{spec}"
+
+
+def split_model_spec(spec: str) -> tuple[str, str]:
+    provider, sep, name = spec.partition(":")
+    return (provider, name) if sep else ("openai", spec)
 
 
 # ----------------------------------------------------------------------------- codex
@@ -146,11 +158,14 @@ class CodexBackend:
 @dataclass
 class DeepAgentsBackend:
     model: BaseChatModel
+    spec: str | None = None
 
     @property
     def label(self) -> str:
-        name = getattr(self.model, "model_name", None) or type(self.model).__name__
-        return f"openai:{name}"
+        if self.spec:
+            return f"deepagents:{self.spec}"
+        name = getattr(self.model, "model_name", None) or getattr(self.model, "model", None)
+        return f"deepagents:{name or type(self.model).__name__}"
 
     def langchain_tools(self, workspace: Path, tools: Sequence[str]) -> list[BaseTool]:
         @tool("run_example")
@@ -197,19 +212,43 @@ class DeepAgentsBackend:
         return state["messages"][-1].text
 
 
-def make_openai_model() -> BaseChatModel:
-    """The OpenAI chat model; the client reads the key from OPENAI_API_KEY."""
-    from langchain_openai import ChatOpenAI
+def make_chat_model(spec: str | None = None) -> BaseChatModel:
+    """Build the chat model for ``spec`` (``provider:model``) with LangChain's ``init_chat_model``.
 
-    if not os.environ.get("OPENAI_API_KEY"):
-        raise BackendError("OPENAI_API_KEY is not set (needed by the openai backend)")
-    # Reasoning models accept function tools only on the Responses API.
-    return ChatOpenAI(
-        model=model_name(),
-        use_responses_api=True,
-        timeout=MODEL_TIMEOUT_S,
-        max_retries=MODEL_MAX_RETRIES,
-    )
+    API keys come from each provider's usual environment variable (e.g. OPENAI_API_KEY,
+    ANTHROPIC_API_KEY, GOOGLE_API_KEY); local providers such as Ollama need none.
+    """
+    from langchain.chat_models import init_chat_model
+
+    spec = spec or model_spec()
+    provider, name = split_model_spec(spec)
+    spec = f"{provider}:{name}"
+    kwargs: dict = {}
+    if provider == "openai":
+        if not os.environ.get("OPENAI_API_KEY"):
+            raise BackendError(f"OPENAI_API_KEY is not set (needed for model {spec!r})")
+        # Reasoning models accept function tools only on the Responses API.
+        kwargs = {"use_responses_api": True, "timeout": MODEL_TIMEOUT_S, "max_retries": MODEL_MAX_RETRIES}
+    elif provider == "anthropic":
+        kwargs = {"timeout": MODEL_TIMEOUT_S, "max_retries": MODEL_MAX_RETRIES}
+    try:
+        return init_chat_model(spec, **kwargs)
+    except ImportError as exc:
+        raise BackendError(
+            f"model {spec!r} needs a provider package that is not installed: {exc}. "
+            "Install the matching extra, e.g. `uv sync --extra google`."
+        ) from exc
+    except ValueError as exc:
+        raise BackendError(f"cannot build model {spec!r}: {exc}") from exc
+
+
+def codex_model(spec: str | None = None) -> str:
+    """The Codex model name for ``spec``; Codex serves OpenAI models only."""
+    spec = spec or model_spec()
+    provider, name = split_model_spec(spec)
+    if provider != "openai":
+        raise BackendError(f"the codex backend runs OpenAI models only; got {spec!r}")
+    return name
 
 
 def backend_name(name: str | None = None) -> str:
@@ -220,13 +259,14 @@ def backend_name(name: str | None = None) -> str:
 
 
 def make_backend(name: str | None = None) -> AuthorBackend:
-    """The configured backend: ``codex`` unless ``name`` or REDFLAG_SIM_BACKEND says otherwise."""
-    if backend_name(name) == "openai":
-        return DeepAgentsBackend(make_openai_model())
+    """The configured backend: Deep Agents unless ``name`` or REDFLAG_SIM_BACKEND says ``codex``."""
+    if backend_name(name) == "deepagents":
+        spec = model_spec()
+        return DeepAgentsBackend(make_chat_model(spec), spec=spec)
     codex_bin = shutil.which("codex")
     if codex_bin is None:
         raise BackendError("the codex CLI is not on PATH (needed by the codex backend)")
-    return CodexBackend(model=model_name(), codex_bin=codex_bin)
+    return CodexBackend(model=codex_model(), codex_bin=codex_bin)
 
 
 def as_backend(author: AuthorBackend | BaseChatModel) -> AuthorBackend:
