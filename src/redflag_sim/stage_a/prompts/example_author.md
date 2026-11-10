@@ -19,7 +19,7 @@ def build() -> World:
 
 How to write them:
 
-1. Write the positive as a normal model plus one intervention. Give customers realistic history: open accounts well before the window and run `apply_normal_model` over several months that include the window. Use the card's variation dimensions to choose concrete settings inside their ranges.
+1. Write the positive as a normal model plus one intervention. Give customers realistic history: open accounts well before the window and run `apply_normal_model` over several months that include the window. Use the card's variation dimensions to choose concrete settings inside their ranges. Thresholds are in each condition's `params` (`value`, `comparison`, `unit`, and `semantics` for days: `calendar_days` counts whole calendar days inclusive; `rolling_hours` is value × 24 hours between the first and last timestamp).
 2. Write each near-miss by copying the positive and changing only the intervention's settings (a count, an amount distribution, the window, branch states, a code). Keep the same `SEED`, the same customers, accounts and normal model. Named draws then keep everything else identical.
 3. Break the targeted condition clearly, not by a hair, but keep every other condition true. Check the other conditions explicitly before you finish.
 4. Mark the intervention's postings as evidence with `evidence="<card id>"`.

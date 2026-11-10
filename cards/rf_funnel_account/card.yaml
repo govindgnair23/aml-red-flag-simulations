@@ -16,24 +16,65 @@ conditions:
     text: >-
       Cash deposits into one account are made at branches in a state different from the
       state of the account's home branch (out-of-area deposits).
+    template: >-
+      Cash deposits into one account are made at branches in a different state from the
+      account's home branch (out-of-area deposits).
     rule: >-
       transactions.code = 'CASH_DEPOSIT' and branches[transactions.branch_id].state !=
       branches[accounts.branch_id].state
   - id: c2
     text: The out-of-area deposits are made in at least 2 different states.
+    template: The out-of-area deposits are made in at least {min_states} different states.
     rule: count(distinct deposit branch state) >= 2
+    params:
+      min_states:
+        value: 2
+        comparison: '>='
+        unit: count
+        why: Deposits spread over several distant places point to several depositors.
     depends_on: [c1]
   - id: c3
     text: At least 4 out-of-area cash deposits into the account within 30 days.
+    template: >-
+      There are at least {min_deposits} out-of-area cash deposits into the account within
+      {max_days}.
     rule: count(out-of-area cash deposits) >= 4 with max(ts) - min(ts) <= 30 days
+    params:
+      min_deposits:
+        value: 4
+        comparison: '>='
+        unit: count
+        why: A funnel account receives a series of deposits, not a one-off.
+      max_days:
+        value: 30
+        comparison: '<='
+        unit: days
+        semantics: rolling_hours
+        why: The deposits arrive as one burst of activity.
     depends_on: [c1]
   - id: c4
     text: >-
       Money leaves quickly: debits from the account between the first out-of-area deposit
       and 7 days after the last one add up to at least 80% of the out-of-area deposits.
+    template: >-
+      Money leaves quickly: debits from the account between the first out-of-area deposit
+      and {outflow_days} after the last one add up to at least {min_outflow_ratio} of the
+      out-of-area deposits.
     rule: >-
       sum(debits in [first_deposit_ts, last_deposit_ts + 7 days]) >= 0.8 * sum(out-of-area
       deposits)
+    params:
+      outflow_days:
+        value: 7
+        comparison: '<='
+        unit: days
+        semantics: rolling_hours
+        why: Funnel accounts pass money through; it does not stay.
+      min_outflow_ratio:
+        value: 0.8
+        comparison: '>='
+        unit: ratio
+        why: Most of the deposited money moves on.
     depends_on: [c1]
 required_fields:
   - transactions.code
@@ -47,25 +88,37 @@ required_fields:
 variation_dimensions:
   - name: n_deposits
     range: [4, 15]
+    param: c3.min_deposits
+    measure: {stat: count, code: CASH_DEPOSIT}
     description: Number of out-of-area cash deposits.
   - name: n_states
     range: [2, 5]
+    param: c2.min_states
+    measure: {stat: distinct_branch_states, code: CASH_DEPOSIT}
     description: Number of distinct out-of-area states the deposits are made in.
   - name: deposit_amount
     range: [1000, 9900]
+    measure: {stat: amount, code: CASH_DEPOSIT}
     description: Amount of each deposit (often, but not necessarily, under $10,000).
   - name: window_days
     range: [5, 30]
+    param: c3.max_days
+    measure: {stat: span_days, code: CASH_DEPOSIT}
     description: Calendar days spanned by the out-of-area deposits.
   - name: outflow_channel
     values: [WIRE_OUT, CASH_WITHDRAWAL, ATM_WITHDRAWAL, P2P_OUT]
+    measure: {stat: codes, direction: debit}
     description: How the money leaves the account.
   - name: outflow_ratio
     range: [0.8, 1.0]
+    param: c4.min_outflow_ratio
+    measure: {stat: debit_credit_ratio}
     description: Share of the deposited amount that leaves within the outflow period.
   - name: outflow_delay_days
     range: [0, 7]
-    description: Days between a deposit and the outflow that follows it.
+    param: c4.outflow_days
+    measure: {stat: outflow_delay_days}
+    description: Days between the last deposit and the last outflow that follows it.
 notes: >-
   Not observable in the exported data, so excluded from the conditions: that the
   deposits are made by several different, unrelated people, and that the funds are later

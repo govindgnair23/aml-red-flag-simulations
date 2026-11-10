@@ -69,33 +69,41 @@ source: {document: "FinCEN ...", citation: "...", text: "..."}
 conditions:
   - id: c1
     text: "Cash deposits"
-    rule: "channel = CASH and direction = credit"
+    template: "The deposits are cash deposits made at a teller."
+    rule: "code = 'CASH_DEPOSIT'"            # optional technical restatement
   - id: c2
     text: "Each deposit just under the CTR threshold"
-    rule: "8000 <= amount < 10000"
+    template: "Each counted deposit is at least {min_amount} and below {ctr_threshold}."
+    params:
+      min_amount:    {value: 8000,  comparison: ">=", unit: usd, why: "..."}
+      ctr_threshold: {value: 10000, comparison: "<",  unit: usd, why: "..."}
   - id: c3
-    text: "At least 3 such deposits"
+    template: "There are at least {min_count} such deposits."
+    params: {min_count: {value: 3, comparison: ">=", unit: count, why: "..."}}
     depends_on: [c1, c2]   # counts only deposits meeting c1 and c2
   - id: c4
-    text: "Within 5 days, same customer, possibly across accounts"
+    template: "All counted deposits fall within {max_days} ..."
+    params:
+      max_days: {value: 5, comparison: "<=", unit: days, semantics: calendar_days, why: "..."}
     depends_on: [c1, c2]
-# Conditions may reference institution profile parameters, e.g. for a
-# deviation-from-baseline card:
+# Untyped parameters (range only) remain for institution-profile rules, e.g.
 #   rule: "monthly_cash > profile.retail.monthly_cash.mean + k * profile.retail.monthly_cash.sd"
 #   params: {k: {range: [2, 4]}}
-required_fields: [transactions.channel, transactions.amount, accounts.customer_id]
+required_fields: [transactions.code, transactions.amount, accounts.customer_id]
 variation_dimensions:
-  - {name: n_deposits, range: [3, 8]}
-  - {name: window_days, range: [1, 5]}
-  - {name: n_accounts, range: [1, 3]}
-  - {name: n_branches, range: [1, 4]}
+  - {name: n_deposits, range: [3, 8], param: c3.min_count, measure: {stat: count, code: CASH_DEPOSIT}}
+  - {name: window_days, range: [1, 5], param: c4.max_days, measure: {stat: span_days, code: CASH_DEPOSIT}}
+  - {name: deposit_amount, range: [8000, 9999.99], param: [c2.min_amount, c2.ctr_threshold], measure: {stat: amount}}
+  - {name: n_branches, range: [1, 4]}                       # unlinked: must not change the verdict
   - {name: outflow_channel, values: [WIRE_OUT, CASH_WITHDRAWAL]}  # categorical dimension
-status: draft | conditions_approved | detector_approved | needs_attention
-detector_version: 1        # set when a person approves the detector
+status: draft | meaning_approved | behavior_review | approved | needs_attention (mirror; see the app)
+detector_version: 1
 notes: "aspects of the red flag left out because they are not observable"
 ```
 
-Cards are loaded by `redflag_sim.cards.load_card` (`Card`, `Condition`, `Param`, `VariationDimension`). The loader rejects duplicate condition IDs, unknown statuses, variation dimensions with neither `range` nor `values`, and `required_fields` that are not exported columns. `Condition.profile_refs` lists `profile.*` references, which Plan 003 resolves. `needs_attention` marks a card whose detector failed its examples after the maximum number of attempts.
+Cards are loaded by `redflag_sim.cards.load_card` (`Card`, `Condition`, `Param`, `VariationDimension`). The loader rejects duplicate condition IDs, unknown statuses, variation dimensions with neither `range` nor `values`, and `required_fields` that are not exported columns. `Condition.profile_refs` lists `profile.*` references, which Plan 003 resolves. `needs_attention` marks a card whose detector failed its checks after the maximum number of attempts.
+
+**Typed parameters (R29).** A threshold is a typed `Param`: `value`, `comparison` (`>= > <= < == !=`, read as "realized *comparison* value"), `unit` (`count usd days ratio code state`), `semantics` for `days` (`calendar_days`: whole calendar days first-to-last inclusive; `rolling_hours`: value × 24 hours between first and last timestamp), a plain-language `why`, and `confirmed` once a person has settled the semantics. A condition's `template` names its parameters as `{name}`; `cards.render` turns templates into the plain-language sentence with editable fields. A variation dimension's `param` links it to the parameter(s) it varies, and `measure` says how the world measures its realized value from the evidence postings (`count`, `span_days`, `amount`, `distinct_accounts`, `distinct_branches`, `distinct_branch_states`, `codes`, `debit_credit_ratio`, `outflow_delay_days`). The loader rejects a template or link to an unknown parameter, and unknown comparisons, units, semantics or measure stats. `cards.set_param` edits one parameter (value or semantics) and bumps `version`.
 
 ### Detector interface
 

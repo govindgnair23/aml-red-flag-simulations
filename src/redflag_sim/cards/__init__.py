@@ -8,6 +8,7 @@ from redflag_sim.cards.schema import (
     Param,
     Source,
     VariationDimension,
+    set_param,
 )
 
 __all__ = [
@@ -20,5 +21,6 @@ __all__ = [
     "dump_card",
     "dump_card_text",
     "load_card",
+    "set_param",
     "set_status",
 ]

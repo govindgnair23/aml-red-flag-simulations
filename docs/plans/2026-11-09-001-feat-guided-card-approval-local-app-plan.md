@@ -146,7 +146,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 ## Implementation Units
 
-- [ ] **Unit 1: Structured card parameters**
+- [x] **Unit 1: Structured card parameters**
 
 **Goal:** Thresholds become typed parameters that drive the plain-language sentence, the detector prompt and (later) the expected verdict.
 
