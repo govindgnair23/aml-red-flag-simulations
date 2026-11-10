@@ -1,0 +1,171 @@
+"""The expected verdict of a variant, computed from the card parameters and realized settings.
+
+No model and no detector is involved. Each typed parameter linked to a variation
+dimension is a predicate on that dimension's realized (measured) value::
+
+    realized <comparison> value          e.g. n_deposits >= 3, deposit_amount < 10000
+
+The verdict is the conjunction: ``fire`` when every predicate holds, ``silent`` when
+any fails, ``None`` (undefined) when a predicate cannot be decided. Parameters with no
+linked dimension are not varied by the sweep and hold as in the positive.
+
+``days`` parameters are evaluated under their ``semantics`` (``calendar_days`` on the
+inclusive calendar span, ``rolling_hours`` on the hours between first and last
+posting). When the semantics is missing and the two readings disagree, the predicate
+is undefined; when it is set but not confirmed by a person and the readings disagree,
+the parameter is *ambiguous*: the verdict follows the card, and the boundary becomes
+an edge question for the user.
+"""
+
+from __future__ import annotations
+
+import operator
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from redflag_sim.cards import Card, Param
+from redflag_sim.cards.schema import SEMANTICS, VariationDimension
+
+_OPS: dict[str, Callable[[Any, Any], bool]] = {
+    ">=": operator.ge, ">": operator.gt, "<=": operator.le, "<": operator.lt,
+    "==": operator.eq, "!=": operator.ne,
+}
+#: Stats whose "nothing matched" (None) means zero.
+_ZERO_WHEN_EMPTY = {"count", "distinct_accounts", "distinct_branches", "distinct_branch_states"}
+
+
+@dataclass(frozen=True)
+class ParamCheck:
+    ref: str
+    dimension: str
+    holds: bool | None
+    #: What the other ``days`` reading would say, when it differs from ``holds``.
+    alternative: bool | None = None
+    #: The span cannot decide: more postings than the minimum count, so a subset may fit.
+    indeterminate: bool = False
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class Verdict:
+    expected: str | None  # "fire" | "silent" | None (undefined)
+    checks: tuple[ParamCheck, ...]
+
+    @property
+    def failing(self) -> tuple[str, ...]:
+        return tuple(c.ref for c in self.checks if c.holds is False and not c.indeterminate)
+
+    @property
+    def undefined(self) -> tuple[str, ...]:
+        return tuple(c.ref for c in self.checks if c.holds is None)
+
+    @property
+    def ambiguous(self) -> tuple[str, ...]:
+        return tuple(c.ref for c in self.checks if c.alternative is not None)
+
+    @property
+    def indeterminate(self) -> bool:
+        return self.expected is None and any(c.indeterminate for c in self.checks)
+
+
+def _compare(op: str, quantity: Any, value: Any) -> bool:
+    return _OPS[op](quantity, value)
+
+
+def _amount_holds(op: str, realized: Any, value: Any) -> bool:
+    lo, hi = (realized if isinstance(realized, list) else (realized, realized))
+    if op in (">=", ">"):
+        return _compare(op, lo, value)
+    if op in ("<=", "<"):
+        return _compare(op, hi, value)
+    if op == "==":
+        return lo == hi == value
+    return not lo <= value <= hi  # "!=": no posting equals the value
+
+
+def _codes_holds(op: str, realized: Any, value: Any) -> bool:
+    codes = realized if isinstance(realized, list) else [realized]
+    if op == "==":
+        return all(c == value for c in codes)
+    if op == "!=":
+        return all(c != value for c in codes)
+    raise ValueError(f"comparison {op!r} does not apply to codes")
+
+
+def _days_reading(p: Param, semantics: str, d: VariationDimension, realized: Mapping[str, Any]) -> bool | None:
+    if (d.measure or {}).get("stat") != "span_days":
+        days = realized.get(d.name)
+        return None if days is None else _compare(p.comparison, days, p.value)
+    if semantics == "calendar_days":
+        days = realized.get(d.name)
+        return None if days is None else _compare(p.comparison, days, p.value)
+    hours = realized.get(f"{d.name}_hours")
+    return None if hours is None else _compare(p.comparison, hours, p.value * 24)
+
+
+def _check(card: Card, ref: str, d: VariationDimension, realized: Mapping[str, Any]) -> ParamCheck:
+    p = card.param(ref)
+    stat = (d.measure or {}).get("stat")
+    value = realized.get(d.name)
+    if value is None and stat in _ZERO_WHEN_EMPTY and d.name in realized:
+        value = 0
+    if p.unit == "days":
+        readings = {s: _days_reading(p, s, d, realized) for s in SEMANTICS["days"]}
+        if None in readings.values():
+            return ParamCheck(ref, d.name, None, reason=f"{d.name} was not measured")
+        if p.semantics is None:
+            if len(set(readings.values())) > 1:
+                return ParamCheck(ref, d.name, None, alternative=readings["rolling_hours"],
+                                  reason="calendar days and rolling hours disagree")
+            return ParamCheck(ref, d.name, readings["calendar_days"])
+        holds = readings[p.semantics]
+        other = next(r for s, r in readings.items() if s != p.semantics)
+        alternative = other if other != holds and not p.confirmed else None
+        return ParamCheck(ref, d.name, holds, alternative=alternative)
+    if value is None:
+        return ParamCheck(ref, d.name, None, reason=f"{d.name} was not measured")
+    if stat == "amount" or p.unit == "usd":
+        return ParamCheck(ref, d.name, _amount_holds(p.comparison, value, p.value))
+    if stat == "codes" or p.unit in ("code", "state"):
+        return ParamCheck(ref, d.name, _codes_holds(p.comparison, value, p.value))
+    return ParamCheck(ref, d.name, _compare(p.comparison, value, p.value))
+
+
+def _count_exceeds_minimum(card: Card, span: VariationDimension, realized: Mapping[str, Any]) -> bool:
+    """Whether more postings were measured than a minimum-count parameter needs.
+
+    Then a failed span check over *all* postings does not show that no qualifying
+    subset fits inside the window, so the variant cannot be judged by the oracle.
+    """
+    code = (span.measure or {}).get("code")
+    for d in card.variation_dimensions:
+        if (d.measure or {}).get("stat") != "count" or (d.measure or {}).get("code") != code:
+            continue
+        for ref in d.params:
+            p = card.param(ref)
+            if p.comparison in (">=", ">") and (realized.get(d.name) or 0) > p.value:
+                return True
+    return False
+
+
+def expected_verdict(card: Card, realized: Mapping[str, Any]) -> Verdict:
+    """The verdict the card implies for a variant with these realized settings."""
+    checks = []
+    for d in card.variation_dimensions:
+        for ref in d.params:
+            check = _check(card, ref, d, realized)
+            if (
+                check.holds is False
+                and (d.measure or {}).get("stat") == "span_days"
+                and _count_exceeds_minimum(card, d, realized)
+            ):
+                check = ParamCheck(ref, d.name, False, alternative=check.alternative, indeterminate=True,
+                                   reason="more postings than the minimum; a subset may fit the window")
+            checks.append(check)
+    verdict = Verdict(None, tuple(checks))
+    if verdict.failing:
+        return Verdict("silent", verdict.checks)
+    if any(c.holds is None or c.indeterminate for c in checks):
+        return verdict
+    return Verdict("fire", verdict.checks)

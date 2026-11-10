@@ -209,7 +209,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** Tests pass. Both cards' positives accept settings.
 
-- [ ] **Unit 3: Variant sweep with a card-derived expected verdict**
+- [x] **Unit 3: Variant sweep with a card-derived expected verdict**
 
 **Goal:** A mechanical sweep gives dozens of labelled variants per card, and the detector must match the verdict the card implies.
 

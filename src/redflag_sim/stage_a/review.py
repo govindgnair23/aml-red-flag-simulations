@@ -70,6 +70,32 @@ def render_review(result: StageAResult) -> str:
         for o in errors:
             lines += ["", f"Error on `{o.run.name}`:", "", "```", o.result.error, "```"]
 
+    sweep = result.sweep
+    if sweep is not None:
+        counts = sweep.summary()
+        lines += [
+            "",
+            "## Variant sweep",
+            "",
+            (
+                "The positive replayed with the settings below; the expected verdict is computed from "
+                "the card parameters, never from a detector."
+            ),
+            "",
+            "- " + ", ".join(f"{k.replace('_', ' ')}: {v}" for k, v in counts.items()),
+            "",
+            "| Variant | Probes | Expected | Detector | Result |",
+            "|---|---|---|---|---|",
+        ]
+        for o in sweep.outcomes:
+            status = o.status if o.status == "pass" else f"**{o.status.replace('_', ' ')}**"
+            if o.ambiguous:
+                status += f" (edge question: {', '.join(o.ambiguous)})"
+            lines.append(
+                f"| {_cell(o.variant.name)} | {', '.join(o.variant.params) or '-'} | "
+                f"{o.expected or '-'} | {o.actual or '-'} | {status} |"
+            )
+
     runs = result.examples.runs
     positive = runs.get(POSITIVE)
     if positive is not None and positive.ok:
@@ -98,8 +124,10 @@ def render_review(result: StageAResult) -> str:
             if attempt.error:
                 lines.append(f"- Attempt {attempt.number}: no detector: {_cell(attempt.error)}")
                 continue
-            failed = ", ".join(f"{o.run.name} ({o.actual})" for o in attempt.failures) or "none"
-            lines.append(f"- Attempt {attempt.number}: failures: {failed}")
+            failed = [f"{o.run.name} ({o.actual})" for o in attempt.failures]
+            if attempt.sweep is not None:
+                failed += [f"variant {o.variant.name} ({o.actual})" for o in attempt.sweep.detector_failures]
+            lines.append(f"- Attempt {attempt.number}: failures: {_cell(', '.join(failed) or 'none')}")
     return "\n".join(lines) + "\n"
 
 

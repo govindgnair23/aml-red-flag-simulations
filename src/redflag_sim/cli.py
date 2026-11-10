@@ -27,6 +27,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     stage_a.add_argument("--work-dir", type=Path, default=None)
     stage_a.add_argument(
+        "--no-sweep", action="store_true",
+        help="skip the variant sweep (for examples whose positive is not parameterized)",
+    )
+    stage_a.add_argument(
         "--backend", choices=BACKENDS, default=None,
         help=f"author backend (default: ${BACKEND_ENV} or {DEFAULT_BACKEND})",
     )
@@ -39,6 +43,7 @@ def main(argv: list[str] | None = None) -> int:
         reuse_examples=args.reuse_examples,
         work_dir=args.work_dir,
         backend=args.backend,
+        sweep=not args.no_sweep,
     )
     verdict = "all examples pass" if result.passed else "needs attention"
     print(

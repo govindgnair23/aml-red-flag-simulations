@@ -60,6 +60,8 @@ class ExampleSet:
     runs: dict[str, ExampleRun]
     problems: list[str]
     reply: str = ""
+    #: Sweep variants of the positive (``sweep.VariantRun``), built once the set is clean.
+    variants: tuple = ()
 
 
 def example_author_message(card: Card, feedback: list[str] | None = None) -> str:
@@ -127,8 +129,12 @@ class Failure:
     condition_id: str | None = None
     condition_text: str | None = None
     detail: str = ""
+    #: Full description, used instead of the example phrasing (sweep variants).
+    summary: str = ""
 
     def describe(self) -> str:
+        if self.summary:
+            return self.summary
         target = (
             f"near-miss that breaks {self.condition_id} ({self.condition_text})"
             if self.condition_id
