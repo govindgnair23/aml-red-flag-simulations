@@ -11,7 +11,8 @@ over the evidence-tagged transactions. Results per dimension ``name``:
 - ``span_days``: calendar days from the first to the last posting, inclusive; also
   ``<name>_hours`` (hours between first and last timestamp), ``<name>_start_time`` and
   ``<name>_end_time`` (``HH:MM`` of the first and last posting)
-- ``amount``: the amount when all are equal, else ``[min, max]``
+- ``amount``: the amount when all are equal, else ``[min, max]``; also ``<name>_values``
+  (every distinct amount), for ``multiple_of`` thresholds
 - ``codes``: the code when there is one, else the sorted list
 - ``debit_credit_ratio``: evidence debits / evidence credits, 4 decimals
 - ``outflow_delay_days``: days from the last evidence credit to the last evidence debit
@@ -100,7 +101,10 @@ def measure(
     if stat == "amount":
         amounts = [Decimal(r["amount"]) for r in selected]
         lo, hi = min(amounts), max(amounts)
-        return {name: _number(lo) if lo == hi else [_number(lo), _number(hi)]}
+        return {
+            name: _number(lo) if lo == hi else [_number(lo), _number(hi)],
+            f"{name}_values": [_number(a) for a in sorted(set(amounts))],
+        }
     if stat == "span_days":
         times = sorted(_ts(r) for r in selected)
         first, last = times[0], times[-1]

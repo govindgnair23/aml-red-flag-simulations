@@ -21,10 +21,17 @@ if card_id is None or wrong_step(card_id, ("meaning_approved", "needs_attention"
     st.stop()
 st.info(service().estimate_stage_a(card_id).describe())
 if service().card_state(card_id) == "needs_attention":
-    summary = service().stage_a_summary(card_id) or {}
-    st.warning("The last check did not pass. You can run it again, or change the meaning first.")
-    for problem in summary.get("example_problems", [])[:5]:
-        st.caption(problem)
+    st.warning("**The last check did not pass.** What went wrong:")
+    for line in service().check_problems(card_id):
+        st.write(f"- {line}")
+    st.write(
+        "**What you can do:** if a case above should get the result the card says, run the check again (the AI "
+        "writes the detector anew). If the card's result is wrong for that case, change the number or what the "
+        "red flag means on **Meaning**, then run the check."
+    )
+    cols = st.columns(2)
+    cols[0].page_link("pages/meaning.py", label="Change the meaning", icon="📝")
+    cols[1].page_link("pages/technical.py", label="See the technical details", icon="🛠️")
 
 active = service().store.one(
     "SELECT id FROM jobs WHERE card_id = ? AND state IN ('queued', 'running') ORDER BY id LIMIT 1", card_id
@@ -39,8 +46,15 @@ if active is None and st.button("Run the check", type="primary"):
 @st.fragment(run_every="3s")
 def _progress() -> None:
     job = active["id"] if active else st.session_state.get("check_job")
-    job_status(job)
-    if service().card_state(card_id) == "behavior_review":
+    state = service().card_state(card_id)
+    record = service().job(job) if job else None
+    if record is not None and record["state"] == "done" and state == "needs_attention":
+        if st.session_state.get("check_shown") != job:  # show the new result once, at the top
+            st.session_state["check_shown"] = job
+            st.rerun()
+    else:
+        job_status(job)
+    if state == "behavior_review":
         st.page_link("pages/behavior.py", label="Next: review examples", icon="➡️")
 
 

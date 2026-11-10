@@ -69,6 +69,14 @@ class ApprovedCard:
 AuthorFactory = Callable[[], AuthorBackend]
 
 
+def _number_or_text(raw: str) -> Any:
+    try:
+        number = float(raw)
+    except ValueError:
+        return raw
+    return int(number) if number.is_integer() else number
+
+
 def _params_snapshot(card: Card) -> dict[str, Any]:
     return {ref: card.param(ref).value for ref in card.param_refs()}
 
@@ -424,6 +432,31 @@ class Service:
         row = self.store.one("SELECT summary FROM stage_a WHERE card_id = ? AND card_version = ?",
                              card_id, self.card(card_id).version)
         return json.loads(row["summary"]) if row else None
+
+    def check_problems(self, card_id: str) -> list[str]:
+        """Why the last check on the current version failed, in plain words for the Check page."""
+        from redflag_sim.stage_a.scenarios import story_for
+
+        summary = self.stage_a_summary(card_id)
+        if not summary:
+            return ["The check did not finish. Run it again."]
+        card = self.card(card_id)
+        words = {"fire": "flagged", "fired": "flagged", "silent": "not flagged"}
+        out = [f"The AI's test cases were not usable: {p}" for p in summary.get("example_problems", [])[:3]]
+        for row in summary.get("sweep_rows", []):
+            if row["status"] != "detector_failure":
+                continue
+            settings = dict(item.split("=", 1) for item in row["variant"].split(", ") if "=" in item)
+            settings = {k: _number_or_text(v) for k, v in settings.items()}
+            story = story_for(card, settings, "The main example.")
+            out.append(f"{story} The card says this should be {words.get(row['expected'], row['expected'])}; "
+                       f"the detector said {words.get(row['actual'], row['actual'])}.")
+        for check in summary.get("checks", []):
+            if not check["passed"]:
+                label = {"background": "It flagged ordinary bank activity",
+                         "over_citation": "It pointed at transactions that are not part of the red flag"}
+                out.append(f"{label.get(check['name'], check['name'])}: {'; '.join(check['findings'])}")
+        return out or ["The detector could not be written. Run the check again."]
 
     def detector_sql(self, card_id: str) -> str:
         path = self.paths.card_dir(card_id) / "detector.sql"

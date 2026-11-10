@@ -4,6 +4,7 @@ No model and no detector is involved. Each typed parameter linked to a variation
 dimension is a predicate on that dimension's realized (measured) value::
 
     realized <comparison> value          e.g. n_deposits >= 3, deposit_amount < 10000
+    every amount multiple_of value       e.g. round-dollar wires: multiple_of 100
 
 The verdict is the conjunction: ``fire`` when every predicate holds, ``silent`` when
 any fails, ``None`` (undefined) when a predicate cannot be decided. Parameters with no
@@ -22,6 +23,7 @@ from __future__ import annotations
 import operator
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 from redflag_sim.cards import Card, Param
@@ -84,6 +86,11 @@ def _amount_holds(op: str, realized: Any, value: Any) -> bool:
     return not lo <= value <= hi  # "!=": no posting equals the value
 
 
+def _multiples_hold(values: list[Any], unit: Any) -> bool:
+    step = Decimal(str(unit))
+    return all(Decimal(str(v)) % step == 0 for v in values)
+
+
 def _codes_holds(op: str, realized: Any, value: Any) -> bool:
     codes = realized if isinstance(realized, list) else [realized]
     if op == "==":
@@ -125,6 +132,11 @@ def _check(card: Card, ref: str, d: VariationDimension, realized: Mapping[str, A
         return ParamCheck(ref, d.name, holds, alternative=alternative)
     if value is None:
         return ParamCheck(ref, d.name, None, reason=f"{d.name} was not measured")
+    if p.comparison == "multiple_of":
+        values = realized.get(f"{d.name}_values")
+        if values is None and isinstance(value, list):  # only min and max are known: cannot decide
+            return ParamCheck(ref, d.name, None, reason=f"{d.name}: the individual amounts were not measured")
+        return ParamCheck(ref, d.name, _multiples_hold(values if values is not None else [value], p.value))
     if stat == "amount" or p.unit == "usd":
         return ParamCheck(ref, d.name, _amount_holds(p.comparison, value, p.value))
     if stat == "codes" or p.unit in ("code", "state"):
@@ -173,6 +185,16 @@ def expected_verdict(card: Card, realized: Mapping[str, Any]) -> Verdict:
                 check = ParamCheck(ref, d.name, False, alternative=check.alternative, indeterminate=True,
                                    reason="more postings than the minimum; a subset may fit the window")
             checks.append(check)
+    # A round-amount rule constrains every amount a variant changes, even when no dimension
+    # varies the rule itself (e.g. "a multiple of $100" while the sweep varies the amount).
+    linked = {ref for d in card.variation_dimensions for ref in d.params}
+    for ref in card.param_refs():
+        p = card.param(ref)
+        if ref in linked or p.comparison != "multiple_of" or p.unit != "usd":
+            continue
+        for d in card.variation_dimensions:
+            if (d.measure or {}).get("stat") == "amount" and d.name in realized:
+                checks.append(_check(card, ref, d, realized))
     verdict = Verdict(None, tuple(checks))
     if verdict.failing:
         return Verdict("silent", verdict.checks)

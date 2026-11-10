@@ -54,7 +54,7 @@ conditions:
     params:
       param_name:
         value: 3                 # a number (or a code / state string)
-        comparison: ">="         # >= > <= < == !=  (realized quantity <comparison> value)
+        comparison: ">="         # >= > <= < == != multiple_of  (realized quantity <comparison> value)
         unit: count              # count | usd | days | ratio | code | state
         semantics: calendar_days # days only: calendar_days | rolling_hours
         why: "Short reason this threshold exists, for a non-technical reader."
@@ -70,6 +70,9 @@ notes: "What the card leaves out because it is not observable."
 ```
 
 Rules:
+
+- Comparisons read "realized quantity *comparison* value": `>=` at least, `>` more than, `<=` at most, `<` below, `==` exactly this one value (codes, states, or one exact amount), `!=` anything but. For **round amounts** ("round dollar", "whole thousands") use `comparison: multiple_of` with `unit: usd` and the step as the value, e.g. `value: 100` for hundred-dollar amounts. It means every amount is a whole multiple of the value; never write that as `==`.
+- In a template, do not repeat the unit after a `days` field: the app displays it ("within {window_days}" shows "within 30 calendar days").
 
 - Every threshold is a typed parameter referenced from the template. Use the source's numbers; where the source gives none, choose a conservative, commonly used value and say so in `why`.
 - Every condition must be necessary, and each one must be breakable while the others hold. If one condition counts only items that meet another, add `depends_on`.

@@ -169,3 +169,24 @@ def test_triage_shows_what_happened_to_an_override(ui) -> None:
     assert any(b.label == "Try again" for b in at.button)
     assert "Draft card ready" in text and "rf_cash_structuring" in text
     assert any("check the meaning" in link.label for link in at.get("page_link"))
+
+
+def test_a_failed_check_says_what_went_wrong_and_what_to_do(ui) -> None:
+    import json
+
+    service, _ = ui
+    summary = service.stage_a_summary(CARD)
+    summary["passed"] = False
+    summary["sweep_rows"] = [{"variant": "deposit_amount=10000.01", "probes": ["c2.min_amount"], "expected": "fire",
+                              "actual": "silent", "status": "detector_failure", "edge_question": []}]
+    service.store.run("UPDATE stage_a SET passed = 0, summary = ? WHERE card_id = ?", json.dumps(summary), CARD)
+    service.store.run("UPDATE cards SET state = 'needs_attention' WHERE id = ?", CARD)
+
+    at = _app("check")
+
+    text = _text(at)
+    assert "The last check did not pass" in text
+    assert "amount of each deposit: $10,000.01" in text
+    assert "should be flagged; the detector said not flagged" in text
+    assert "What you can do" in text
+    assert any("Change the meaning" in link.label for link in at.get("page_link"))

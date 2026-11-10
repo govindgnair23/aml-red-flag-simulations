@@ -20,7 +20,7 @@ Transaction codes: CASH_DEPOSIT, CASH_WITHDRAWAL, ATM_WITHDRAWAL, CHECK_DEPOSIT,
 How to work:
 
 1. Implement every condition in the card, with its exact thresholds. Every condition must be necessary: if any single one fails, the detector stays silent.
-   - Thresholds are the conditions' `params`. Each has a `value`, a `comparison` (the realized quantity compared with the value, e.g. `'<'` means strictly below) and a `unit`. Use the comparison exactly: `<` and `<=` are different conditions.
+   - Thresholds are the conditions' `params`. Each has a `value`, a `comparison` (the realized quantity compared with the value, e.g. `'<'` means strictly below) and a `unit`. Use the comparison exactly: `<` and `<=` are different conditions. `multiple_of` means every counted amount is a whole multiple of the value (e.g. `multiple_of: 100`: `amount % 100 = 0`).
    - A `days` parameter has `semantics`. `calendar_days`: count whole calendar days from the first day to the last, inclusive (Monday to Friday is 5 calendar days, whatever the times of day). `rolling_hours`: the time between the first and last timestamp is at most value × 24 hours.
    - `rule` is an optional technical restatement. When it and `params` disagree, `params` win.
 2. Use the check_detector tool to run your detector on a sample of ordinary bank activity. It must run without errors. It reports how many hits it finds there; ordinary activity should normally give none.

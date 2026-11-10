@@ -89,3 +89,11 @@ def test_measures(tmp_path: Path) -> None:
     assert realized["ratio"] == pytest.approx(22_000 / 27_700, abs=1e-4)
     assert realized["delay"] == pytest.approx(2 + 3.5 / 24, abs=1e-3)
     assert realized["none"] is None
+
+
+def test_amount_measure_lists_every_distinct_amount(tmp_path: Path) -> None:
+    export(_world(Burst([(10, 9, 0, 9000, 0), (11, 9, 0, 9500, 0), (12, 9, 0, 9000, 0)])), tmp_path)
+
+    realized = realized_settings([("amt", {"stat": "amount", "code": "CASH_DEPOSIT"})], tmp_path)
+
+    assert realized["amt"] == [9000, 9500] and realized["amt_values"] == [9000, 9500]

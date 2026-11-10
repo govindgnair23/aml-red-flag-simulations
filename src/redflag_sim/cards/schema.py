@@ -16,7 +16,9 @@ STATUSES = (
 _PROFILE_REF = re.compile(r"\bprofile(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
 
 #: How a realized quantity is compared with a parameter's value ("realized <comparison> value").
-COMPARISONS = (">=", ">", "<=", "<", "==", "!=")
+#: ``multiple_of``: every realized amount (or count) is a whole multiple of the value, e.g.
+#: round-dollar amounts are ``multiple_of: 100`` (or 1000).
+COMPARISONS = (">=", ">", "<=", "<", "==", "!=", "multiple_of")
 #: What a parameter's value measures.
 UNITS = ("count", "usd", "days", "ratio", "code", "state")
 #: How a ``days`` parameter is counted: whole calendar days from the first to the last
@@ -335,6 +337,8 @@ def _check_param(owner: str, p: Param) -> None:
             raise CardError(f"{owner}: a {p.unit} parameter's value must be a string")
     elif not _is_number(p.value):
         raise CardError(f"{owner}: value must be a number, got {p.value!r}")
+    if p.comparison == "multiple_of" and (p.unit not in ("usd", "count") or p.value <= 0):
+        raise CardError(f"{owner}: multiple_of needs a positive usd or count value, got {p.value!r} {p.unit}")
 
 
 def _param(owner: str, raw: dict[str, Any]) -> Param:

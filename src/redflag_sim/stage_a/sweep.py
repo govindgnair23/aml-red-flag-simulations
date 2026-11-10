@@ -178,12 +178,16 @@ def _dim_names(card: Card) -> set[str]:
 
 def _threshold_variants(card: Card, d: VariationDimension, ref: str) -> list[Variant]:
     p = card.param(ref)
-    if p.unit not in NUMERIC_UNITS:  # codes and states are covered by the dimension's values
-        return []
+    if p.unit not in NUMERIC_UNITS or p.comparison == "multiple_of":
+        return []  # codes, states and roundness rules are covered by the dimension's values
     step, at = _steps(card, ref)
+    candidates = [at - step, at, at + step]
+    if p.unit == "usd" and _stat(d) == "amount":
+        # With a round-amount rule, also step on its grid, so a boundary case stays round.
+        for m in _round_units(card):
+            candidates += [at - m, at + m]
     out = []
-    for value in (at - step, at, at + step):
-        value = _clean(value, p.unit)
+    for value in dict.fromkeys(_clean(v, p.unit) for v in candidates):
         if _valid(d, p.unit, value):
             out.append(({d.name: value}, f"{ref} threshold"))
     if _stat(d) == "span_days":
@@ -196,6 +200,12 @@ def _threshold_variants(card: Card, d: VariationDimension, ref: str) -> list[Var
     return [Variant("", {**s, **_pins(card, s)}, (ref,), purpose) for s, purpose in out]
 
 
+def _round_units(card: Card) -> list[float]:
+    """The amounts of the card's round-amount rules (``multiple_of`` in usd)."""
+    return [card.param(r).value for r in card.param_refs()
+            if card.param(r).comparison == "multiple_of" and card.param(r).unit == "usd"]
+
+
 def _range_variants(d: VariationDimension) -> list[Variant]:
     if d.values is not None:
         return [Variant("", {d.name: v}, d.params, f"{d.name} value") for v in d.values]
@@ -206,7 +216,7 @@ def _range_variants(d: VariationDimension) -> list[Variant]:
 
 def _pairwise(card: Card, limit: int) -> list[Variant]:
     linked = [(d, ref) for d in card.variation_dimensions for ref in d.params[:1]
-              if card.param(ref).unit in NUMERIC_UNITS]
+              if card.param(ref).unit in NUMERIC_UNITS and card.param(ref).comparison != "multiple_of"]
     out = []
     for (da, ra), (db, rb) in combinations(linked, 2):
         if da.name == db.name:

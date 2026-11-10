@@ -7,10 +7,14 @@ with its "why"; ``render_text`` gives the same sentence as one string.
 
 from __future__ import annotations
 
+import re
 import string
 from dataclasses import dataclass
 
 from redflag_sim.cards.schema import Card, Param
+
+
+_UNIT_AFTER_DAYS = re.compile(r"^\s+(calendar\s+days?|days?|hours?)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -62,12 +66,18 @@ def render_line(card: Card, condition_id: str) -> Line:
     if condition.template is None:
         return Line(condition_id, (condition.text,))
     segments: list[str | ParamField] = []
+    previous: Param | None = None
     for literal, name, _, _ in string.Formatter().parse(condition.template):
+        if literal and previous is not None and previous.unit == "days":
+            # The displayed value already says "calendar days" or "hours": drop a repeated unit.
+            literal = _UNIT_AFTER_DAYS.sub("", literal, count=1)
         if literal:
             segments.append(literal)
+        previous = None
         if name is not None:
             p = condition.params[name]
             segments.append(ParamField(f"{condition_id}.{name}", p, format_value(p)))
+            previous = p
     return Line(condition_id, tuple(segments))
 
 
