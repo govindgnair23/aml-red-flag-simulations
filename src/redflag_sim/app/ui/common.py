@@ -40,9 +40,9 @@ TRIAGE_WORDS = {
 
 @st.cache_resource
 def _default_service() -> Service:
-    service = Service()
-    service.recover_jobs()
-    return service
+    # Crash recovery runs once in the launcher, before the worker starts (not here, where it
+    # could fail a job the worker has just claimed).
+    return Service()
 
 
 def service() -> Service:
@@ -62,14 +62,19 @@ def require_session() -> Session:
     """Trust this browser session once, from the launcher's token; otherwise stop the page."""
     session = st.session_state.get("session")
     if isinstance(session, Session):
+        # Keep the token in the address bar on every page, so a browser reload stays signed in.
+        if st.query_params.get("token") != st.session_state.get("_token"):
+            st.query_params["token"] = st.session_state["_token"]
         return session
+    token = st.query_params.get("token")
     try:
-        session = service().open_session(st.query_params.get("token"), _headers())
+        session = service().open_session(token, _headers())
     except NotAllowed:
         st.title("Red flag workbench")
         st.warning("Please open the app from the launcher (double-click **Redflag Sim** again).")
         st.stop()
     st.session_state["session"] = session
+    st.session_state["_token"] = token
     return session
 
 

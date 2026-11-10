@@ -1,4 +1,4 @@
-"""Command line: ``redflag-sim stage-a cards/<flag_id>``, ``redflag-sim intake <file>``."""
+"""Command line: ``redflag-sim app``, ``redflag-sim stage-a cards/<flag_id>``, ``redflag-sim intake <file>``."""
 
 from __future__ import annotations
 
@@ -39,8 +39,15 @@ def main(argv: list[str] | None = None) -> int:
     intake.add_argument("--document", default=None, help="document name for citations (default: file name)")
     intake.add_argument("--out", type=Path, default=Path("runtime") / "intake", help="where to write drafts")
     intake.add_argument("--backend", choices=BACKENDS, default=None)
+    app = commands.add_parser("app", help="start the local app and open it in the browser")
+    app.add_argument("--no-browser", action="store_true", help="do not open a browser window")
     args = parser.parse_args(argv)
 
+    if args.command == "app":
+        from redflag_sim.app.launcher import launch
+
+        launch(open_browser=not args.no_browser)
+        return 0
     if args.command == "intake":
         return _intake(args)
 
