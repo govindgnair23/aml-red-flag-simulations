@@ -68,9 +68,6 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if result.passed else 1
 
 
-if __name__ == "__main__":
-    sys.exit(main())
-
 
 def _intake(args: argparse.Namespace) -> int:
     from redflag_sim.cards import dump_card
@@ -95,3 +92,7 @@ def _intake(args: argparse.Namespace) -> int:
             line += f" -> {item.card.id}"
         print(f"{line}\n    {item.reason}")
     return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

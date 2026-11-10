@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import signal
@@ -22,8 +23,9 @@ import sys
 import time
 import urllib.request
 import webbrowser
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import IO
 
 from redflag_sim.app import jobs, keys, security
 from redflag_sim.app.store import HOME_ENV, AppPaths
@@ -32,6 +34,7 @@ HOST = "127.0.0.1"
 MAX_UPLOAD_MB = 25
 HOME_PAGE = Path(__file__).with_name("ui") / "Home.py"
 STATE_FILE = "app.json"
+LOCK_FILE = "app.lock"
 
 CONFIG = """# Written by `redflag-sim app` at every launch. Do not edit; it is replaced.
 [server]
@@ -60,18 +63,42 @@ class Instance:
     url: str
     streamlit: subprocess.Popen | None = None
     worker: subprocess.Popen | None = None
+    #: Held (flock) for the instance's lifetime, so only one launcher runs per data directory.
+    lock: IO[str] | None = field(default=None, repr=False)
 
     def stop(self) -> None:
         for proc in (self.streamlit, self.worker):
-            if proc is not None and proc.poll() is None:
-                try:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
+            if proc is not None:
+                _terminate(proc)
+        if self.lock is not None:
+            self.lock.close()
+            self.lock = None
+
+
+def _terminate(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            return
+        try:
+            proc.wait(timeout=wait)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def _acquire_lock(home: Path) -> IO[str] | None:
+    """The single-instance lock, or None when another launcher holds it."""
+    handle = (home / LOCK_FILE).open("a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    return handle
 
 
 def free_port() -> int:
@@ -144,8 +171,13 @@ def launch(*, open_browser: bool = True, block: bool = True, paths: AppPaths | N
            startup_timeout: float = 60.0) -> Instance:
     paths = paths or AppPaths.default()
     paths.ensure()
-    existing = running_instance(paths.home)
-    if existing:
+    lock = _acquire_lock(paths.home)
+    if lock is None:  # another launcher owns this data directory: wait for it, then reuse it
+        deadline = time.time() + startup_timeout
+        while (existing := running_instance(paths.home)) is None:
+            if time.time() > deadline:
+                raise RuntimeError("Another copy of the app is starting but did not come up; try again.")
+            time.sleep(0.25)
         if open_browser:
             webbrowser.open(existing)
         print("The app is already running; opened it in your browser.")
@@ -158,13 +190,14 @@ def launch(*, open_browser: bool = True, block: bool = True, paths: AppPaths | N
     from redflag_sim.app.service import Service
 
     Service(paths).recover_jobs()
-    worker = jobs.start_worker(paths.home, keys.worker_env())
+    worker_env = keys.worker_env()
+    worker = jobs.start_worker(paths.home, worker_env)
     env = {**os.environ, security.TOKEN_ENV: token, security.PORT_ENV: str(port), HOME_ENV: str(paths.home)}
     for name in keys.PROVIDERS.values():
         env.pop(name, None)  # the pages never need model keys
     streamlit = subprocess.Popen(streamlit_command(port), cwd=paths.home, env=env, stdin=subprocess.DEVNULL,
                                  start_new_session=True)
-    instance = Instance(url, streamlit, worker)
+    instance = Instance(url, streamlit, worker, lock)
     deadline = time.time() + startup_timeout
     while not _healthy(port):
         if streamlit.poll() is not None or time.time() > deadline:
@@ -184,7 +217,12 @@ def launch(*, open_browser: bool = True, block: bool = True, paths: AppPaths | N
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, _stop)
     try:
-        streamlit.wait()
+        while streamlit.poll() is None:
+            if instance.worker is not None and instance.worker.poll() is not None:
+                print("The job worker stopped; restarting it.", file=sys.stderr)
+                Service(paths).recover_jobs()
+                instance.worker = jobs.start_worker(paths.home, worker_env)
+            time.sleep(1.0)
     except KeyboardInterrupt:
         pass
     finally:

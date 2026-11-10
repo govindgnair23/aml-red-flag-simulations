@@ -18,7 +18,6 @@ work directory is gone.
 
 from __future__ import annotations
 
-import csv
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -27,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from redflag_sim.cards import Card
 from redflag_sim.cards.render import format_value
 from redflag_sim.stage_a.examples import POSITIVE
+from redflag_sim.world.measure import read_csv, select_rows
 
 if TYPE_CHECKING:
     from redflag_sim.stage_a.pipeline import StageAResult
@@ -77,21 +77,16 @@ class Scenario:
         )
 
 
-def _read(path: Path) -> list[dict[str, str]]:
-    with path.open(newline="", encoding="utf-8") as handle:
-        return list(csv.DictReader(handle))
-
-
 def _plain_code(code: str) -> str:
     return code.replace("_", " ").capitalize().replace("Atm", "ATM").replace("Ach", "ACH").replace("P2p", "P2P")
 
 
 def scenario_rows(observable_dir: Path, txn_ids: set[str]) -> tuple[ScenarioRow, ...]:
     """The given transactions, phrased for a non-technical reader (accounts as A, B, C)."""
-    accounts = {r["account_id"]: chr(ord("A") + i) for i, r in enumerate(_read(observable_dir / "accounts.csv"))}
-    branches = {r["branch_id"]: f"{r['city']}, {r['state']}" for r in _read(observable_dir / "branches.csv")}
+    accounts = {r["account_id"]: chr(ord("A") + i) for i, r in enumerate(read_csv(observable_dir / "accounts.csv"))}
+    branches = {r["branch_id"]: f"{r['city']}, {r['state']}" for r in read_csv(observable_dir / "branches.csv")}
     rows = []
-    for r in _read(observable_dir / "transactions.csv"):
+    for r in read_csv(observable_dir / "transactions.csv"):
         if r["txn_id"] not in txn_ids:
             continue
         when = datetime.fromisoformat(r["ts"])
@@ -112,14 +107,9 @@ def _deciding(card: Card, run, result, params: tuple[str, ...]) -> set[str]:
         return {t for hit in result.hits for t in hit.txn_ids}
     filters = [card.dimension(d.name).measure or {} for d in card.variation_dimensions
                if set(d.params) & set(params)]
-    rows = _read(run.observable_dir / "transactions.csv")
     evidence = set(run.evidence_txn_ids)
-    picked = {
-        r["txn_id"] for r in rows if r["txn_id"] in evidence and (not filters or any(
-            (f.get("code") in (None, r["code"])) and (f.get("direction") in (None, r["direction"]))
-            for f in filters
-        ))
-    }
+    rows = [r for r in read_csv(run.observable_dir / "transactions.csv") if r["txn_id"] in evidence]
+    picked = {r["txn_id"] for f in filters or [{}] for r in select_rows(rows, f)}
     return picked or evidence
 
 

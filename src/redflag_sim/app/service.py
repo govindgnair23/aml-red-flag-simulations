@@ -110,10 +110,7 @@ class Service:
     def _author(self) -> AuthorBackend:
         if self._author_factory is not None:
             return self._author_factory()
-        import os
-
-        os.environ["REDFLAG_SIM_MODEL"] = self.model()
-        return make_backend(self.store.setting("backend"))
+        return make_backend(self.store.setting("backend"), spec=self.model())
 
     @staticmethod
     def _usage(author: AuthorBackend) -> dict[str, int] | None:
@@ -141,7 +138,10 @@ class Service:
 
     def _set_state(self, card_id: str, event: str, *, extra: dict[str, Any] | None = None) -> str:
         row = self._row(card_id)
-        new = transition(row["state"], event)
+        try:
+            new = transition(row["state"], event)
+        except InvalidTransition as exc:
+            raise NotAllowed(str(exc)) from None
         card_dir = self.paths.card_dir(card_id)
         version = load_card(card_dir).version
         fields = {"state": new, "version": version, "updated": now(), **(extra or {})}
@@ -151,15 +151,18 @@ class Service:
             set_status(card_dir, new)
         return new
 
-    def _add_card(self, card: Card, *, triage: str, reason: str) -> None:
-        card_dir = self.paths.card_dir(card.id)
-        card_dir.mkdir(parents=True, exist_ok=True)
-        dump_card(card.with_status("draft"), card_dir)
+    def _insert_card_row(self, card: Card, *, triage: str, reason: str) -> None:
         stamp = now()
         self.store.run(
             "INSERT INTO cards(id, state, version, triage, reason, created, updated) VALUES (?, 'draft', ?, ?, ?, ?, ?)",
             card.id, card.version, triage, reason, stamp, stamp,
         )
+
+    def _add_card(self, card: Card, *, triage: str, reason: str) -> None:
+        card_dir = self.paths.card_dir(card.id)
+        card_dir.mkdir(parents=True, exist_ok=True)
+        dump_card(card.with_status("draft"), card_dir)
+        self._insert_card_row(card, triage=triage, reason=reason)
         self._audit(card.id, "drafted", card.version, {"triage": triage, "reason": reason})
 
     def import_card(self, session: Session, source_dir: Path) -> str:
@@ -171,12 +174,9 @@ class Service:
         target = self.paths.card_dir(card.id)
         shutil.copytree(source_dir, target)
         (target / "review.md").unlink(missing_ok=True)
-        dump_card(card.with_status("draft"), target)
-        stamp = now()
-        self.store.run(
-            "INSERT INTO cards(id, state, version, triage, reason, created, updated) VALUES (?, 'draft', ?, ?, ?, ?, ?)",
-            card.id, card.version, "transactions", "Imported card.", stamp, stamp,
-        )
+        if card.status != "draft":
+            set_status(target, "draft")  # keep the hand-written file as it is apart from status
+        self._insert_card_row(card, triage="transactions", reason="Imported card.")
         self._audit(card.id, "imported", card.version, {"from": source_dir.name})
         return card.id
 
@@ -210,10 +210,7 @@ class Service:
     def confirm_meaning(self, session: Session, card_id: str) -> None:
         self._require(session)
         self._refuse_while_running(card_id)
-        try:
-            self._set_state(card_id, "confirm_meaning")
-        except InvalidTransition as exc:
-            raise NotAllowed(str(exc)) from None
+        self._set_state(card_id, "confirm_meaning")
         self._audit(card_id, "meaning_confirmed", self.card(card_id).version, {})
 
     def exclude(self, session: Session, card_id: str) -> None:
@@ -269,7 +266,7 @@ class Service:
             self._add_card(item.card, triage=item.triage, reason=item.reason)
 
     def run_intake_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
-        from redflag_sim.intake import author_cards, pdf_pages, split_statements
+        from redflag_sim.intake import author_card, pdf_pages, split_statements
         from redflag_sim.intake.extract import document_text
 
         payload = job["payload"]
@@ -283,8 +280,8 @@ class Service:
         statements = split_statements(document, author, work / "split")
         for i, statement in enumerate(statements, start=1):
             jobs.progress(self.store, job["id"], f"Drafting red flag {i} of {len(statements)}")
-            [item] = author_cards([statement], author, work / "authors", document=payload["document"],
-                                  existing_ids=self._taken_ids())
+            item = author_card(statement, author, work / "authors" / statement.id, document=payload["document"],
+                               taken=self._taken_ids())
             self._store_item(payload["submission"], item)
         return self._usage(author), getattr(author, "label", "")
 
@@ -356,19 +353,19 @@ class Service:
         card = self.card(card_id)
         if card.version != job["payload"]["version"]:
             raise AppError("The red flag changed after the check was requested; start it again.")
-        last = self.store.one(
-            "SELECT summary FROM stage_a WHERE card_id = ? ORDER BY card_version DESC LIMIT 1", card_id
-        )
-        # Reuse the card's examples unless a parameter value changed since the last check
+        installed = [json.loads(r["summary"]) for r in self.store.all(
+            "SELECT summary FROM stage_a WHERE card_id = ? ORDER BY card_version DESC", card_id)]
+        installed = [x for x in installed if x.get("examples_installed")]
+        # Reuse the card's examples unless a parameter value changed since they were written
         # (the pipeline still validates them and asks the example author to fix problems).
         has_examples = any((card_dir / "examples").glob("*.py"))
-        reuse = has_examples and (last is None or json.loads(last["summary"]).get("params") == _params_snapshot(card))
+        reuse = has_examples and (not installed or installed[0].get("params") == _params_snapshot(card))
         author = self._author()
         jobs.progress(self.store, job["id"], "Writing examples and the detector, then checking them")
         result = run_stage_a(
             card_dir, example_model=author, detector_model=author, reuse_examples=reuse,
             work_dir=self.paths.runs / f"{card_id}_v{card.version}_job{job['id']}",
-            passed_status="behavior_review",
+            app_managed=True,
         )
         summary = self._summary(card, result)
         self.store.run(
@@ -397,6 +394,7 @@ class Service:
             "model": result.model,
             "attempts": len(result.attempts),
             "params": _params_snapshot(card),
+            "examples_installed": not result.examples.problems,
             "example_problems": list(result.examples.problems),
             "sweep": sweep.summary() if sweep else None,
             "sweep_rows": [
@@ -441,15 +439,27 @@ class Service:
         return {r["key"]: r["answer"] for r in self.answers(card_id) if r["kind"] == kind}
 
     def _record_answer(self, card_id: str, version: int, kind: str, key: str, effect: q.AnswerEffect) -> None:
+        # The answer's effects land first, so a recorded answer never stands for an edit that failed.
+        if effect.user_example is not None:
+            q.save_user_example(self.paths.card_dir(card_id), effect.user_example)
+        if effect.card is not None and effect.card.version != version:
+            self._save_edit(card_id, effect.card, {"from_answer": effect.record})
         self.store.run(
             "INSERT INTO answers(card_id, card_version, kind, key, answer, record, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
             card_id, version, kind, key, effect.record["answer"], json.dumps(effect.record), now(),
         )
         self._audit(card_id, f"answer_{kind}", version, effect.record)
-        if effect.user_example is not None:
-            q.save_user_example(self.paths.card_dir(card_id), effect.user_example)
-        if effect.card is not None and effect.card.version != version:
-            self._save_edit(card_id, effect.card, {"from_answer": effect.record})
+
+    def edge_records(self, card_id: str) -> list[dict[str, Any]]:
+        """Edge answers that count now: this version's, plus exclusions from earlier versions.
+
+        An exclusion ("leave this case out") stays valid after the card changes, so a
+        narrowed range does not bring the same question back.
+        """
+        current = self.card(card_id).version
+        rows = self.store.all("SELECT * FROM answers WHERE card_id = ? AND kind = 'edge' ORDER BY id", card_id)
+        return [json.loads(r["record"]) for r in rows
+                if r["card_version"] == current or r["answer"] == "excluded"]
 
     def _behavior_open(self, session: Session, card_id: str) -> Card:
         self._require(session)
@@ -478,7 +488,10 @@ class Service:
 
     def answer_edge(self, session: Session, card_id: str, question_id: str, answer: str) -> None:
         card = self._behavior_open(session, card_id)
-        effect = q.answer_edge(card, self._question(card_id, question_id), answer)
+        try:
+            effect = q.answer_edge(card, self._question(card_id, question_id), answer)
+        except (ValueError, CardError) as exc:
+            raise AppError(str(exc)) from None
         self._record_answer(card_id, card.version, "edge", question_id, effect)
 
     def exclude_edge(self, session: Session, card_id: str, question_id: str,
@@ -512,8 +525,9 @@ class Service:
                 blockers.append(f"Example not answered yet: {s.story}")
             elif answered[s.id] == "not_sure":
                 blockers.append(f"You were not sure about: {s.story}")
-        records = [r["record"] for r in self.answers(card_id) if r["kind"] == "edge"]
-        for question in q.unresolved(self.questions(card_id), records):
+            elif answered[s.id] == "disagree":
+                blockers.append(f"You disagreed with: {s.story} Change the card so that it matches.")
+        for question in q.unresolved(self.questions(card_id), self.edge_records(card_id)):
             blockers.append(f"Edge question not settled: {question.text}")
         return blockers
 
@@ -557,6 +571,7 @@ class Service:
         all_answers = self.store.all("SELECT * FROM answers WHERE card_id = ? ORDER BY id", card_id)
         return build_pack(
             self.paths.card_dir(card_id), card_id=card_id, version=card.version,
+            approved_sha256=self._row(card_id)["approved_sha256"],
             stage_a=self.stage_a_summary(card_id),
             answers=[{**a, "record": json.loads(a["record"])} for a in all_answers],
             audit=self.audit(card_id),

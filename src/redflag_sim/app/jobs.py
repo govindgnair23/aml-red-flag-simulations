@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -30,7 +31,8 @@ if TYPE_CHECKING:
 
 KINDS = ("intake", "intake_one", "stage_a", "diagnostic_sleep")
 ACTIVE = ("queued", "running")
-CRASH_MESSAGE = "The app stopped while this job was running. Nothing was changed; you can start it again."
+CRASH_MESSAGE = "The app stopped while this job was running. Start it again to get a complete result."
+CLOSED_MESSAGE = "The app was closed while this job was running. Start it again to get a complete result."
 
 
 def submit(store: Store, kind: str, *, card_id: str | None = None, payload: dict[str, Any] | None = None) -> int:
@@ -67,22 +69,36 @@ def progress(store: Store, job_id: int, text: str) -> None:
 
 def finish(store: Store, job_id: int, *, error: str = "", usage: dict[str, int] | None = None,
            model: str | None = None) -> None:
+    """Record a job's outcome, unless it is no longer running (e.g. recovery already failed it)."""
     usage = usage or {}
     store.run(
         "UPDATE jobs SET state = ?, error = ?, finished = ?, input_tokens = ?, output_tokens = ?, model = ? "
-        "WHERE id = ?",
+        "WHERE id = ? AND state = 'running'",
         "failed" if error else "done", error, now(), usage.get("input_tokens"), usage.get("output_tokens"),
         model, job_id,
     )
 
 
+def _alive(pid: int | None) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def recover(store: Store) -> int:
-    """Mark jobs left running by a dead worker as failed (call at app start)."""
+    """Mark jobs whose worker process is gone as failed (call at app start, before the worker)."""
+    dead = [r["id"] for r in store.all("SELECT id, pid FROM jobs WHERE state = 'running'") if not _alive(r["pid"])]
     with store.connect() as con:
-        return con.execute(
-            "UPDATE jobs SET state = 'failed', error = ?, finished = ? WHERE state = 'running'",
-            (CRASH_MESSAGE, now()),
-        ).rowcount
+        for job_id in dead:
+            con.execute("UPDATE jobs SET state = 'failed', error = ?, finished = ? WHERE id = ? AND state = 'running'",
+                        (CRASH_MESSAGE, now(), job_id))
+    return len(dead)
 
 
 def active_for(store: Store, card_id: str) -> dict[str, Any] | None:
@@ -123,6 +139,9 @@ def execute(service: Service, job: dict[str, Any]) -> None:
         finish(store, job["id"], usage=usage, model=model)
     except Exception as exc:  # noqa: BLE001 -- recorded on the job for the user, never re-raised
         finish(store, job["id"], error=f"{type(exc).__name__}: {exc}")
+    except BaseException:  # the worker is being stopped (SystemExit / KeyboardInterrupt)
+        finish(store, job["id"], error=CLOSED_MESSAGE)
+        raise
 
 
 def run_pending(service: Service) -> int:
@@ -138,15 +157,27 @@ def worker_main(home: Path, *, poll: float = 1.0, parent: int | None = None) -> 
     """The worker process: claim and run jobs until the parent app exits."""
     from redflag_sim.app.service import Service
 
+    def _stop(signum, frame):  # the launcher stops the worker with SIGTERM
+        raise SystemExit(0)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _stop)
     service = Service(AppPaths(home))
+    backoff = poll
     while True:
         if parent is not None and os.getppid() != parent:
             return
-        job = claim_next(service.store, os.getpid())
-        if job is None:
-            time.sleep(poll)
-            continue
-        execute(service, job)
+        try:
+            job = claim_next(service.store, os.getpid())
+            if job is None:
+                time.sleep(poll)
+                continue
+            execute(service, job)
+            backoff = poll
+        except Exception as exc:  # noqa: BLE001 -- e.g. the database is locked: keep the worker alive
+            print(f"worker: {type(exc).__name__}: {exc}", file=sys.stderr)
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 30.0)
 
 
 def start_worker(home: Path, env: dict[str, str]) -> subprocess.Popen:

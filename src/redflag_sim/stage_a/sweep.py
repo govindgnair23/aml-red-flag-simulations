@@ -34,7 +34,7 @@ from redflag_sim.stage_a.examples import (
     run_example,
     settings_mismatches,
 )
-from redflag_sim.stage_a.oracle import Verdict, expected_verdict
+from redflag_sim.stage_a.oracle import Verdict, expected_verdict, minimum_counts
 
 MAX_PAIRWISE = 20
 EARLY, LATE = "08:00", "17:00"
@@ -133,6 +133,10 @@ def _steps(card: Card, ref: str) -> tuple[float, float]:
     return step, p.value
 
 
+#: Units whose thresholds are numbers the sweep can step around.
+NUMERIC_UNITS = ("count", "days", "usd", "ratio")
+
+
 def _outside(card: Card, ref: str) -> float:
     """The closest value on the failing side of a threshold."""
     p = card.param(ref)
@@ -140,6 +144,13 @@ def _outside(card: Card, ref: str) -> float:
     if p.comparison in (">=", ">"):
         return at - step if p.comparison == ">=" else at
     return at + step if p.comparison == "<=" else at
+
+
+def _inside(card: Card, ref: str) -> float:
+    """The closest value on the passing side of a threshold."""
+    p = card.param(ref)
+    step, at = _steps(card, ref)
+    return {">": at + step, "<": at - step}.get(p.comparison, at)
 
 
 def _valid(d: VariationDimension, unit: str, value: float) -> bool:
@@ -155,14 +166,9 @@ def _pins(card: Card, settings: dict[str, Any]) -> dict[str, Any]:
     spans = [card.dimension(k) for k in settings if k in _dim_names(card) and _stat(card.dimension(k)) == "span_days"]
     pins: dict[str, Any] = {}
     for span in spans:
-        code = (span.measure or {}).get("code")
-        for d in card.variation_dimensions:
-            if d.name in settings or _stat(d) != "count" or (d.measure or {}).get("code") != code:
-                continue
-            for ref in d.params:
-                p = card.param(ref)
-                if p.comparison in (">=", ">"):
-                    pins[d.name] = p.value if p.comparison == ">=" else p.value + 1
+        for d, minimum in minimum_counts(card, span):
+            if d.name not in settings:
+                pins[d.name] = minimum
     return pins
 
 
@@ -172,6 +178,8 @@ def _dim_names(card: Card) -> set[str]:
 
 def _threshold_variants(card: Card, d: VariationDimension, ref: str) -> list[Variant]:
     p = card.param(ref)
+    if p.unit not in NUMERIC_UNITS:  # codes and states are covered by the dimension's values
+        return []
     step, at = _steps(card, ref)
     out = []
     for value in (at - step, at, at + step):
@@ -197,13 +205,14 @@ def _range_variants(d: VariationDimension) -> list[Variant]:
 
 
 def _pairwise(card: Card, limit: int) -> list[Variant]:
-    linked = [(d, ref) for d in card.variation_dimensions for ref in d.params[:1]]
+    linked = [(d, ref) for d in card.variation_dimensions for ref in d.params[:1]
+              if card.param(ref).unit in NUMERIC_UNITS]
     out = []
     for (da, ra), (db, rb) in combinations(linked, 2):
         if da.name == db.name:
             continue
-        a_values = [_clean(card.param(ra).value, card.param(ra).unit), _clean(_outside(card, ra), card.param(ra).unit)]
-        b_values = [_clean(card.param(rb).value, card.param(rb).unit), _clean(_outside(card, rb), card.param(rb).unit)]
+        a_values = [_clean(_inside(card, ra), card.param(ra).unit), _clean(_outside(card, ra), card.param(ra).unit)]
+        b_values = [_clean(_inside(card, rb), card.param(rb).unit), _clean(_outside(card, rb), card.param(rb).unit)]
         for va, vb in product(a_values, b_values):
             if not (_valid(da, card.param(ra).unit, va) and _valid(db, card.param(rb).unit, vb)):
                 continue
@@ -270,7 +279,7 @@ def build_variants(
     return runs
 
 
-def _actual(run: ExampleRun, result: DetectorResult, expected: str) -> str:
+def _actual(result: DetectorResult, expected: str) -> str:
     if not result.ok:
         return "error"
     if result.fired and expected == "fire" and not result.covers_evidence:
@@ -294,7 +303,7 @@ def judge(card: Card, detector: Path, variants: list[VariantRun]) -> SweepResult
             detector, vr.run.observable_dir, flag_id=card.id,
             evidence_txn_ids=list(vr.run.evidence_txn_ids) if expected == "fire" else None,
         )
-        actual = _actual(vr.run, result, expected or "silent")
+        actual = _actual(result, expected or "silent")
         if expected is None:
             status = "skipped" if verdict is not None and verdict.indeterminate else "undefined"
             outcomes.append(VariantOutcome(vr, status, None, actual, result=result))

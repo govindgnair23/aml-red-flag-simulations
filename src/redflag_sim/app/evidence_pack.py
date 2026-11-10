@@ -13,7 +13,7 @@ README = """Evidence pack for red flag card {card_id} (version {version})
 
 card.yaml           the approved red flag card (meaning, parameters, variation ranges)
 detector.sql        the detector that was tested
-detector.sha256     SHA-256 of detector.sql, as recorded at approval
+detector.sha256     SHA-256 of detector.sql now, and the one recorded at approval (they must match)
 stage_a.json        the variant sweep, background and over-citation checks, scenarios and edge questions
 answers.json        every answer the reviewer gave, by card version
 audit.json          approval and change events (who, when, which version and detector hash)
@@ -33,6 +33,7 @@ def build_pack(
     stage_a: dict[str, Any] | None,
     answers: list[dict[str, Any]],
     audit: list[dict[str, Any]],
+    approved_sha256: str | None = None,
 ) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
@@ -41,7 +42,13 @@ def build_pack(
         detector = card_dir / "detector.sql"
         if detector.is_file():
             z.write(detector, "detector.sql")
-            z.writestr("detector.sha256", sha256_file(detector) + "  detector.sql\n")
+            current = sha256_file(detector)
+            lines = [f"{current}  detector.sql (now)"]
+            if approved_sha256:
+                lines.append(f"{approved_sha256}  detector.sql (approved)")
+                if approved_sha256 != current:
+                    lines.append("WARNING: the detector changed after approval")
+            z.writestr("detector.sha256", "\n".join(lines) + "\n")
         if (card_dir / "review.md").is_file():
             z.write(card_dir / "review.md", "review.md")
         z.writestr("stage_a.json", json.dumps(stage_a or {}, indent=2, sort_keys=True))

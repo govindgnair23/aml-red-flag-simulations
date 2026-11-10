@@ -110,7 +110,8 @@ def test_highlighted_rows_match_the_deciding_transactions(ui) -> None:
     assert len(frames) == len(scenarios)
     for frame, scenario in zip(frames, scenarios, strict=True):
         df = frame.value.data if hasattr(frame.value, "data") else frame.value
-        assert (df["Deciding"] == "★").sum() == len(scenario.deciding_ids)
+        expected = ["★" if r.txn_id in scenario.deciding_ids else "" for r in scenario.rows]
+        assert df["Deciding"].tolist() == expected
         assert "txn_id" not in df.columns
 
 

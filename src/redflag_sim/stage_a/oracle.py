@@ -132,21 +132,31 @@ def _check(card: Card, ref: str, d: VariationDimension, realized: Mapping[str, A
     return ParamCheck(ref, d.name, _compare(p.comparison, value, p.value))
 
 
+def minimum_counts(card: Card, span: VariationDimension) -> list[tuple[VariationDimension, int]]:
+    """Count dimensions that count the same postings as ``span``, with their smallest qualifying count.
+
+    Shared by the sweep (which pins them there when it varies the span) and the oracle
+    (which cannot judge a failed span when more postings than that minimum exist).
+    """
+    code = (span.measure or {}).get("code")
+    out = []
+    for d in card.variation_dimensions:
+        if (d.measure or {}).get("stat") != "count" or (d.measure or {}).get("code") != code:
+            continue
+        for ref in d.params:
+            p = card.param(ref)
+            if p.comparison in (">=", ">"):
+                out.append((d, int(p.value) if p.comparison == ">=" else int(p.value) + 1))
+    return out
+
+
 def _count_exceeds_minimum(card: Card, span: VariationDimension, realized: Mapping[str, Any]) -> bool:
     """Whether more postings were measured than a minimum-count parameter needs.
 
     Then a failed span check over *all* postings does not show that no qualifying
     subset fits inside the window, so the variant cannot be judged by the oracle.
     """
-    code = (span.measure or {}).get("code")
-    for d in card.variation_dimensions:
-        if (d.measure or {}).get("stat") != "count" or (d.measure or {}).get("code") != code:
-            continue
-        for ref in d.params:
-            p = card.param(ref)
-            if p.comparison in (">=", ">") and (realized.get(d.name) or 0) > p.value:
-                return True
-    return False
+    return any((realized.get(d.name) or 0) > minimum for d, minimum in minimum_counts(card, span))
 
 
 def expected_verdict(card: Card, realized: Mapping[str, Any]) -> Verdict:

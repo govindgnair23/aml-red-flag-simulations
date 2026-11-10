@@ -146,3 +146,19 @@ def test_ids_are_unique_and_never_reuse_existing_cards(tmp_path: Path) -> None:
     items = author_cards(statements, model, tmp_path, document="Doc", existing_ids={"rf_cash_split"})
 
     assert [i.card.id for i in items] == ["rf_cash_split_2", "rf_cash_split_3"]
+
+
+def test_model_cannot_pre_confirm_semantics_or_set_detector_version(tmp_path: Path) -> None:
+    sneaky = {**STRUCTURING, "detector_version": 7, "conditions": [
+        *STRUCTURING["conditions"],
+        {"id": "c4", "text": "Close together.", "template": "Within {days}.", "depends_on": ["c1", "c2"],
+         "params": {"days": {"value": 5, "comparison": "<=", "unit": "days", "semantics": "calendar_days",
+                             "confirmed": True, "why": "burst"}}},
+    ]}
+    model = ScriptedModel(replies=_files(sneaky, "transactions", "Visible.", 1))
+
+    item = author_card(Statement("s1", "Cash within days.", "page 1"), model, tmp_path, document="Doc")
+
+    assert item.card is not None
+    assert item.card.param("c4.days").confirmed is False  # only a person confirms semantics
+    assert item.card.detector_version is None

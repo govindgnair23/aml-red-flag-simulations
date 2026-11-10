@@ -116,3 +116,16 @@ def test_user_example_is_replayed_and_its_verdict_enforced(tmp_path: Path) -> No
     assert [o.variant.purpose for o in failures] == ["user example"]
     assert failures[0].expected == "silent" and failures[0].actual == "fired"
     assert load_card(card_dir).status == "needs_attention"
+
+
+def test_user_examples_never_overwrite_and_replay_in_number_order(tmp_path: Path) -> None:
+    card_dir = tmp_path / "card"
+    for i in range(1, 12):
+        save_user_example(card_dir, {"settings": {"n_deposits": i}, "expected": "fire"})
+    (card_dir / "examples" / "user_1.json").unlink()
+
+    path = save_user_example(card_dir, {"settings": {"n_deposits": 99}, "expected": "silent"})
+
+    assert path.name == "user_12.json"
+    names = [name for name, _ in load_user_examples(card_dir)]
+    assert names == [f"user_{i}" for i in range(2, 13)]

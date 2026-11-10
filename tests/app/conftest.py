@@ -15,6 +15,8 @@ from stage_a.fakes import ScriptedModel, write
 from redflag_sim.app import jobs
 from redflag_sim.app.service import Service
 from redflag_sim.app.store import AppPaths
+from redflag_sim.sandbox import seatbelt
+from redflag_sim.sandbox.runner import SANDBOX_ENV, UNTRUSTED_ENV
 from redflag_sim.stage_a.backends import as_backend
 from redflag_sim.stage_a.examples import POSITIVE
 
@@ -41,6 +43,17 @@ class MemoryKeyring(KeyringBackend):
 
     def delete_password(self, service, username):
         self.store.pop((service, username), None)
+
+
+#: App jobs always handle user input, so they need the OS sandbox (guard mode is refused).
+needs_os_sandbox = pytest.mark.skipif(not seatbelt.available(), reason="app jobs need the macOS sandbox")
+
+
+@pytest.fixture(autouse=True)
+def default_sandbox_mode(monkeypatch):
+    """Use the platform default, whatever the developer's shell selects."""
+    monkeypatch.delenv(SANDBOX_ENV, raising=False)
+    monkeypatch.delenv(UNTRUSTED_ENV, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -84,6 +97,15 @@ def intake_replies() -> list[AIMessage]:
 @pytest.fixture(scope="session")
 def reviewed_home(tmp_path_factory) -> Path:
     """A home with the cash card past Stage A, waiting for behavior answers."""
+    if not seatbelt.available():
+        pytest.skip("app jobs need the macOS sandbox")
+    with pytest.MonkeyPatch.context() as mp:  # session scope: runs before the function-level env pin
+        mp.delenv(SANDBOX_ENV, raising=False)
+        mp.delenv(UNTRUSTED_ENV, raising=False)
+        return _build_reviewed_home(tmp_path_factory)
+
+
+def _build_reviewed_home(tmp_path_factory) -> Path:
     home = tmp_path_factory.mktemp("reviewed") / "home"
     service = make_service(home, ScriptedModel(replies=detector_replies()))
     session = service.open_session(TOKEN, HEADERS)

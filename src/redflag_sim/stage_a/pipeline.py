@@ -46,7 +46,7 @@ from redflag_sim.stage_a.questions import (
     edge_questions,
     load_user_examples,
 )
-from redflag_sim.stage_a.review import write_review
+from redflag_sim.stage_a.review import render_review
 from redflag_sim.stage_a.scenarios import Scenario, select_scenarios
 from redflag_sim.stage_a.sweep import (
     SweepResult,
@@ -336,6 +336,7 @@ def run_stage_a(
     model_label: str | None = None,
     sweep: bool = True,
     passed_status: str = "conditions_approved",
+    app_managed: bool = False,
 ) -> StageAResult:
     """Run Stage A for one card.
 
@@ -350,14 +351,16 @@ def run_stage_a(
     When the examples still have problems, the card's examples and detector are
     kept and only status (needs_attention) and review.md change.
     ``sweep=False`` skips the variant sweep (developer use with non-parameterized examples).
-    ``passed_status`` is the status written when Stage A passes (the app uses
-    ``behavior_review``; the developer CLI keeps ``conditions_approved``).
+    ``passed_status`` is the status written when Stage A passes (the developer CLI
+    keeps ``conditions_approved``). With ``app_managed=True`` the app's database owns the
+    card's state: the status gate is skipped (the app checks its own state machine) and
+    ``status:`` is never written here; the app writes it after committing its database.
     """
     if detector_attempts < 1 or example_attempts < 1:
         raise StageAError("detector_attempts and example_attempts must be at least 1")
     card_dir = Path(card_dir)
     card = load_card(card_dir)
-    if card.status not in RUNNABLE_STATUSES:
+    if not app_managed and card.status not in RUNNABLE_STATUSES:
         raise StageAError(
             f"{card.id} has status {card.status!r}; Stage A needs one of {RUNNABLE_STATUSES}"
         )
@@ -377,13 +380,16 @@ def run_stage_a(
         result.attempts = _detector_attempts(
             card, examples, work / "detector_ws", detector_author, detector_attempts, sweep=sweep
         )
-        _install(card_dir, result)
-
-    if result.passed:
+    if result.passed:  # everything that can still fail runs before the card directory changes
         result.scenarios = select_scenarios(card, result)
         result.questions = edge_questions(card, result.sweep)
-    status = passed_status if result.passed else "needs_attention"
-    if status != card.status:
-        result.card = set_status(card_dir, status)
-    write_review(result, card_dir / "review.md")
+    review = render_review(result)
+    if not examples.problems:
+        _install(card_dir, result)
+    if not app_managed:
+        status = passed_status if result.passed else "needs_attention"
+        if status != card.status:
+            result.card = set_status(card_dir, status)
+            review = render_review(result)
+    (card_dir / "review.md").write_text(review, encoding="utf-8")
     return result

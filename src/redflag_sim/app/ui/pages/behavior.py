@@ -44,7 +44,9 @@ for scenario in service().scenarios(card_id):
         choice = st.radio("Is this right?", list(words), format_func=words.get, horizontal=True,
                           index=list(words).index(current) if current in words else None, key=f"a_{scenario.id}")
         if choice == "disagree":
-            part = st.radio("What is wrong?", ["verdict", "parameter"], horizontal=True, key=f"p_{scenario.id}",
+            # The main example cannot simply be reversed: only a number (or the meaning) can change.
+            parts = ["verdict", "parameter"] if scenario.settings else ["parameter"]
+            part = st.radio("What is wrong?", parts, horizontal=True, key=f"p_{scenario.id}",
                             format_func={"verdict": "This should get the opposite result",
                                          "parameter": "One of the numbers is wrong"}.get)
             ref = value = None

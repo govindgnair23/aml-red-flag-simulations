@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from redflag_sim.cards import Card, CardError, set_param
 from redflag_sim.cards.schema import SEMANTICS
-from redflag_sim.world.measure import evidence_rows
+from redflag_sim.world.measure import evidence_rows, select_rows
 
 if TYPE_CHECKING:
     from redflag_sim.stage_a.scenarios import Scenario
@@ -77,8 +77,7 @@ def _other(semantics: str) -> str:
 
 def _first_last(o: VariantOutcome, dimension: str, card: Card) -> tuple[datetime, datetime] | None:
     spec = card.dimension(dimension).measure or {}
-    rows = [r for r in evidence_rows(o.vrun.run.world_dir)
-            if spec.get("code") in (None, r["code"]) and spec.get("direction") in (None, r["direction"])]
+    rows = select_rows(evidence_rows(o.vrun.run.world_dir), spec)
     if not rows:
         return None
     times = sorted(datetime.fromisoformat(r["ts"]) for r in rows)
@@ -203,6 +202,11 @@ def answer_scenario(
         record.update(wrong_part="parameter", ref=ref, value=value)
         return AnswerEffect(edited, record, rerun=edited is not card)
     if wrong_part == "verdict":
+        if not scenario.settings:
+            raise ValueError(
+                "This is the main example the card is built on, so its result cannot simply be reversed. "
+                "Change one of the numbers, or go back to Meaning and change what the red flag means."
+            )
         expected = "silent" if scenario.expected == "fire" else "fire"
         example = {"settings": dict(scenario.settings), "expected": expected, "from_scenario": scenario.id,
                    "card_version": card.version + 1}
@@ -221,12 +225,19 @@ def unresolved(questions: list[EdgeQuestion], records: list[dict[str, Any]]) -> 
 def save_user_example(card_dir: Path, example: dict[str, Any]) -> Path:
     examples = Path(card_dir) / "examples"
     examples.mkdir(parents=True, exist_ok=True)
-    n = len(list(examples.glob(USER_EXAMPLE_GLOB))) + 1
+    n = max((_number(p) for p in examples.glob(USER_EXAMPLE_GLOB)), default=0) + 1
     path = examples / f"user_{n}.json"
-    path.write_text(json.dumps(example, indent=2, sort_keys=True), encoding="utf-8")
+    with path.open("x", encoding="utf-8") as handle:  # never overwrite a saved verdict
+        handle.write(json.dumps(example, indent=2, sort_keys=True))
     return path
+
+
+def _number(path: Path) -> int:
+    suffix = path.stem.removeprefix("user_")
+    return int(suffix) if suffix.isdigit() else 0
 
 
 def load_user_examples(card_dir: Path) -> list[tuple[str, dict[str, Any]]]:
     examples = Path(card_dir) / "examples"
-    return [(p.stem, json.loads(p.read_text())) for p in sorted(examples.glob(USER_EXAMPLE_GLOB))]
+    return [(p.stem, json.loads(p.read_text(encoding="utf-8")))
+            for p in sorted(examples.glob(USER_EXAMPLE_GLOB), key=_number)]

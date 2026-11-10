@@ -41,7 +41,8 @@ MODEL_ENV = "REDFLAG_SIM_MODEL"
 #: ``provider:model`` as understood by LangChain's ``init_chat_model``.
 DEFAULT_MODEL = "openai:gpt-6.1-sol"
 #: Never passed to Codex: it authenticates with the user's ChatGPT login.
-SECRET_ENV = ("OPENAI_API_KEY",)
+#: Removed from the Codex subprocess environment (Codex uses its own login).
+SECRET_ENV = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY")
 
 #: Deep Agents bounds: agent steps, and seconds and retries per model request.
 AGENT_RECURSION_LIMIT = 150
@@ -271,15 +272,18 @@ def backend_name(name: str | None = None) -> str:
     return chosen
 
 
-def make_backend(name: str | None = None) -> AuthorBackend:
-    """The configured backend: Deep Agents unless ``name`` or REDFLAG_SIM_BACKEND says ``codex``."""
+def make_backend(name: str | None = None, *, spec: str | None = None) -> AuthorBackend:
+    """The configured backend: Deep Agents unless ``name`` or REDFLAG_SIM_BACKEND says ``codex``.
+
+    ``spec`` (``provider:model``) overrides REDFLAG_SIM_MODEL.
+    """
+    spec = spec or model_spec()
     if backend_name(name) == "deepagents":
-        spec = model_spec()
         return DeepAgentsBackend(make_chat_model(spec), spec=spec)
     codex_bin = shutil.which("codex")
     if codex_bin is None:
         raise BackendError("the codex CLI is not on PATH (needed by the codex backend)")
-    return CodexBackend(model=codex_model(), codex_bin=codex_bin)
+    return CodexBackend(model=codex_model(spec), codex_bin=codex_bin)
 
 
 def as_backend(author: AuthorBackend | BaseChatModel) -> AuthorBackend:

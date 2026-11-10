@@ -9,10 +9,11 @@ from pathlib import Path
 import pytest
 
 from redflag_sim.app import jobs
-from redflag_sim.app.service import NotAllowed, Session, list_approved_cards
+from redflag_sim.app.service import AppError, NotAllowed, Session, list_approved_cards
 from redflag_sim.app.store import AppPaths
 
 from .conftest import (
+    CASH,
     HEADERS,
     TOKEN,
     ScriptedModel,
@@ -20,6 +21,7 @@ from .conftest import (
     example_replies,
     intake_replies,
     make_service,
+    needs_os_sandbox,
 )
 
 
@@ -28,6 +30,7 @@ def _agree_all(service, session, card_id: str) -> None:
         service.answer_scenario(session, card_id, s.id, "agree")
 
 
+@needs_os_sandbox
 def test_end_to_end_paste_to_approval(tmp_path: Path) -> None:
     model = ScriptedModel(replies=[*intake_replies(), *example_replies(), *detector_replies(n=1),
                                    *detector_replies(n=2)])
@@ -258,7 +261,7 @@ def test_killed_worker_job_is_marked_failed_and_card_untouched(reviewed) -> None
 
     service, _, card_id = reviewed
     card_dir = service.paths.card_dir(card_id)
-    before = {p.name: p.read_bytes() for p in card_dir.rglob("*") if p.is_file()}
+    before = {p.relative_to(card_dir): p.read_bytes() for p in card_dir.rglob("*") if p.is_file()}
     job = jobs.submit(service.store, "diagnostic_sleep", card_id=card_id, payload={"seconds": 60})
     worker = jobs.start_worker(service.paths.home, env={})
     try:
@@ -274,10 +277,106 @@ def test_killed_worker_job_is_marked_failed_and_card_untouched(reviewed) -> None
     assert restarted.recover_jobs() == 1
     failed = jobs.get(restarted.store, job)
     assert failed["state"] == "failed" and "app stopped" in failed["error"]
-    assert {p.name: p.read_bytes() for p in card_dir.rglob("*") if p.is_file()} == before
+    assert {p.relative_to(card_dir): p.read_bytes() for p in card_dir.rglob("*") if p.is_file()} == before
 
 
 def test_default_paths_use_the_platform_data_dir(monkeypatch) -> None:
     monkeypatch.delenv("REDFLAG_SIM_APP_HOME", raising=False)
 
     assert "redflag-sim" in str(AppPaths.default().home)
+
+
+def test_reversing_the_main_example_is_refused(reviewed) -> None:
+    service, session, card_id = reviewed
+    positive = service.scenarios(card_id)[0]
+    assert positive.settings == {}
+
+    with pytest.raises(AppError, match="main example"):
+        service.answer_scenario(session, card_id, positive.id, "disagree", wrong_part="verdict")
+    assert not list((service.paths.card_dir(card_id) / "examples").glob("user_*.json"))
+
+
+def test_a_disagreement_that_changes_nothing_blocks_approval(reviewed) -> None:
+    service, session, card_id = reviewed
+    _ready(service, session, card_id)
+    scenario = service.scenarios(card_id)[1]
+
+    service.answer_scenario(session, card_id, scenario.id, "disagree", wrong_part="parameter",
+                            ref="c3.min_count", value=3)  # the same value: the card does not change
+
+    assert service.card(card_id).version == 1
+    with pytest.raises(NotAllowed, match="disagreed"):
+        service.approve(session, card_id)
+
+
+def test_edge_yes_through_the_service_sets_rolling_hours_and_reopens(reviewed) -> None:
+    service, session, card_id = reviewed
+    [question] = service.questions(card_id)
+
+    service.answer_edge(session, card_id, question.id, "yes")
+
+    card = service.card(card_id)
+    assert (card.param("c4.max_days").semantics, card.version) == ("rolling_hours", 2)
+    assert service.card_state(card_id) == "meaning_approved"
+    with pytest.raises(NotAllowed):
+        service.approve(session, card_id)
+
+
+def test_an_exclusion_survives_a_new_version(reviewed) -> None:
+    service, session, card_id = reviewed
+    [question] = service.questions(card_id)
+    service.exclude_edge(session, card_id, question.id, (1, 4))  # narrows the range: version 2
+    assert service.card(card_id).version == 2
+
+    assert question.id in {r["question"] for r in service.edge_records(card_id)}
+
+
+def test_excluding_an_approved_card_is_a_plain_refusal(reviewed) -> None:
+    service, session, card_id = reviewed
+    _ready(service, session, card_id)
+    service.approve(session, card_id)
+
+    with pytest.raises(NotAllowed, match="cannot exclude"):
+        service.exclude(session, card_id)
+
+
+def test_recovery_leaves_a_job_whose_worker_is_alive(reviewed) -> None:
+    import os
+
+    service, _, card_id = reviewed
+    live = jobs.submit(service.store, "diagnostic_sleep", card_id=card_id)
+    dead = jobs.submit(service.store, "diagnostic_sleep", card_id=card_id)
+    service.store.run("UPDATE jobs SET state = 'running', pid = ? WHERE id = ?", os.getpid(), live)
+    service.store.run("UPDATE jobs SET state = 'running', pid = ? WHERE id = ?", 999_999, dead)
+
+    assert service.recover_jobs() == 1
+    assert jobs.get(service.store, live)["state"] == "running"
+    assert jobs.get(service.store, dead)["state"] == "failed"
+    jobs.finish(service.store, dead)  # a late finish from a recovered job does not flip it back
+    assert jobs.get(service.store, dead)["state"] == "failed"
+
+
+def test_evidence_pack_flags_a_detector_changed_after_approval(reviewed) -> None:
+    import io
+    import zipfile
+
+    service, session, card_id = reviewed
+    _ready(service, session, card_id)
+    service.approve(session, card_id)
+    detector = service.paths.card_dir(card_id) / "detector.sql"
+    detector.write_text(detector.read_text() + "\n-- edited\n")
+
+    text = zipfile.ZipFile(io.BytesIO(service.evidence_pack(card_id))).read("detector.sha256").decode()
+
+    assert "(now)" in text and "(approved)" in text and "changed after approval" in text
+
+
+def test_import_keeps_the_card_file_as_written(reviewed) -> None:
+    service, _, card_id = reviewed
+    original = (CASH / "card.yaml").read_text()
+
+    imported = (service.paths.card_dir(card_id) / "card.yaml").read_text()
+
+    # Only the status line may differ (and it changes as the card moves through the steps).
+    strip = [line for line in original.splitlines() if not line.startswith("status:")]
+    assert [line for line in imported.splitlines() if not line.startswith("status:")] == strip

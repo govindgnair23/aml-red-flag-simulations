@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from redflag_sim.cards import Card
 from redflag_sim.cards.render import format_value
@@ -31,7 +32,7 @@ class CheckResult:
     findings: tuple[str, ...] = ()
     #: What the detector author is told.
     feedback: tuple[str, ...] = ()
-    details: dict = field(default_factory=dict)
+    details: dict[str, Any] = field(default_factory=dict)
 
 
 def likely_mishandled(card: Card, observable_dir: Path, txn_ids: tuple[str, ...]) -> list[str]:
@@ -63,9 +64,10 @@ def background_check(card: Card, detector: Path, worlds: list[Path]) -> CheckRes
             continue
         if result.fired:
             fired[label] = len(result.hits)
-            for ref in likely_mishandled(card, observable, result.hits[0].txn_ids):
-                if ref not in suspects:
-                    suspects.append(ref)
+            for hit in result.hits[:5]:
+                for ref in likely_mishandled(card, observable, hit.txn_ids):
+                    if ref not in suspects:
+                        suspects.append(ref)
     if not fired and not errors:
         return CheckResult("background", True, (f"silent on {len(worlds)} background worlds",))
     findings = [f"fired on {label}: {n} hit(s)" for label, n in fired.items()]

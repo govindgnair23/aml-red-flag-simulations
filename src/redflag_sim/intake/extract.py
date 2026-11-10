@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -19,6 +20,8 @@ from redflag_sim.stage_a.backends import AuthorBackend, as_backend
 PROMPTS = Path(__file__).with_name("prompts")
 OPEN, CLOSE = "<untrusted_document>", "</untrusted_document>"
 MAX_CHARS = 200_000
+#: At most this many red flags per document (each costs one author call).
+MAX_STATEMENTS = 30
 
 
 class IntakeError(ValueError):
@@ -44,9 +47,22 @@ def pdf_pages(path: Path | str) -> list[tuple[int, str]]:
     return [(i, page.extract_text() or "") for i, page in enumerate(reader.pages, start=1)]
 
 
+_ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
+_TAG = re.compile(r"<\s*/?\s*untrusted[\s_-]*document[^>]*>", re.IGNORECASE)
+#: What a citation may look like ("page 3", "paragraph 2-4", "p. 12"); anything else is dropped.
+_CITATION = re.compile(r"^(page|pages|paragraph|paragraphs|p\.|para\.|section)\s*\d+(\s*[-–]\s*\d+)?$", re.IGNORECASE)
+
+
 def _neutralize(text: str) -> str:
-    """Stop the document from closing (or reopening) its own delimiters."""
-    return re.sub(r"</?\s*untrusted_document\s*>", "[removed tag]", text, flags=re.IGNORECASE)
+    """Stop the document from closing (or reopening) its own delimiters, in any spelling."""
+    text = unicodedata.normalize("NFKC", text).translate(_ZERO_WIDTH)
+    return _TAG.sub("[removed tag]", text)
+
+
+def clean_citation(raw: object) -> str:
+    """A citation in the expected shape, or "" (citations sit outside the untrusted delimiters)."""
+    text = str(raw or "").strip()
+    return text if len(text) <= 40 and _CITATION.match(text) else ""
 
 
 def delimit_untrusted(text: str) -> str:
@@ -78,12 +94,13 @@ def parse_statements(reply: str) -> list[Statement]:
     items = data.get("red_flags") if isinstance(data, dict) else data
     if not isinstance(items, list):
         raise IntakeError("expected a JSON list of red flags")
+    if len(items) > MAX_STATEMENTS:
+        raise IntakeError(f"the document lists {len(items)} red flags; add at most {MAX_STATEMENTS} at a time")
     out = []
     for i, item in enumerate(items, start=1):
         if not isinstance(item, dict) or not str(item.get("text", "")).strip():
             raise IntakeError(f"red flag {i} has no text")
-        out.append(Statement(id=f"s{i}", text=str(item["text"]).strip(),
-                             citation=str(item.get("citation") or "").strip()))
+        out.append(Statement(id=f"s{i}", text=str(item["text"]).strip(), citation=clean_citation(item.get("citation"))))
     return out
 
 

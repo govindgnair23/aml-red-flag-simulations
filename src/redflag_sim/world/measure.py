@@ -29,6 +29,18 @@ from pathlib import Path
 from typing import Any
 
 
+def select_rows(rows: Iterable[Mapping[str, str]], spec: Mapping[str, Any]) -> list[Mapping[str, str]]:
+    """The rows a measure covers: optionally only one ``code`` and/or ``direction``."""
+    return [
+        r for r in rows
+        if spec.get("code") in (None, r["code"]) and spec.get("direction") in (None, r["direction"])
+    ]
+
+
+def read_csv(path: Path) -> list[dict[str, str]]:
+    return _read(path)
+
+
 def _read(path: Path) -> list[dict[str, str]]:
     with path.open(newline="", encoding="utf-8") as handle:
         return list(csv.DictReader(handle))
@@ -61,11 +73,7 @@ def measure(
 ) -> dict[str, Any]:
     """Measure one dimension; returns ``{name: value, ...}`` (plus extras for ``span_days``)."""
     stat = spec["stat"]
-    selected = [
-        r for r in rows
-        if (spec.get("code") is None or r["code"] == spec["code"])
-        and (spec.get("direction") is None or r["direction"] == spec["direction"])
-    ]
+    selected = select_rows(rows, spec)
     if stat == "debit_credit_ratio":
         credits = sum((Decimal(r["amount"]) for r in selected if r["direction"] == "credit"), Decimal(0))
         debits = sum((Decimal(r["amount"]) for r in selected if r["direction"] == "debit"), Decimal(0))

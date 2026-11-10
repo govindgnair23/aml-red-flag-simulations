@@ -96,3 +96,54 @@ def test_missing_measurement_is_undefined(card) -> None:
 
     assert verdict.expected is None
     assert not verdict.indeterminate
+
+
+def _strict_count(card):
+    from dataclasses import replace
+
+    c3 = card.condition("c3")
+    strict = replace(c3, params={"min_count": replace(c3.params["min_count"], comparison=">", value=2)})
+    return replace(card, conditions=(*card.conditions[:2], strict, card.conditions[3]))
+
+
+def test_strict_count_minimum_is_shared_by_sweep_and_oracle(card) -> None:
+    from redflag_sim.stage_a.oracle import minimum_counts
+    from redflag_sim.stage_a.sweep import plan_variants
+
+    strict = _strict_count(card)
+    [(dim, minimum)] = minimum_counts(strict, strict.dimension("window_days"))
+    assert (dim.name, minimum) == ("n_deposits", 3)
+
+    # A pinned span variant (3 deposits, 6 calendar days) is judged, not skipped.
+    verdict = expected_verdict(strict, _r(n_deposits=3, window_days=6, window_days_hours=130.0))
+    assert verdict.expected == "silent" and not verdict.indeterminate
+    spans = [v for v in plan_variants(strict) if "window_days" in v.settings and "n_deposits" in v.settings]
+    assert spans and {v.settings["n_deposits"] for v in spans if v.params == ("c4.max_days",)} == {3}
+
+
+def test_code_parameters_do_not_break_the_plan(card) -> None:
+    from dataclasses import replace
+
+    from redflag_sim.cards.schema import Param
+    from redflag_sim.stage_a.sweep import plan_variants
+
+    c1 = replace(card.condition("c1"), params={"code": Param(value="CASH_DEPOSIT", comparison="==", unit="code",
+                                                             why="cash")})
+    dims = (*card.variation_dimensions,
+            replace(card.dimension("n_branches"), name="deposit_code", range=None,
+                    values=("CASH_DEPOSIT", "CHECK_DEPOSIT"), params=("c1.code",), measure={"stat": "codes"}))
+    coded = replace(card, conditions=(c1, *card.conditions[1:]), variation_dimensions=dims)
+
+    variants = plan_variants(coded)
+
+    assert {v.settings["deposit_code"] for v in variants if "deposit_code" in v.settings} == {
+        "CASH_DEPOSIT", "CHECK_DEPOSIT"}
+
+
+def test_pairwise_includes_the_passing_side_of_strict_thresholds(card) -> None:
+    from redflag_sim.stage_a.sweep import plan_variants
+
+    pairs = [v for v in plan_variants(card) if v.purpose == "pairwise boundary" and "deposit_amount" in v.settings]
+
+    assert pairs  # deposit_amount pairs probe c2.min_amount (>=): 8000 passes, 7999.99 fails
+    assert {v.settings["deposit_amount"] for v in pairs} == {8000, 7999.99}
