@@ -12,10 +12,29 @@ EXPECTED = "fire"            # positive; "silent" for near-misses
 BREAKS = None                # positive; the condition id for a near-miss, e.g. "c2"
 DESCRIPTION = "one sentence on what this example shows"
 
-def build() -> World:
+def build() -> World:          # near-misses
     ...
     return world
 ```
+
+The positive is **parameterized**. It also defines `DEFAULT_SETTINGS` and takes settings:
+
+```python
+DEFAULT_SETTINGS = {"n_deposits": 4, "window_days": 4, "deposit_amount": None}  # one key per variation dimension
+
+def build(settings: dict | None = None) -> World:
+    s = {**DEFAULT_SETTINGS, **(settings or {})}
+    ...
+    world.intervene(..., settings=s)
+    return world
+```
+
+- Use one key per variation dimension in the card, named exactly as the dimension. `None` means "your own choice" (e.g. amounts drawn from a distribution).
+- A scalar amount setting means every such posting has that exact amount.
+- Honour every setting exactly, **including values outside the dimension's range** (e.g. 2 deposits when the range starts at 3, or an amount of exactly 10000.00). Other code checks the realized world against the card; it is not your job to decide whether a setting still makes the red flag true.
+- For each `days` dimension also accept `<name>_start_time` and `<name>_end_time` (`"HH:MM"`, or `None`): the time of day of the first and the last posting in that span. Place the first posting on the first day and the last on the last day of the span.
+- Keep the world identical apart from the intervention: open the same accounts whatever the settings (open the most any setting may need), keep the same normal model, and draw every value through named draws, so a different setting changes only the postings it governs.
+- Keep cash postings inside branch hours (Mon–Sat, 08:00–18:00): move a window or a posting off Sunday rather than failing.
 
 How to write them:
 

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from redflag_sim.world.core import WorldInvariantError
 from redflag_sim.world.rules import Rule, RuleContext
@@ -35,6 +35,9 @@ class Intervention:
     replace: str | None
     evidence: str | None
     name: str
+    #: The settings the script says it used (variation dimension -> value), exported
+    #: to ``answer/settings.json`` and compared with what was actually built.
+    settings: dict[str, Any] = field(default_factory=dict)
 
 
 def check_conflicts(existing: list[Intervention], new: Intervention) -> None:

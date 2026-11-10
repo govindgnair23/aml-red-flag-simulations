@@ -4,6 +4,7 @@ Layout::
 
     <out_dir>/observable/{customers,accounts,transactions,branches}.csv   # shareable
     <out_dir>/answer/evidence.csv                                         # never shared
+    <out_dir>/answer/settings.json     intervention name -> declared settings (never shared)
 
 Nothing about evidence, roles or internal draw keys reaches ``observable/``.
 """
@@ -11,6 +12,7 @@ Nothing about evidence, roles or internal draw keys reaches ``observable/``.
 from __future__ import annotations
 
 import csv
+import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -52,6 +54,7 @@ EVIDENCE_COLUMNS = ("txn_id", "tag")
 class ExportPaths:
     observable_dir: Path
     evidence: Path
+    settings: Path | None = None
 
 
 def _cell(value: Any) -> str:
@@ -112,4 +115,7 @@ def export(world: World, out_dir: Path | str) -> ExportPaths:
 
     evidence_path = answer_dir / "evidence.csv"
     _write(evidence_path, EVIDENCE_COLUMNS, [[t.txn_id, t.evidence] for t in ledger if t.evidence])
-    return ExportPaths(observable_dir=observable_dir, evidence=evidence_path)
+    settings_path = answer_dir / "settings.json"
+    settings = {iv.name: iv.settings for iv in world.interventions}
+    settings_path.write_text(json.dumps(settings, indent=2, sort_keys=True), encoding="utf-8")
+    return ExportPaths(observable_dir=observable_dir, evidence=evidence_path, settings=settings_path)

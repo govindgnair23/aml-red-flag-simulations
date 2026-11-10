@@ -5,9 +5,14 @@ An example is a Python file that declares its intended outcome and builds a worl
     EXPECTED = "fire"        # or "silent"
     BREAKS = None            # or the condition id a near-miss breaks, e.g. "c2"
     DESCRIPTION = "..."
-    def build() -> World: ...
+    DEFAULT_SETTINGS = {...} # positive only: variation dimension -> value
+    def build(settings: dict | None = None) -> World: ...
 
 ``positive.py`` must fire; ``near_miss_<cond>.py`` must be silent and break ``<cond>``.
+The positive is parameterized: ``build(settings)`` overrides ``DEFAULT_SETTINGS`` and
+passes the settings it used to ``world.intervene(..., settings=...)``. The sweep replays
+it with other settings and the same seed, and ``realized_settings`` measures what was
+actually built.
 """
 
 from __future__ import annotations
@@ -15,11 +20,14 @@ from __future__ import annotations
 import csv
 import json
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from redflag_sim.cards import Card
 from redflag_sim.sandbox import SCRIPT_IMPORTS, run_script
+from redflag_sim.world.measure import realized_settings as measure_world
 
 _DRIVER = Path(__file__).with_name("_example_driver.py")
 POSITIVE = "positive"
@@ -45,22 +53,52 @@ class ExampleRun:
     description: str = ""
     observable_dir: Path | None = None
     evidence_txn_ids: tuple[str, ...] = field(default_factory=tuple)
+    #: Settings the run was asked to build with (None: the script's defaults).
+    requested: dict[str, Any] | None = None
+    #: Settings the script passed to ``intervene`` (what it says it built).
+    declared: dict[str, Any] = field(default_factory=dict)
+    #: The script's ``DEFAULT_SETTINGS``, if any.
+    defaults: dict[str, Any] | None = None
+    accepts_settings: bool = False
+
+    @property
+    def world_dir(self) -> Path | None:
+        return self.observable_dir.parent if self.observable_dir is not None else None
 
 
-def run_example(script: Path, out_dir: Path, *, timeout: float = EXAMPLE_TIMEOUT) -> ExampleRun:
-    """Run one example script in the sandbox and keep its exported world under ``out_dir``."""
+def run_example(
+    script: Path,
+    out_dir: Path,
+    *,
+    settings: dict[str, Any] | None = None,
+    timeout: float = EXAMPLE_TIMEOUT,
+) -> ExampleRun:
+    """Run one example script in the sandbox and keep its exported world under ``out_dir``.
+
+    ``settings`` are passed to ``build(settings)`` (for the sweep's variants).
+    """
     name = script.stem
     if out_dir.exists():
         shutil.rmtree(out_dir)
-    result = run_script(
-        _DRIVER,
-        files={"example.py": script},
-        allowed_imports=SCRIPT_IMPORTS | {"example"},
-        timeout=timeout,
-        root=out_dir / "sandbox",
-    )
+    files = {"example.py": script}
+    settings_dir = None
+    if settings is not None:
+        settings_dir = Path(tempfile.mkdtemp(prefix="redflag-settings-"))
+        files["settings.json"] = settings_dir / "settings.json"
+        files["settings.json"].write_text(json.dumps(settings))
+    try:
+        result = run_script(
+            _DRIVER,
+            files=files,
+            allowed_imports=SCRIPT_IMPORTS | {"example"},
+            timeout=timeout,
+            root=out_dir / "sandbox",
+        )
+    finally:
+        if settings_dir is not None:
+            shutil.rmtree(settings_dir, ignore_errors=True)
     if not result.ok:
-        return ExampleRun(name=name, script=script, ok=False, error=result.error)
+        return ExampleRun(name=name, script=script, ok=False, error=result.error, requested=settings)
     if "meta.json" not in result.outputs:
         return ExampleRun(
             name=name, script=script, ok=False,
@@ -79,7 +117,53 @@ def run_example(script: Path, out_dir: Path, *, timeout: float = EXAMPLE_TIMEOUT
         description=meta["description"],
         observable_dir=world_dir / "observable",
         evidence_txn_ids=evidence,
+        requested=settings,
+        declared=meta.get("declared") or {},
+        defaults=meta.get("defaults"),
+        accepts_settings=bool(meta.get("accepts_settings")),
     )
+
+
+def realized_settings(card: Card, run: ExampleRun) -> dict[str, Any]:
+    """What a run actually built, per variation dimension.
+
+    Dimensions with a ``measure`` are measured from the exported world; the others
+    fall back to the settings the script declared (unverified).
+    """
+    if run.world_dir is None:
+        return {}
+    measured = measure_world(
+        ((d.name, d.measure) for d in card.variation_dimensions if d.measure), run.world_dir
+    )
+    out = {d.name: run.declared.get(d.name) for d in card.variation_dimensions if not d.measure}
+    out.update(measured)
+    return out
+
+
+#: How close a measured value must be to the requested one, by measure stat.
+_TOLERANCE = {"outflow_delay_days": 1.0, "debit_credit_ratio": 0.01}
+
+
+def _matches(wanted: Any, got: Any, tolerance: float) -> bool:
+    if isinstance(wanted, bool) or isinstance(got, bool):
+        return wanted == got
+    if isinstance(wanted, int | float) and isinstance(got, int | float):
+        return abs(wanted - got) <= tolerance
+    return wanted == got
+
+
+def settings_mismatches(card: Card, requested: dict[str, Any], realized: dict[str, Any]) -> list[str]:
+    """Requested settings the example did not build, phrased for the example author."""
+    problems = []
+    stats = {d.name: (d.measure or {}).get("stat") for d in card.variation_dimensions}
+    for key, wanted in sorted(requested.items()):
+        if wanted is None or key not in realized:
+            continue
+        got = realized[key]
+        tolerance = _TOLERANCE.get(stats.get(key) or "", 0.005)
+        if not _matches(wanted, got, tolerance):
+            problems.append(f"{key}: asked for {wanted!r}, built {got!r}")
+    return problems
 
 
 def check_example_set(card: Card, runs: dict[str, ExampleRun]) -> list[str]:

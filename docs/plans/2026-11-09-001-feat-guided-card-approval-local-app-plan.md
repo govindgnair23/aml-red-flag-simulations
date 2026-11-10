@@ -181,7 +181,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** Card tests pass. Rerun `run_stage_a` offline on both cards, reusing examples, and check they still pass.
 
-- [ ] **Unit 2: Parameterized examples and realized settings**
+- [x] **Unit 2: Parameterized examples and realized settings** (protocol and measurement landed; regenerating the two cards' positives is a live run, pending approval)
 
 **Goal:** The positive example can be rebuilt with different settings and the same randomness. The world reports what was actually built.
 
