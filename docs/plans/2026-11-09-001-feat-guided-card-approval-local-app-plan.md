@@ -249,7 +249,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** At least 20 variants per card. Planted mistakes are caught (success criterion in the origin doc).
 
-- [ ] **Unit 4: Background silence and over-citation checks**
+- [x] **Unit 4: Background silence and over-citation checks** (rerunning both cards needs their regenerated positives, a live run pending approval)
 
 **Goal:** Cover what SQL review used to: no hits on ordinary activity, and evidence that cites only what makes the red flag true.
 

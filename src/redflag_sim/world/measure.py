@@ -105,13 +105,26 @@ def measure(
     raise ValueError(f"unknown measure stat {stat!r}")
 
 
-def realized_settings(
-    dimensions: Iterable[tuple[str, Mapping[str, Any]]], world_dir: Path | str
+def measure_rows(
+    dimensions: Iterable[tuple[str, Mapping[str, Any]]],
+    rows: list[dict[str, str]],
+    states: Mapping[str, str],
 ) -> dict[str, Any]:
-    """Measure every ``(name, measure)`` pair on an exported world."""
-    rows = evidence_rows(world_dir)
-    states = branch_states(world_dir)
+    """Measure every ``(name, measure)`` pair over the given transaction rows."""
     out: dict[str, Any] = {}
     for name, spec in dimensions:
         out.update(measure(name, spec, rows, states))
     return out
+
+
+def realized_settings(
+    dimensions: Iterable[tuple[str, Mapping[str, Any]]], world_dir: Path | str
+) -> dict[str, Any]:
+    """Measure every ``(name, measure)`` pair on an exported world's evidence postings."""
+    return measure_rows(dimensions, evidence_rows(world_dir), branch_states(world_dir))
+
+
+def transaction_rows(world_dir: Path | str, txn_ids: Iterable[str]) -> list[dict[str, str]]:
+    """The given transactions of an exported world (e.g. those a detector cited), in ledger order."""
+    wanted = set(txn_ids)
+    return [r for r in _read(Path(world_dir) / "observable" / "transactions.csv") if r["txn_id"] in wanted]

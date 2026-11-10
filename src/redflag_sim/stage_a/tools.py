@@ -68,6 +68,37 @@ def background_world(out_dir: Path, seed: int = 20260930) -> Path:
     return export(world, out_dir).observable_dir
 
 
+#: Seeds of the background worlds a detector must stay silent on (R32).
+BACKGROUND_SEEDS = (20260930, 20261001, 20261002, 20261003, 20261004)
+RETAIL_OCCUPATIONS = ("nurse", "teacher", "electrician", "accountant", "chef", "driver")
+BUSINESSES = ("hardware store", "restaurant", "dental practice")
+
+
+def background_worlds(out_dir: Path, seeds: tuple[int, ...] = BACKGROUND_SEEDS) -> list[Path]:
+    """Several worlds of ordinary activity: retail customers plus small businesses.
+
+    Each seed draws its own customers, amounts and timing; a detector must stay
+    silent on all of them. Returns the observable directories.
+    """
+    from redflag_sim.world.rules import DEFAULT_SMALL_BUSINESS_RULES
+
+    dirs = []
+    for seed in seeds:
+        world = World(seed=seed)
+        for i, occupation in enumerate(RETAIL_OCCUPATIONS):
+            customer = world.add_customer(occupation=occupation, onboarded="2025-01-01")
+            world.open_account(customer, opened="2025-01-02", opening_balance=2_500 + 500 * i)
+            world.apply_normal_model(customer, start="2025-02-01", end="2025-07-31")
+        for industry in BUSINESSES:
+            business = world.add_customer(occupation=industry, onboarded="2024-06-01", type="business",
+                                          segment="small_business")
+            world.open_account(business, opened="2024-06-03", opening_balance=40_000, product="business_checking")
+            world.apply_normal_model(business, start="2025-02-01", end="2025-07-31",
+                                     rules=DEFAULT_SMALL_BUSINESS_RULES)
+        dirs.append(export(world, out_dir / f"seed_{seed}").observable_dir)
+    return dirs
+
+
 def ensure_background(workspace: Path) -> Path:
     observable = workspace / BACKGROUND_DIR / "observable"
     if not observable.is_dir():

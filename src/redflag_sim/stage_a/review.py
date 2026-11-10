@@ -96,6 +96,12 @@ def render_review(result: StageAResult) -> str:
                 f"{o.expected or '-'} | {o.actual or '-'} | {status} |"
             )
 
+    if final is not None and final.checks:
+        lines += ["", "## Checks", ""]
+        for check in final.checks:
+            label = {"background": "Background silence", "over_citation": "No over-citation"}[check.name]
+            lines.append(f"- {label}: {'pass' if check.passed else '**fail**'}; " + _cell("; ".join(check.findings)))
+
     runs = result.examples.runs
     positive = runs.get(POSITIVE)
     if positive is not None and positive.ok:
@@ -127,6 +133,7 @@ def render_review(result: StageAResult) -> str:
             failed = [f"{o.run.name} ({o.actual})" for o in attempt.failures]
             if attempt.sweep is not None:
                 failed += [f"variant {o.variant.name} ({o.actual})" for o in attempt.sweep.detector_failures]
+            failed += [f"{c.name.replace('_', '-')} check" for c in attempt.checks if not c.passed]
             lines.append(f"- Attempt {attempt.number}: failures: {_cell(', '.join(failed) or 'none')}")
     return "\n".join(lines) + "\n"
 

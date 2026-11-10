@@ -34,6 +34,7 @@ from redflag_sim.stage_a.authors import (
     run_examples,
 )
 from redflag_sim.stage_a.backends import AuthorBackend, as_backend, make_backend
+from redflag_sim.stage_a.checks import CheckResult, background_check, overcitation_check
 from redflag_sim.stage_a.examples import (
     POSITIVE,
     ExampleRun,
@@ -42,7 +43,7 @@ from redflag_sim.stage_a.examples import (
 )
 from redflag_sim.stage_a.review import write_review
 from redflag_sim.stage_a.sweep import SweepResult, build_variants, explain, judge
-from redflag_sim.stage_a.tools import DETECTOR_FILE
+from redflag_sim.stage_a.tools import DETECTOR_FILE, background_worlds
 
 DETECTOR_ATTEMPTS = 3
 EXAMPLE_ATTEMPTS = 2
@@ -85,6 +86,8 @@ class Attempt:
     #: The sweep, run when every example passed (None when not run).
     sweep: SweepResult | None = None
     sweep_required: bool = False
+    #: Background silence and over-citation, run when every example passed.
+    checks: list[CheckResult] = field(default_factory=list)
 
     @property
     def failures(self) -> list[ExampleOutcome]:
@@ -92,7 +95,7 @@ class Attempt:
 
     @property
     def ok(self) -> bool:
-        if self.error or self.failures:
+        if self.error or self.failures or not self.checks or not all(c.passed for c in self.checks):
             return False
         if self.sweep_required:
             return self.sweep is not None and self.sweep.passed
@@ -232,9 +235,10 @@ def _prepare_work(work: Path) -> None:
 
 def _detector_attempts(
     card: Card, examples: ExampleSet, workspace: Path, author: AuthorBackend, attempts: int,
-    *, sweep: bool = True,
+    *, sweep: bool = True, background: list[Path] | None = None,
 ) -> list[Attempt]:
-    """Up to ``attempts`` rounds of: author writes/fixes the detector, every example is run through it."""
+    """Up to ``attempts`` rounds of: author writes/fixes the detector; examples, sweep and checks run."""
+    background = background if background is not None else background_worlds(workspace.parent / "background")
     history: list[Attempt] = []
     failures: list[Failure] = []
     notes: list[str] = []
@@ -247,16 +251,30 @@ def _detector_attempts(
             continue
         outcomes = evaluate(card, detector, examples.runs)
         attempt = Attempt(number, detector, detector.read_text(), outcomes, sweep_required=sweep)
-        if sweep and not attempt.failures:
-            attempt.sweep = judge(card, detector, list(examples.variants))
+        if not attempt.failures:
+            if sweep:
+                attempt.sweep = judge(card, detector, list(examples.variants))
+            attempt.checks = _checks(card, detector, attempt, background)
         history.append(attempt)
         if attempt.ok:
             break
         failures = [to_failure(card, o) for o in attempt.failures]
         if attempt.sweep is not None:
             failures += [sweep_failure(card, o) for o in attempt.sweep.detector_failures]
-        notes = []
+        notes = [line for c in attempt.checks if not c.passed for line in c.feedback]
     return history
+
+
+def _checks(card: Card, detector: Path, attempt: Attempt, background: list[Path]) -> list[CheckResult]:
+    """Background silence on several worlds, and no over-citation where the detector should fire."""
+    cases = [(o.run.name, o.run, o.result) for o in attempt.outcomes if o.run.expected == "fire"]
+    if attempt.sweep is not None:
+        cases += [
+            (f"variant {o.variant.name}", o.vrun.run, o.result)
+            for o in attempt.sweep.outcomes
+            if o.status == "pass" and o.expected == "fire" and o.result is not None
+        ]
+    return [background_check(card, detector, background), overcitation_check(card, cases)]
 
 
 def sweep_failure(card: Card, outcome) -> Failure:
