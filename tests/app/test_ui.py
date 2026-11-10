@@ -190,3 +190,28 @@ def test_a_failed_check_says_what_went_wrong_and_what_to_do(ui) -> None:
     assert "should be flagged; the detector said not flagged" in text
     assert "What you can do" in text
     assert any("Change the meaning" in link.label for link in at.get("page_link"))
+
+
+def test_meaning_warns_about_a_misdrafted_rule_and_lets_the_user_fix_it(ui, tmp_path) -> None:
+    import copy
+
+    import yaml
+    from stage_a.test_round_amounts import ROUND_WIRES
+
+    service, session = ui
+    data = copy.deepcopy(ROUND_WIRES)
+    data["conditions"][2]["params"]["rounding_unit"]["comparison"] = "=="
+    source = tmp_path / "rf_round_wires"
+    source.mkdir()
+    (source / "card.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
+    service.import_card(session, source)
+
+    at = _app("meaning", card="rf_round_wires")
+    assert "look mis-drafted" in _text(at) and 'choose the rule "a multiple of"' in _text(at)
+    rule = next(s for s in at.selectbox if s.key == "c_c3.rounding_unit")
+    rule.set_value("multiple_of").run()
+    next(b for b in at.button if b.label == "Save changes").click().run()
+
+    card = service.card("rf_round_wires")
+    assert card.param("c3.rounding_unit").comparison == "multiple_of" and card.version == 2
+    assert "look mis-drafted" not in _text(_app("meaning", card="rf_round_wires"))

@@ -98,3 +98,33 @@ def test_sentence_does_not_repeat_the_unit(card) -> None:
     assert "within 30 calendar days." in text
     assert "calendar days calendar days" not in text
     assert "a multiple of $100" in text
+
+
+def _misdrafted() -> Card:
+    """The live card's mistake: "a multiple of $100" written as "exactly $100"."""
+    data = copy.deepcopy(ROUND_WIRES)
+    data["conditions"][2]["params"]["rounding_unit"]["comparison"] = "=="
+    return Card.from_dict(data)
+
+
+def test_misdrafted_round_rule_is_warned_about(card) -> None:
+    from redflag_sim.cards import rule_warnings
+
+    [(ref, warning)] = rule_warnings(_misdrafted())
+
+    assert ref == "c3.rounding_unit" and "a multiple of" in warning
+    assert rule_warnings(card) == []
+
+
+def test_changing_the_rule_type_fixes_it_and_bumps_the_version() -> None:
+    from redflag_sim.cards import rule_warnings, set_param
+
+    wrong = _misdrafted()
+
+    fixed = set_param(wrong, "c3.rounding_unit", comparison="multiple_of")
+
+    assert fixed.param("c3.rounding_unit").comparison == "multiple_of"
+    assert fixed.version == wrong.version + 1 and rule_warnings(fixed) == []
+    assert expected_verdict(fixed, {**BASE, **_amounts(8000.01)}).expected == "silent"
+    with pytest.raises(CardError, match="comparison"):
+        set_param(wrong, "c3.rounding_unit", comparison="about")

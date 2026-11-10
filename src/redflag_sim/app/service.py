@@ -193,7 +193,7 @@ class Service:
             raise NotAllowed("A check is running for this red flag. Wait for it to finish.")
 
     def edit_param(self, session: Session, card_id: str, ref: str, value: Any = None, *,
-                   semantics: str | None = None) -> Card:
+                   semantics: str | None = None, comparison: str | None = None) -> Card:
         """Change one parameter; past draft, the card returns to meaning approved (version + 1)."""
         self._require(session)
         self._refuse_while_running(card_id)
@@ -201,12 +201,13 @@ class Service:
             raise NotAllowed("This red flag was excluded.")
         card = self.card(card_id)
         try:
-            edited = set_param(card, ref, value, semantics=semantics)
+            edited = set_param(card, ref, value, semantics=semantics, comparison=comparison)
         except CardError as exc:
             raise AppError(str(exc)) from None
         if edited is card:
             return card
-        self._save_edit(card_id, edited, {"ref": ref, "value": value, "semantics": semantics})
+        self._save_edit(card_id, edited, {"ref": ref, "value": value, "semantics": semantics,
+                                          "comparison": comparison})
         return edited
 
     def _save_edit(self, card_id: str, edited: Card, record: dict[str, Any]) -> None:

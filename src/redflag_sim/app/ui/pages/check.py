@@ -8,6 +8,7 @@ from redflag_sim.app.ui.common import (
     service,
     wrong_step,
 )
+from redflag_sim.cards import rule_warnings
 
 session = require_session()
 st.title("Run the check")
@@ -20,6 +21,9 @@ card_id = card_picker()
 if card_id is None or wrong_step(card_id, ("meaning_approved", "needs_attention")):
     st.stop()
 st.info(service().estimate_stage_a(card_id).describe())
+for _, warning in rule_warnings(service().card(card_id)):
+    st.warning(f"Before you run the check: {warning}")
+    st.page_link("pages/meaning.py", label="Fix it on Meaning", icon="📝")
 if service().card_state(card_id) == "needs_attention":
     st.warning("**The last check did not pass.** What went wrong:")
     for line in service().check_problems(card_id):

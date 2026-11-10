@@ -7,6 +7,7 @@ from redflag_sim.app.ui.common import (
     service,
     wrong_step,
 )
+from redflag_sim.cards import rule_warnings
 from redflag_sim.cards.render import render_card
 
 session = require_session()
@@ -30,8 +31,15 @@ st.caption(card.source.document + (f", {card.source.citation}" if card.source.ci
 with st.expander("The source text"):
     st.write(card.source.text)
 
+RULE_WORDS = {">=": "at least", ">": "more than", "<=": "at most", "<": "below", "==": "exactly",
+              "!=": "anything but", "multiple_of": "a multiple of"}
+warnings = dict(rule_warnings(card))
+if warnings:
+    st.warning("Some rules look mis-drafted. Check them below before running the check.")
+
 edits: dict[str, object] = {}
 semantics: dict[str, str] = {}
+comparisons: dict[str, str] = {}
 for i, line in enumerate(render_card(card), start=1):
     st.markdown(f"**{i}.** {line.text}")
     for field in line.fields:
@@ -46,6 +54,14 @@ for i, line in enumerate(render_card(card), start=1):
         cols[1].caption(f"{field.display}: {p.why or ''}")
         if value != p.value:
             edits[field.ref] = value
+        if p.unit in ("usd", "count", "ratio"):
+            options = [c for c in RULE_WORDS if c != "multiple_of" or p.unit in ("usd", "count")]
+            rule = cols[0].selectbox("Rule", options, index=options.index(p.comparison), format_func=RULE_WORDS.get,
+                                     key=f"c_{field.ref}")
+            if rule != p.comparison:
+                comparisons[field.ref] = rule
+        if field.ref in warnings:
+            cols[1].warning(warnings[field.ref])
         if p.unit == "days":
             options = ["calendar_days", "rolling_hours"]
             words = {"calendar_days": "whole calendar days", "rolling_hours": "a rolling window of hours"}
@@ -54,15 +70,16 @@ for i, line in enumerate(render_card(card), start=1):
             if chosen != p.semantics:
                 semantics[field.ref] = chosen
 
-if edits or semantics:
+if edits or semantics or comparisons:
     if st.button("Save changes"):
-        for ref in sorted(set(edits) | set(semantics)):
-            act(service().edit_param, session, card_id, ref, edits.get(ref), semantics=semantics.get(ref))
+        for ref in sorted(set(edits) | set(semantics) | set(comparisons)):
+            act(service().edit_param, session, card_id, ref, edits.get(ref), semantics=semantics.get(ref),
+                comparison=comparisons.get(ref))
         st.rerun()
 elif state == "draft" and st.button("This is what the red flag means: confirm", type="primary"):
     act(service().confirm_meaning, session, card_id)
     st.rerun()
-if state in ("meaning_approved", "needs_attention") and not (edits or semantics):
+if state in ("meaning_approved", "needs_attention") and not (edits or semantics or comparisons):
     st.page_link("pages/check.py", label="Next: run the check", icon="➡️")
 if card.notes:
     st.caption(f"Left out of this card: {card.notes}")

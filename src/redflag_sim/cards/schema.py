@@ -275,11 +275,14 @@ class Card:
         return out
 
 
-def set_param(card: Card, ref: str, value: Any = None, *, semantics: str | None = None) -> Card:
+def set_param(
+    card: Card, ref: str, value: Any = None, *, semantics: str | None = None, comparison: str | None = None
+) -> Card:
     """A copy of ``card`` with one parameter edited and ``version`` bumped.
 
-    Setting ``semantics`` also marks it confirmed (a person chose it). Returns ``card``
-    itself when nothing changes.
+    Setting ``semantics`` also marks it confirmed (a person chose it). ``comparison`` changes
+    the kind of rule (e.g. "==" to "multiple_of" when the AI mis-drafted a round-amount rule).
+    Returns ``card`` itself when nothing changes.
     """
     old = card.param(ref)
     if not old.typed:
@@ -287,6 +290,8 @@ def set_param(card: Card, ref: str, value: Any = None, *, semantics: str | None 
     new = old
     if value is not None and value != old.value:
         new = replace(new, value=value)
+    if comparison is not None and comparison != old.comparison:
+        new = replace(new, comparison=comparison)
     if semantics is not None and (semantics != old.semantics or not old.confirmed):
         new = replace(new, semantics=semantics, confirmed=True)
     if new == old:
@@ -297,6 +302,27 @@ def set_param(card: Card, ref: str, value: Any = None, *, semantics: str | None 
         replace(c, params={**c.params, name: new}) if c.id == cid else c for c in card.conditions
     )
     return replace(card, conditions=conditions, version=card.version + 1)
+
+
+def rule_warnings(card: Card) -> list[tuple[str, str]]:
+    """Rules that are probably mis-drafted, as ``(param ref, plain-language warning)``.
+
+    An unlinked "exactly $X" (or "anything but $X") amount rule on a card that varies
+    amounts would hold for no amount the sweep tries, or would be skipped by the expected
+    verdict; it almost always means "a multiple of $X" (round amounts).
+    """
+    varies_amounts = any((d.measure or {}).get("stat") == "amount" for d in card.variation_dimensions)
+    linked = {ref for d in card.variation_dimensions for ref in d.params}
+    out = []
+    for ref in card.param_refs():
+        p = card.param(ref)
+        if p.unit == "usd" and p.comparison in ("==", "!=") and ref not in linked and varies_amounts:
+            word = "equals" if p.comparison == "==" else "differs from"
+            out.append((ref, (
+                f"This rule says every amount {word} ${p.value:,g}. If it means round amounts (whole multiples "
+                f"of ${p.value:,g}), choose the rule \"a multiple of\"."
+            )))
+    return out
 
 
 def _check_status(status: str) -> None:
