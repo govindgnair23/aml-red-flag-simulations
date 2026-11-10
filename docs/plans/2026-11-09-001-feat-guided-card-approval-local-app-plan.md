@@ -310,7 +310,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** Tests pass. A dry run on both cards produces ≤8 scenarios and at least one edge question for cash structuring.
 
-- [ ] **Unit 6: OS-level sandbox (macOS)**
+- [x] **Unit 6: OS-level sandbox (macOS)**
 
 **Goal:** Model-written scripts and detectors run with no network access, writes limited to their workspace, and limited reads.
 
