@@ -7,7 +7,8 @@ component: tooling
 root_cause: logic_error
 resolution_type: code_fix
 severity: high
-tags: [stage-a, sweep, oracle, variation-dimensions, calendar-days, rolling-hours, near-miss, offline-tests]
+tags: [stage-a, sweep, oracle, variation-dimensions, calendar-days, rolling-hours, near-miss, offline-tests, multiple-of, round-amounts]
+last_updated: 2026-11-10
 ---
 
 # Variant sweep oracle: span measures vs qualifying subsets, calendar vs rolling windows, and unconfirmed semantics
@@ -56,6 +57,20 @@ Questions are computed independently of the detector's result. Earlier, question
 
 - **ScriptedModel runs replies back-to-back.** In a two-attempt test, `[write(LTE), edit(fix)]` executed *both* replies inside attempt 1, because the agent loop keeps calling the model after each tool result. Put an `AIMessage(content="done")` between the replies of different attempts.
 - **The example driver runs under the import guard.** `_example_driver.py` is copied into the sandbox work dir, so its imports are checked. `import inspect` raised `ImportError: import of 'inspect' is not allowed in the sandbox`. Use `example.build.__code__.co_argcount` instead.
+
+## 5. A rule the vocabulary cannot express makes the oracle blame a correct detector (live, 2026-11-10)
+
+**Symptom.** A live card for "many large, round-dollar funds transfers" failed Stage A after all 3 detector attempts on one variant: `wire amount = 10000.01`, expected *flagged*, detector *silent*.
+
+**Root cause.** The detector was right. The card said "at least $10,000" and "a whole multiple of $100". With no way to say "multiple of", the AI wrote the second rule as `comparison: '=='`, `value: 100`. No dimension was linked to it, so the oracle assumed it held and expected *flagged*. A correct detector was then told three times to "fix" correct behavior.
+
+**Fix.**
+- Add a `multiple_of` comparison. The `amount` measure now also returns every distinct amount (`<dim>_values`).
+- The oracle applies an unlinked `multiple_of` rule to every amount dimension a variant changes; with only min/max known, it reports the rule as undefined.
+- The sweep also steps amount thresholds on the round grid (±$100), so boundary cases stay round.
+- The author prompt explains each comparison and requires `multiple_of` for round amounts.
+
+**Lesson.** Every parameter the oracle does not evaluate is an implicit "assume it holds". That is safe only when no variant can change the quantity it constrains. When a rule constrains a quantity that another dimension varies, the oracle must evaluate it, or the sweep reports false detector failures. In the UI those look exactly like real ones.
 
 ## Prevention
 
