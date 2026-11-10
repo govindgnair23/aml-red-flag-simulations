@@ -65,3 +65,34 @@ def test_real_launch_binds_only_localhost_and_second_launch_reuses_it(tmp_path: 
         instance.stop()
         (paths.home / launcher.STATE_FILE).unlink(missing_ok=True)
     assert launcher.running_instance(paths.home) is None
+
+
+@pytest.fixture
+def default_model(monkeypatch):
+    monkeypatch.delenv("REDFLAG_SIM_MODEL", raising=False)  # the default is an OpenAI model
+
+
+def test_first_run_key_prompt_saves_to_the_keychain_and_never_prints(
+    tmp_path: Path, memory_keyring, capsys, default_model
+) -> None:
+    paths = AppPaths(tmp_path / "home")
+    secret = "sk-test-prompted-0123456789"
+
+    saved = launcher.ask_for_key(paths, prompt=lambda _: secret, interactive=True)
+
+    assert saved == "openai"
+    assert memory_keyring.store[("redflag-sim", "OPENAI_API_KEY")] == secret
+    assert secret not in capsys.readouterr().out
+    # Already stored: no second prompt.
+    assert launcher.ask_for_key(paths, prompt=lambda _: pytest.fail("asked again"), interactive=True) is None
+
+
+def test_key_prompt_is_skipped_when_not_interactive_or_empty(
+    tmp_path: Path, memory_keyring, capsys, default_model
+) -> None:
+    paths = AppPaths(tmp_path / "home")
+
+    assert launcher.ask_for_key(paths, prompt=lambda _: pytest.fail("prompted"), interactive=False) is None
+    assert "Settings" in capsys.readouterr().out
+    assert launcher.ask_for_key(paths, prompt=lambda _: "   ", interactive=True) is None
+    assert memory_keyring.store == {}

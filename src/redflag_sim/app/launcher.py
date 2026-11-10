@@ -1,5 +1,9 @@
 """``redflag-sim app``: start the locked-down local app and open the browser (R34, R36).
 
+v1 is started from the command line only (no double-click launcher or app bundle).
+
+0. On first use, if no API key is stored for the configured model's provider and the
+   terminal is interactive, ask for one (hidden input) and save it in the Keychain.
 1. If an instance is already running for this data directory, open its URL and stop.
 2. Pick a free port on 127.0.0.1 and a fresh launch token.
 3. Write ``<home>/.streamlit/config.toml`` (127.0.0.1 only, headless, XSRF and CORS
@@ -167,8 +171,37 @@ def _write_state(home: Path, *, port: int, url: str, pid: int) -> None:
     path.chmod(0o600)
 
 
+def ask_for_key(paths: AppPaths, *, prompt=None, interactive: bool | None = None) -> str | None:
+    """First-run setup: offer to store the API key for the configured model's provider.
+
+    Returns the provider whose key was saved, or None. The key is read without echo,
+    goes straight to the Keychain and is never printed or logged. Skipped when a key is
+    already stored, the provider has no key (e.g. local models), or stdin is not a terminal.
+    """
+    import getpass
+
+    from redflag_sim.app.service import Service
+    from redflag_sim.stage_a.backends import split_model_spec
+
+    provider, _ = split_model_spec(Service(paths).model())
+    if provider not in keys.PROVIDERS or keys.key_status().get(provider):
+        return None
+    if interactive is None:
+        interactive = sys.stdin.isatty()
+    if not interactive:
+        print(f"No {provider} API key is stored yet; add it under Settings in the app.")
+        return None
+    prompt = prompt or getpass.getpass
+    value = prompt(f"Paste your {provider} API key (hidden; press Enter to skip and add it in Settings): ")
+    if not value or not value.strip():
+        return None
+    keys.set_key(provider, value)
+    print(f"Saved the {provider} key in your Keychain.")
+    return provider
+
+
 def launch(*, open_browser: bool = True, block: bool = True, paths: AppPaths | None = None,
-           startup_timeout: float = 60.0) -> Instance:
+           startup_timeout: float = 60.0, ask_key: bool = False) -> Instance:
     paths = paths or AppPaths.default()
     paths.ensure()
     lock = _acquire_lock(paths.home)
@@ -183,6 +216,8 @@ def launch(*, open_browser: bool = True, block: bool = True, paths: AppPaths | N
         print("The app is already running; opened it in your browser.")
         return Instance(existing)
 
+    if ask_key:
+        ask_for_key(paths)
     port, token = free_port(), security.new_token()
     url = app_url(port, token)
     write_config(paths.home, port)
@@ -202,12 +237,12 @@ def launch(*, open_browser: bool = True, block: bool = True, paths: AppPaths | N
     while not _healthy(port):
         if streamlit.poll() is not None or time.time() > deadline:
             instance.stop()
-            raise RuntimeError("The app did not start. Run `uv run redflag-sim app` in a terminal to see why.")
+            raise RuntimeError("The app did not start; the messages above say why.")
         time.sleep(0.25)
     _write_state(paths.home, port=port, url=url, pid=os.getpid())
     if open_browser:
         webbrowser.open(url)
-    print(f"Red flag workbench is running at http://{HOST}:{port}/ (close this window to stop it).")
+    print(f"Red flag workbench is running at http://{HOST}:{port}/ (press Ctrl+C here to stop it).")
     if not block:
         return instance
 

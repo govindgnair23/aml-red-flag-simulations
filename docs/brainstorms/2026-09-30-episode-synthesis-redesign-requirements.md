@@ -125,7 +125,7 @@ The intended product is a chat interface with the agent behind it. The user past
 - R35. **Keys and cost.**
   - Model API keys are entered in the app and stored in the OS keychain, never in a `.env` file, a page or an API response.
   - Before a job starts, the app shows the expected time and an approximate model cost.
-- R36. **Install.** A non-technical user can install and start the app with a single launcher; Python and `uv` are handled for them. Packaging is planned work, not an afterthought.
+- R36. **Install.** CLI launch only for v1 (changed 2026-11-10, user decision): the app starts with one command, `uv run redflag-sim app`, after a one-time `uv sync`; it asks for the model API key on first use. A double-click launcher, app bundle or installer is out of scope for v1.
 - R37. **MCP adapter (optional, later).**
   - It's a thin client of the local app's API. It has no approve tool, and every confirmation links back to the app.
   - The host assistant never authors cards, examples or detectors; the app runs its own authors.
@@ -200,6 +200,6 @@ The intended product is a chat interface with the agent behind it. The user past
 ## Next Steps
 
 - Plan 001 (in progress): `docs/plans/2026-09-30-001-feat-world-core-and-detector-prototype-plan.md`. The world core and Stage A detector prototype; its card schema supports profile parameter references (R19), and its world core implements the normal model, interventions and named draws (R25–R26).
-- Plan `2026-11-09-001` (written): guided card approval in a local app. Structured parameters, AI card author plus triage (headless API), variant sweep with the card-derived oracle, background and over-citation checks, OS sandbox, workflow state machine and audit, the local web app, keychain and cost estimates, the launcher (R27–R36).
+- Plan `2026-11-09-001` (written): guided card approval in a local app. Structured parameters, AI card author plus triage (headless API), variant sweep with the card-derived oracle, background and over-citation checks, OS sandbox, workflow state machine and audit, the local web app, keychain and cost estimates, CLI launch only (R27–R36).
 - Plan `2026-11-09-002` (next, can run in parallel): thin Stage B. Single-flag episodes, answer key, recall scoring, no allocator. It gives the approval flow something to feed.
 - Later: full Stage B (multi-flag episodes, coverage allocator R22–R23, investigator scoring), the institution profile (R19), the typed decision interface and Jev evaluation (R21), the optional MCP adapter (R37), and documents/artifacts and training use (R38–R39, after a brainstorm).

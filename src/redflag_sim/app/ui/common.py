@@ -71,7 +71,7 @@ def require_session() -> Session:
         session = service().open_session(token, _headers())
     except NotAllowed:
         st.title("Red flag workbench")
-        st.warning("Please open the app from the launcher (double-click **Redflag Sim** again).")
+        st.warning("Please open the app from the launcher: run `uv run redflag-sim app` in Terminal.")
         st.stop()
     st.session_state["session"] = session
     st.session_state["_token"] = token

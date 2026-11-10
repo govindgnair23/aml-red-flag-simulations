@@ -94,7 +94,7 @@ class Service:
     def open_session(self, token: str | None, headers: Mapping[str, str]) -> Session:
         """Trust a browser session: its token must match this launch, its headers this machine."""
         if not security.tokens_match(self._token, token):
-            raise NotAllowed("Please open the app from the launcher.")
+            raise NotAllowed("Please open the app from the launcher (`uv run redflag-sim app`).")
         ok, reason = security.headers_ok(headers, self._port)
         if not ok:
             raise NotAllowed(f"This request did not come from the app on this computer ({reason}).")

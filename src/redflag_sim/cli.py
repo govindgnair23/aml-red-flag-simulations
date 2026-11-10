@@ -46,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "app":
         from redflag_sim.app.launcher import launch
 
-        launch(open_browser=not args.no_browser)
+        launch(open_browser=not args.no_browser, ask_key=True)
         return 0
     if args.command == "intake":
         return _intake(args)

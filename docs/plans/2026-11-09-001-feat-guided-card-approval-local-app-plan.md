@@ -46,7 +46,7 @@ See origin R2, R5, R16–R17 and R27–R37.
 - R33. OS-level sandbox before accepting user input
 - R34. 127.0.0.1, token, Origin/Host checks; server-side state machine
 - R35. API keys in the OS keychain; time and cost estimate before jobs
-- R36. A single launcher
+- R36. CLI launch only for v1 (`uv run redflag-sim app`)
 
 ## Scope Boundaries
 
@@ -443,28 +443,33 @@ Every page states what the user is deciding and what happens next. Plain languag
 
 **Verification:** Tests pass. A manual walk-through on both cards (`uv run redflag-sim app`) completes without touching files.
 
-- [x] **Unit 10: Launcher and packaging (macOS)** (verified locally with a real launch; a clean-account double-click test is pending with the user)
+- [x] **Unit 10: CLI launch (macOS)** (scope changed 2026-11-10: CLI launch only for v1; verified locally with a real launch)
 
-**Goal:** A non-technical user installs and starts the app with one launcher.
+**Goal:** The user starts the app with one command, `uv run redflag-sim app`, after a one-time `uv sync`.
 
 **Requirements:** R36
 
 **Dependencies:** Unit 9
 
 **Files:**
-- Modify: `src/redflag_sim/cli.py` (`redflag-sim app`: write the locked-down `.streamlit/config.toml`, start `streamlit run` on 127.0.0.1 at a free port, start the job worker, generate the launch token, open the browser at the tokenized URL)
-- Create: `packaging/macos/Redflag Sim.command` (bootstrap `uv` if missing, then `uv run redflag-sim app`)
-- Create: `docs/user_guide.md`
-- Test: `tests/app/test_launcher.py` (port selection, token URL, 127.0.0.1 bind)
+- Modify: `src/redflag_sim/cli.py` (`redflag-sim app`)
+- Create: `src/redflag_sim/app/launcher.py`. It writes the locked-down `.streamlit/config.toml`, asks for the API key on first use (hidden input, saved to the Keychain), recovers crashed jobs, starts the job worker and Streamlit on 127.0.0.1 at a free port with a launch token, and opens the tokenized URL in the default browser.
+- Create: `docs/user_guide.md`, which starts from the one command.
+- Test: `tests/app/test_launcher.py` (port selection, locked-down config, token URL, 127.0.0.1 bind, single instance, key prompt)
 
-**Approach:** Keep it simple: a double-clickable `.command` script plus a user guide. A signed `.app` bundle or installer is a follow-up once the flow has proven itself.
+**Approach:** CLI launch only. There is no double-click `.command` script, `.app` bundle or installer in v1 (see Decisions and deviations).
 
 **Test scenarios:**
 - The service binds only to 127.0.0.1
-- The opened URL carries the token, and requests without it are rejected
+- The opened URL carries the token, and sessions without it are rejected
 - A second launch while the app is running opens the existing instance instead of starting another
+- The first-run key prompt saves the key to the Keychain without printing it, and is skipped when a key exists, the input is empty or stdin is not a terminal
 
-**Verification:** On a clean macOS user account, double-clicking the launcher opens the app. The `docs/user_guide.md` walk-through works.
+**Verification:** On macOS, `uv sync` then `uv run redflag-sim app` opens the app, and the `docs/user_guide.md` walk-through works.
+
+## Decisions and deviations
+
+- **2026-11-10, Unit 10 scope (user decision): CLI launch only for v1.** The app starts only from the command line (`uv run redflag-sim app`). `packaging/macos/Redflag Sim.command` was removed, and no double-click, app-bundle or installer work is planned for v1. A first-run API key prompt in the launcher replaces "enter the key in Settings first". Requirement R36 is updated to match. Everything else in the plan is unchanged.
 
 ## System-Wide Impact
 
@@ -503,7 +508,7 @@ All ten units are implemented on `feat/local-app-guided-approval`, and `/ce:revi
   - regenerate both cards' parameterized positives and rerun Stage A with the sweep and checks;
   - the funnel detector is expected to fail over-citation and the `outflow_ratio` boundary until it cites only outflows. Whether c4 means all debits or only outflows of the deposited cash is a card-meaning question to confirm;
   - the FIN-2014-A005 intake run (`redflag-sim intake <pdf>`; the user will provide the PDF).
-- **Manual checks:** the Unit 9 walk-through on both cards, and the Unit 10 double-click test on a clean macOS account.
+- **Manual checks:** the Unit 9 walk-through on both cards, started with `uv run redflag-sim app`.
 - **Follow-ups found in review:**
   - a CLI for the app's non-approval actions (agent parity; approval stays human-only);
   - idempotent re-submission of a partly failed intake;

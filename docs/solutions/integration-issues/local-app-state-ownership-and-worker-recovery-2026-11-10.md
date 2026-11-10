@@ -36,11 +36,11 @@ The local app (Plan 2026-11-09-001, Units 8–10) runs Stage A in a worker proce
 
 ## 3. "Is it already running?" needs a lock, not a state file
 
-Single-instance detection read `<home>/app.json`, which is written only after Streamlit is healthy. Two quick double-clicks both saw "not running" and both started a worker. The launcher now holds `fcntl.flock(<home>/app.lock, LOCK_EX | LOCK_NB)` for its whole lifetime. A second launch that cannot take the lock waits for `app.json` and opens that URL. `flock` locks belong to the open file description, so a second launch in the same process (as in the tests) is refused correctly too.
+Single-instance detection read `<home>/app.json`, which is written only after Streamlit is healthy. Two quick launches both saw "not running" and both started a worker. The launcher now holds `fcntl.flock(<home>/app.lock, LOCK_EX | LOCK_NB)` for its whole lifetime. A second launch that cannot take the lock waits for `app.json` and opens that URL. `flock` locks belong to the open file description, so a second launch in the same process (as in the tests) is refused correctly too.
 
 ## 4. Closing the Terminal window is SIGHUP
 
-The `.command` launcher runs in Terminal. Closing the window sends SIGHUP, whose default action kills the launcher without running `finally:`. Streamlit and the worker are started with `start_new_session=True`, so they were orphaned. Install SIGHUP and SIGTERM handlers that raise `SystemExit` in the launcher (and the worker). This was verified by sending SIGHUP to a real launcher: both children exited.
+`redflag-sim app` runs in Terminal. Closing the window sends SIGHUP, whose default action kills the launcher without running `finally:`. Streamlit and the worker are started with `start_new_session=True`, so they were orphaned. Install SIGHUP and SIGTERM handlers that raise `SystemExit` in the launcher (and the worker). This was verified by sending SIGHUP to a real launcher: both children exited.
 
 ## 5. Session-scoped fixtures run before function-scoped env pins
 

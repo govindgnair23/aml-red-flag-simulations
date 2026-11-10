@@ -9,22 +9,36 @@ You never read or write code. Everything happens in your web browser, on your ow
 
 ## Before you start
 
-- A Mac (macOS).
-- An API key for the AI model your organization uses (for example OpenAI). You enter it once, in **Settings**; it is stored in your Mac's Keychain.
+- A Mac (macOS) with the project folder on it.
+- `uv`, the tool that manages Python for this project. If `uv --version` prints nothing in Terminal, install it once from <https://docs.astral.sh/uv/>.
+- An API key for the AI model your organization uses (for example OpenAI).
 - About 15 minutes per red flag, plus the time the automatic check takes.
 
 ## Starting the app
 
-1. Open the project folder in Finder, then the `packaging/macos` folder.
-2. Double-click **Redflag Sim.command**. The first time, macOS may ask whether to open it; choose **Open**.
-   - The first start installs what the app needs and can take a few minutes.
-3. Your browser opens the workbench. The Terminal window that appeared must stay open while you work; **closing it stops the app**.
+The app is started from Terminal with one command.
 
-If the browser says "Please open the app from the launcher", the page was opened some other way (for example from a bookmark). Double-click the launcher again. If the app is already running, the launcher reopens it instead of starting a second copy.
+**First time only**, in the project folder:
+
+```bash
+uv sync
+```
+
+**Every time:**
+
+```bash
+uv run redflag-sim app
+```
+
+1. The first time, Terminal asks for your API key. Paste it and press Enter. Nothing appears while you paste; that is normal. The key goes straight into your Mac's Keychain and is never shown again. Press Enter without a key to skip, and add it later under **Settings**.
+2. Your browser opens the workbench.
+3. Leave the Terminal window open while you work. To stop the app, press **Ctrl+C** in Terminal or close the window.
+
+If the browser says "Please open the app from the launcher", the page was opened some other way (for example from a bookmark). Run `uv run redflag-sim app` again. If the app is already running, the command reopens it instead of starting a second copy.
 
 ## Step by step
 
-1. **Settings**: paste your API key and click **Save**. The page then shows the key as *set*; it never shows the key itself. Optionally, enter the model's prices so that cost estimates can be shown.
+1. **Settings** (optional): replace your API key, choose another model, or enter the model's prices so that cost estimates can be shown. The page shows a key only as *set* or *not set*.
 2. **Add red flags**: paste the text of the red flags, or upload the advisory as a PDF, and click **Read**. The page shows how long it will take and roughly what it will cost.
 3. **Triage**: each red flag is listed with a decision and the reason for it:
    - *visible in transactions*;
