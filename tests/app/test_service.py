@@ -11,11 +11,8 @@ import pytest
 from redflag_sim.app import jobs
 from redflag_sim.app.service import NotAllowed, Session, list_approved_cards
 from redflag_sim.app.store import AppPaths
-from redflag_sim.stage_a.examples import POSITIVE
 
 from .conftest import (
-    CASH,
-    FIXTURES,
     HEADERS,
     TOKEN,
     ScriptedModel,
@@ -76,23 +73,6 @@ def test_end_to_end_paste_to_approval(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- refusals
-@pytest.fixture(scope="module")
-def reviewed_home(tmp_path_factory) -> Path:
-    """A home with the cash card past Stage A, waiting for behavior answers."""
-    home = tmp_path_factory.mktemp("reviewed") / "home"
-    service = make_service(home, ScriptedModel(replies=detector_replies()))
-    session = service.open_session(TOKEN, HEADERS)
-    source = tmp_path_factory.mktemp("src") / "rf_cash_structuring"
-    shutil.copytree(CASH, source)
-    shutil.copyfile(FIXTURES / "structuring_positive.py", source / "examples" / f"{POSITIVE}.py")
-    service.import_card(session, source)
-    service.confirm_meaning(session, "rf_cash_structuring")
-    service.start_stage_a(session, "rf_cash_structuring")
-    jobs.run_pending(service)
-    assert service.card_state("rf_cash_structuring") == "behavior_review"
-    return home
-
-
 @pytest.fixture
 def reviewed(reviewed_home, tmp_path):
     home = tmp_path / "home"

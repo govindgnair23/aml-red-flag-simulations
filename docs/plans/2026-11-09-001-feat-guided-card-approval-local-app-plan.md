@@ -409,7 +409,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** App tests pass. The service layer passes an end-to-end test with a fake author, with no UI involved: paste text → draft → meaning approved → Stage A → answers → approve.
 
-- [ ] **Unit 9: Local web app pages**
+- [x] **Unit 9: Local web app pages** (pages and AppTest tests landed; the manual walk-through is pending with the user)
 
 **Goal:** A non-technical user does the whole flow in the browser, with clear prompts and guidance.
 

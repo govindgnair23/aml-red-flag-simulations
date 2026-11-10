@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import keyring
@@ -11,9 +12,11 @@ from keyring.backend import KeyringBackend
 from langchain_core.messages import AIMessage
 from stage_a.fakes import ScriptedModel, write
 
+from redflag_sim.app import jobs
 from redflag_sim.app.service import Service
 from redflag_sim.app.store import AppPaths
 from redflag_sim.stage_a.backends import as_backend
+from redflag_sim.stage_a.examples import POSITIVE
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURES = REPO / "tests" / "stage_a" / "fixtures"
@@ -76,3 +79,20 @@ def intake_replies() -> list[AIMessage]:
         write("/card.yaml", yaml.safe_dump(card, sort_keys=False), "c1"),
         AIMessage(content="drafted"),
     ]
+
+
+@pytest.fixture(scope="session")
+def reviewed_home(tmp_path_factory) -> Path:
+    """A home with the cash card past Stage A, waiting for behavior answers."""
+    home = tmp_path_factory.mktemp("reviewed") / "home"
+    service = make_service(home, ScriptedModel(replies=detector_replies()))
+    session = service.open_session(TOKEN, HEADERS)
+    source = tmp_path_factory.mktemp("src") / "rf_cash_structuring"
+    shutil.copytree(CASH, source)
+    shutil.copyfile(FIXTURES / "structuring_positive.py", source / "examples" / f"{POSITIVE}.py")
+    service.import_card(session, source)
+    service.confirm_meaning(session, "rf_cash_structuring")
+    service.start_stage_a(session, "rf_cash_structuring")
+    jobs.run_pending(service)
+    assert service.card_state("rf_cash_structuring") == "behavior_review"
+    return home

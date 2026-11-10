@@ -1,0 +1,149 @@
+"""Streamlit pages with AppTest: the token gate, each step's page, highlighting, approval, no leaks."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from redflag_sim.app.ui import common
+
+from .conftest import HEADERS, REPO, TOKEN, make_service
+
+HOME = Path(common.__file__).with_name("Home.py")
+CARD = "rf_cash_structuring"
+PAGES = ["home", "add", "triage", "meaning", "check", "behavior", "edge", "approve", "technical", "settings"]
+
+
+@pytest.fixture
+def ui(reviewed_home, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    shutil.copytree(reviewed_home, home)
+    service = make_service(home)
+    monkeypatch.setattr(common, "SERVICE_OVERRIDE", service)
+    monkeypatch.setattr(common, "HEADERS_OVERRIDE", HEADERS)
+    session = service.open_session(TOKEN, HEADERS)
+    # A second card, still a draft, for the draft-state pages.
+    service.import_card(session, REPO / "cards" / "rf_funnel_account")
+    return service, session
+
+
+def _app(page: str = "home", card: str | None = CARD, token: str | None = TOKEN) -> AppTest:
+    at = AppTest.from_file(str(HOME), default_timeout=60)
+    if token is not None:
+        at.query_params["token"] = token
+    if card is not None:
+        at.session_state["card_id"] = card
+    at.run()
+    if page != "home":
+        at.switch_page(f"pages/{page}.py").run()
+    assert not at.exception, at.exception
+    return at
+
+
+def _text(at: AppTest) -> str:
+    parts = [e.value for kind in ("markdown", "caption", "info", "warning", "success", "error", "title", "text",
+                                  "subheader", "header")
+             for e in getattr(at, kind)]
+    parts += [str(e.value) for e in at.code]
+    return "\n".join(str(p) for p in parts)
+
+
+def test_without_the_launch_token_only_the_launcher_message_shows(ui) -> None:
+    for token in (None, "wrong"):
+        at = AppTest.from_file(str(HOME), default_timeout=60)
+        if token:
+            at.query_params["token"] = token
+        at.run()
+
+        assert "open the app from the launcher" in _text(at)
+        assert "Your red flags" not in _text(at)
+
+
+def test_home_lists_cards_and_explains_the_steps(ui) -> None:
+    at = _app()
+
+    text = _text(at)
+    assert "Your red flags" in text and CARD in text and "rf_funnel_account" in text
+    assert "Ready for your review" in text and "Draft: check what it means" in text
+    assert "You never need to read code" in text
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_every_page_says_what_is_decided_and_renders(ui, page: str) -> None:
+    at = _app(page)
+
+    assert at.title, page
+    if page in ("add", "triage", "meaning", "check", "behavior", "edge", "approve"):
+        assert "What you are" in _text(at), page
+
+
+def test_meaning_page_for_a_draft_shows_editable_numbers_and_confirm(ui) -> None:
+    service, _ = ui
+    at = _app("meaning", card="rf_funnel_account")
+
+    assert len(at.number_input) >= 5
+    assert "different states" in _text(at)
+    confirm = next(b for b in at.button if "confirm" in b.label)
+    confirm.click().run()
+
+    assert service.card_state("rf_funnel_account") == "meaning_approved"
+
+
+def test_pages_for_other_states_point_to_the_right_step(ui) -> None:
+    at = _app("check", card=CARD)  # behavior_review: the check already passed
+    assert "Ready for your review" in _text(at)
+    assert any("Review examples" in link.label for link in at.get("page_link"))
+
+    at = _app("behavior", card="rf_funnel_account")  # draft
+    assert any("Meaning" in link.label for link in at.get("page_link"))
+
+
+def test_highlighted_rows_match_the_deciding_transactions(ui) -> None:
+    service, _ = ui
+    at = _app("behavior")
+
+    scenarios = service.scenarios(CARD)
+    frames = at.dataframe
+    assert len(frames) == len(scenarios)
+    for frame, scenario in zip(frames, scenarios, strict=True):
+        df = frame.value.data if hasattr(frame.value, "data") else frame.value
+        assert (df["Deciding"] == "★").sum() == len(scenario.deciding_ids)
+        assert "txn_id" not in df.columns
+
+
+def test_approve_button_only_when_the_state_machine_allows(ui) -> None:
+    service, session = ui
+    at = _app("approve")
+    assert not [b for b in at.button if b.label == "Approve this red flag"]
+    assert "Not ready yet" in _text(at)
+
+    for s in service.scenarios(CARD):
+        service.answer_scenario(session, CARD, s.id, "agree")
+    for q in service.questions(CARD):
+        service.exclude_edge(session, CARD, q.id)
+    at = _app("approve")
+    [button] = [b for b in at.button if b.label == "Approve this red flag"]
+    button.click().run()
+
+    assert service.card_state(CARD) == "approved"
+    assert "Approved by" in _text(at)
+
+
+def test_no_page_leaks_keys_sql_or_evidence(ui) -> None:
+    service, session = ui
+    secret = "sk-test-secret-value-1234567890"
+    service.set_api_key(session, "openai", secret)
+    sql = service.detector_sql(CARD)
+    assert sql
+
+    for page in PAGES:
+        at = _app(page)
+        text = _text(at) + "".join(str(e.value) for e in at.text_input)
+        assert secret not in text, page
+        if page != "technical":
+            assert "SELECT" not in text and sql[:40] not in text, page
+        assert "evidence.csv" not in text and "answer/" not in text, page
+    assert sql.strip()[:40] in _text(_app("technical"))
