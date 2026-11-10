@@ -372,7 +372,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** Offline tests pass. A live opt-in run on FinCEN FIN-2014-A005 gives a funnel card whose parameters match the hand-written card in substance.
 
-- [ ] **Unit 8: Workflow service, jobs and audit (headless API)**
+- [x] **Unit 8: Workflow service, jobs and audit (headless API)**
 
 **Goal:** A local service that owns state, runs jobs, enforces the order of steps, and records approvals.
 

@@ -1,0 +1,78 @@
+"""App test helpers: an in-memory keychain, scripted authors, a service bound to a temp home."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import keyring
+import pytest
+import yaml
+from keyring.backend import KeyringBackend
+from langchain_core.messages import AIMessage
+from stage_a.fakes import ScriptedModel, write
+
+from redflag_sim.app.service import Service
+from redflag_sim.app.store import AppPaths
+from redflag_sim.stage_a.backends import as_backend
+
+REPO = Path(__file__).resolve().parents[2]
+FIXTURES = REPO / "tests" / "stage_a" / "fixtures"
+CASH = REPO / "cards" / "rf_cash_structuring"
+TOKEN = "launch-token-for-tests"
+PORT = 8765
+HEADERS = {"Host": f"127.0.0.1:{PORT}", "Origin": f"http://127.0.0.1:{PORT}"}
+
+
+class MemoryKeyring(KeyringBackend):
+    priority = 1
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.store: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service, username):
+        return self.store.get((service, username))
+
+    def set_password(self, service, username, password):
+        self.store[(service, username)] = password
+
+    def delete_password(self, service, username):
+        self.store.pop((service, username), None)
+
+
+@pytest.fixture(autouse=True)
+def memory_keyring():
+    """Never touch the real macOS Keychain in tests."""
+    previous = keyring.get_keyring()
+    backend = MemoryKeyring()
+    keyring.set_keyring(backend)
+    yield backend
+    keyring.set_keyring(previous)
+
+
+def make_service(home: Path, model: ScriptedModel | None = None) -> Service:
+    factory = (lambda: as_backend(model)) if model is not None else None
+    return Service(AppPaths(home), token=TOKEN, port=PORT, author_factory=factory)
+
+
+def detector_replies(sql: Path = FIXTURES / "structuring_calendar.sql", n: int = 1) -> list[AIMessage]:
+    return [write("/detector.sql", sql.read_text(), f"d{n}"), AIMessage(content="done")]
+
+
+def example_replies() -> list[AIMessage]:
+    files = {"positive": FIXTURES / "structuring_positive.py"}
+    files |= {f"near_miss_c{i}": CASH / "examples" / f"near_miss_c{i}.py" for i in range(1, 5)}
+    return [write(f"/examples/{name}.py", path.read_text(), f"x{name}") for name, path in files.items()] + [
+        AIMessage(content="examples written")
+    ]
+
+
+def intake_replies() -> list[AIMessage]:
+    card = yaml.safe_load((CASH / "card.yaml").read_text())
+    return [
+        AIMessage(content='```json\n{"red_flags": [{"text": "Several cash deposits just under $10,000 '
+                          'within a few days.", "citation": "paragraph 1"}]}\n```'),
+        write("/triage.json", '{"class": "transactions", "reason": "Visible in cash deposits."}', "t1"),
+        write("/card.yaml", yaml.safe_dump(card, sort_keys=False), "c1"),
+        AIMessage(content="drafted"),
+    ]

@@ -24,7 +24,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
@@ -161,6 +161,8 @@ class CodexBackend:
 class DeepAgentsBackend:
     model: BaseChatModel
     spec: str | None = None
+    #: Tokens used by every run of this backend so far (from the models' usage metadata).
+    usage: dict[str, int] = field(default_factory=lambda: {"input_tokens": 0, "output_tokens": 0})
 
     @property
     def label(self) -> str:
@@ -213,6 +215,10 @@ class DeepAgentsBackend:
             {"messages": [{"role": "user", "content": message}]},
             config={"recursion_limit": AGENT_RECURSION_LIMIT},
         )
+        for reply in state["messages"]:
+            meta = getattr(reply, "usage_metadata", None) or {}
+            for key in self.usage:
+                self.usage[key] += int(meta.get(key) or 0)
         return state["messages"][-1].text
 
 

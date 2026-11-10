@@ -60,7 +60,7 @@ from redflag_sim.stage_a.tools import DETECTOR_FILE, background_worlds
 
 DETECTOR_ATTEMPTS = 3
 EXAMPLE_ATTEMPTS = 2
-RUNNABLE_STATUSES = ("conditions_approved", "needs_attention")
+RUNNABLE_STATUSES = ("conditions_approved", "meaning_approved", "needs_attention")
 #: Marks a directory as Stage A scratch space, so a rerun may delete it.
 WORK_MARKER = ".redflag-stage-a-work"
 
@@ -335,6 +335,7 @@ def run_stage_a(
     reuse_examples: bool = False,
     model_label: str | None = None,
     sweep: bool = True,
+    passed_status: str = "conditions_approved",
 ) -> StageAResult:
     """Run Stage A for one card.
 
@@ -349,6 +350,8 @@ def run_stage_a(
     When the examples still have problems, the card's examples and detector are
     kept and only status (needs_attention) and review.md change.
     ``sweep=False`` skips the variant sweep (developer use with non-parameterized examples).
+    ``passed_status`` is the status written when Stage A passes (the app uses
+    ``behavior_review``; the developer CLI keeps ``conditions_approved``).
     """
     if detector_attempts < 1 or example_attempts < 1:
         raise StageAError("detector_attempts and example_attempts must be at least 1")
@@ -379,7 +382,7 @@ def run_stage_a(
     if result.passed:
         result.scenarios = select_scenarios(card, result)
         result.questions = edge_questions(card, result.sweep)
-    status = "conditions_approved" if result.passed else "needs_attention"
+    status = passed_status if result.passed else "needs_attention"
     if status != card.status:
         result.card = set_status(card_dir, status)
     write_review(result, card_dir / "review.md")

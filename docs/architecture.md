@@ -207,6 +207,26 @@ export(world, out_dir)   # redflag_sim.world.export
 - **Failure feedback** to the detector author is the example name, expected vs actual outcome, the condition the near-miss targets and an error message if there was one. It never includes example contents.
 - `review.md` lists the conditions, a pass/fail table, each near-miss's transaction diff against the positive (which should be confined to the intervention window), the detector source and the attempt history.
 
+## Local app (R27, R30, R34, R35)
+
+The primary surface for non-technical users. Streamlit pages call a plain-Python service layer, `redflag_sim.app.service.Service`, in-process; there is no HTTP API in v1.
+
+- **Storage.** Card content lives in `<home>/workspace/cards/<id>/` (`card.yaml`, examples, `detector.sql`, `review.md`). Workflow state lives in `<home>/app.sqlite`: cards (state, versions, detector hash at the Stage A pass and at approval), submissions, intake items, jobs, Stage A summaries per card version, answers per card version, audit, settings. `home` is the platform data dir (`~/Library/Application Support/redflag-sim`, or `REDFLAG_SIM_APP_HOME`); the OS sandbox denies it to model-written code.
+- **State machine (`app.state`)** is the only writer of a card's state, and the `status:` line in `card.yaml` mirrors it:
+
+  ```
+  draft ──confirm_meaning──► meaning_approved ──stage_a_passed──► behavior_review ──approve──► approved
+                                │ stage_a_failed → needs_attention (rerun allowed)
+  any edit after draft (parameter, edge answer, user example, range change) → meaning_approved, version + 1
+  ```
+  `run_stage_a(..., passed_status="behavior_review")` is used by the app. The developer CLI still writes `conditions_approved`.
+- **Approval** exists only as `service.approve(session, card_id)`, called by the Streamlit Approve button. `session` must come from `open_session(token, headers)` on the same service instance: the launch token must match (constant time), and `Host`/`Origin` must name 127.0.0.1 or localhost on the app's port. Approval is refused while a job runs, unless Stage A passed on the current version, if `detector.sql` changed since that pass, while any scenario is unanswered or "not sure", and while any edge question is unresolved. It writes an audit record: card version, detector SHA-256, answers, sweep and check summaries, model, OS user, time.
+- **Run guard.** `service.list_approved_cards()` (for Stage B) returns only approved cards whose `card.yaml` version is the approved version and whose `detector.sql` hash still matches the approved hash.
+- **Jobs (`app.jobs`).** Intake, re-authoring after a triage override, and Stage A run as jobs. A separate worker process (`python -m redflag_sim.app.worker`) runs one job at a time, writes progress to SQLite and records token usage. At start, jobs left `running` are marked failed. Card directories are untouched by a dead job. Jobs set `REDFLAG_SIM_UNTRUSTED=1`, so the sandbox runner refuses guard mode. Card edits are refused while a job for that card is queued or running. Examples are reused unless a parameter value changed since the last check.
+- **Keys (`app.keys`)** live in the macOS Keychain via `keyring` (service `redflag-sim`, one entry per provider env var). The app can only set or replace them and ask whether one is set. They go into the worker's environment only; they never appear in pages, settings views, logs or the database.
+- **Estimates (`app.estimate`)** are shown before each job: tokens from earlier runs of that kind and model (else conservative defaults), times the user-editable price table. With no price the cost is "unknown"; it is never guessed.
+- **Evidence pack (`app.evidence_pack`):** a zip of card.yaml, detector.sql, its SHA-256, the Stage A summary (sweep, checks, scenarios, questions), answers, audit and review.md.
+
 ## Sandbox (R33)
 
 `redflag_sim.sandbox.run_script` runs every model-written script and detector as `python -I` in a fresh run root, with a minimal environment (no API keys) and the import guard. On macOS it runs under `sandbox-exec` with a profile generated per run (`sandbox.seatbelt.profile`):
