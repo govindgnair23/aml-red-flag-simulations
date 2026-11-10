@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 import tomllib
 import urllib.request
 from pathlib import Path
@@ -57,6 +58,11 @@ def test_real_launch_binds_only_localhost_and_second_launch_reuses_it(tmp_path: 
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/_stcore/health", timeout=5) as r:
             assert r.status == 200
         assert (paths.home / ".streamlit" / "config.toml").is_file()
+        log = paths.home / launcher.LOG_DIR / launcher.LOG_FILE
+        deadline = time.time() + 10
+        while "[streamlit]" not in log.read_text() and time.time() < deadline:
+            time.sleep(0.2)
+        assert "[streamlit]" in log.read_text()  # page errors' tracebacks land here
 
         again = launcher.launch(open_browser=False, block=False, paths=paths)
 
@@ -96,3 +102,20 @@ def test_key_prompt_is_skipped_when_not_interactive_or_empty(
     assert "Settings" in capsys.readouterr().out
     assert launcher.ask_for_key(paths, prompt=lambda _: "   ", interactive=True) is None
     assert memory_keyring.store == {}
+
+
+def test_app_log_keeps_the_previous_launch_and_copies_lines(tmp_path: Path, capsys) -> None:
+    first = launcher.AppLog(tmp_path)
+    first.write("streamlit", "first launch\n")
+    first.close()
+    first.write("worker", "after close is ignored\n")
+
+    second = launcher.AppLog(tmp_path)
+    second.write("worker", "Traceback (most recent call last): ...\n")
+    second.close()
+
+    logs = tmp_path / launcher.LOG_DIR
+    assert (logs / "app.log.1").read_text() == "[streamlit] first launch\n"
+    assert (logs / "app.log").read_text() == "[worker] Traceback (most recent call last): ...\n"
+    assert oct(logs.stat().st_mode & 0o777) == "0o700"
+    assert "first launch" in capsys.readouterr().err

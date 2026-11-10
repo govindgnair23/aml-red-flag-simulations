@@ -180,11 +180,16 @@ def worker_main(home: Path, *, poll: float = 1.0, parent: int | None = None) -> 
             backoff = min(backoff * 2, 30.0)
 
 
-def start_worker(home: Path, env: dict[str, str]) -> subprocess.Popen:
-    """Start the worker as a child process with ``env`` (model keys) added to its environment."""
+def start_worker(home: Path, env: dict[str, str], *, capture: bool = False) -> subprocess.Popen:
+    """Start the worker as a child process with ``env`` (model keys) added to its environment.
+
+    ``capture`` pipes its output (stdout and stderr together) for the launcher's log.
+    """
     return subprocess.Popen(
         [sys.executable, "-m", "redflag_sim.app.worker", "--home", str(home), "--parent", str(os.getpid())],
         env={**os.environ, **env, UNTRUSTED_ENV: "1"},
         stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.STDOUT if capture else None,
         start_new_session=True,
     )

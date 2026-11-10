@@ -24,6 +24,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import webbrowser
@@ -38,6 +39,8 @@ HOST = "127.0.0.1"
 MAX_UPLOAD_MB = 25
 HOME_PAGE = Path(__file__).with_name("ui") / "Home.py"
 STATE_FILE = "app.json"
+LOG_DIR = "logs"
+LOG_FILE = "app.log"
 LOCK_FILE = "app.lock"
 
 CONFIG = """# Written by `redflag-sim app` at every launch. Do not edit; it is replaced.
@@ -69,6 +72,7 @@ class Instance:
     worker: subprocess.Popen | None = None
     #: Held (flock) for the instance's lifetime, so only one launcher runs per data directory.
     lock: IO[str] | None = field(default=None, repr=False)
+    log: AppLog | None = field(default=None, repr=False)
 
     def stop(self) -> None:
         for proc in (self.streamlit, self.worker):
@@ -77,6 +81,9 @@ class Instance:
         if self.lock is not None:
             self.lock.close()
             self.lock = None
+        if self.log is not None:
+            self.log.close()
+            self.log = None
 
 
 def _terminate(proc: subprocess.Popen) -> None:
@@ -103,6 +110,44 @@ def _acquire_lock(home: Path) -> IO[str] | None:
         handle.close()
         return None
     return handle
+
+
+class AppLog:
+    """Copies the app's process output to the Terminal and to ``<home>/logs/app.log``.
+
+    The pages hide error details (``showErrorDetails = "none"``), so this file is where a
+    page error's traceback can be found. The previous launch's log is kept as ``app.log.1``.
+    """
+
+    def __init__(self, home: Path) -> None:
+        directory = home / LOG_DIR
+        directory.mkdir(parents=True, exist_ok=True)
+        directory.chmod(0o700)
+        self.path = directory / LOG_FILE
+        if self.path.exists():
+            self.path.replace(directory / f"{LOG_FILE}.1")
+        self._file = self.path.open("a", encoding="utf-8", buffering=1)
+        self._lock = threading.Lock()
+
+    def write(self, source: str, line: str) -> None:
+        with self._lock:
+            sys.stderr.write(line)
+            if not self._file.closed:  # output can still arrive while the app shuts down
+                self._file.write(f"[{source}] {line}")
+
+    def follow(self, source: str, proc: subprocess.Popen) -> None:
+        """Copy a child's piped output line by line, in a background thread."""
+
+        def pump() -> None:
+            assert proc.stdout is not None
+            for raw in iter(proc.stdout.readline, b""):
+                self.write(source, raw.decode("utf-8", errors="replace"))
+
+        threading.Thread(target=pump, name=f"log-{source}", daemon=True).start()
+
+    def close(self) -> None:
+        with self._lock:
+            self._file.close()
 
 
 def free_port() -> int:
@@ -226,13 +271,17 @@ def launch(*, open_browser: bool = True, block: bool = True, paths: AppPaths | N
 
     Service(paths).recover_jobs()
     worker_env = keys.worker_env()
-    worker = jobs.start_worker(paths.home, worker_env)
+    log = AppLog(paths.home)
+    worker = jobs.start_worker(paths.home, worker_env, capture=True)
+    log.follow("worker", worker)
     env = {**os.environ, security.TOKEN_ENV: token, security.PORT_ENV: str(port), HOME_ENV: str(paths.home)}
     for name in keys.PROVIDERS.values():
         env.pop(name, None)  # the pages never need model keys
     streamlit = subprocess.Popen(streamlit_command(port), cwd=paths.home, env=env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=True)
-    instance = Instance(url, streamlit, worker, lock)
+    log.follow("streamlit", streamlit)
+    instance = Instance(url, streamlit, worker, lock, log)
     deadline = time.time() + startup_timeout
     while not _healthy(port):
         if streamlit.poll() is not None or time.time() > deadline:
@@ -243,6 +292,7 @@ def launch(*, open_browser: bool = True, block: bool = True, paths: AppPaths | N
     if open_browser:
         webbrowser.open(url)
     print(f"Red flag workbench is running at http://{HOST}:{port}/ (press Ctrl+C here to stop it).")
+    print(f"Log: {log.path}")
     if not block:
         return instance
 
@@ -256,7 +306,8 @@ def launch(*, open_browser: bool = True, block: bool = True, paths: AppPaths | N
             if instance.worker is not None and instance.worker.poll() is not None:
                 print("The job worker stopped; restarting it.", file=sys.stderr)
                 Service(paths).recover_jobs()
-                instance.worker = jobs.start_worker(paths.home, worker_env)
+                instance.worker = jobs.start_worker(paths.home, worker_env, capture=True)
+                log.follow("worker", instance.worker)
             time.sleep(1.0)
     except KeyboardInterrupt:
         pass

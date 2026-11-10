@@ -230,6 +230,7 @@ The primary surface for non-technical users. Streamlit pages call a plain-Python
   2. writes `<home>/.streamlit/config.toml`, and passes the same flags on the command line: address 127.0.0.1, headless, `enableXsrfProtection` and `enableCORS` on, `browser.gatherUsageStats = false`, 25 MB uploads, no file watcher, no error details;
   3. recovers crashed jobs, then starts the worker with the Keychain keys;
   4. starts Streamlit with the token, port and home in its environment (but no model keys);
+     Streamlit's and the worker's output (including page tracebacks, which the pages hide) goes both to the Terminal and to `<home>/logs/app.log` (0700 directory; the previous launch is kept as `app.log.1`);
   5. opens `http://127.0.0.1:<port>/?token=<token>`.
 
   An exclusive lock on `<home>/app.lock`, held for the launcher's lifetime, makes the app single-instance: a second launch waits for the first one's URL and opens it. The token stays in the address bar across pages, so a reload keeps the session. SIGHUP (closing the Terminal window) and SIGTERM stop Streamlit and the worker.

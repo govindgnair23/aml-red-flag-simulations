@@ -70,3 +70,4 @@ On **Home**, open *Try it with the two example red flags* and click **Load the e
 - **Nothing leaves your Mac except what is sent to the AI model.** The app listens only on your own computer. It sends no usage statistics, and code written by the AI runs in a macOS sandbox without network access.
 - **Technical details** shows the detector and the full test table. It is for specialists; you do not need it to approve.
 - **If a check fails or the app stops**, nothing is lost. Start the check again from **Run the check**.
+- **If a page says "This app has encountered an error"**, the details are not shown on the page (they can contain your data). They are written to `~/Library/Application Support/redflag-sim/logs/app.log` (the previous run's log is `app.log.1`). Send that file, or the last lines of the Terminal window, to whoever supports the app.
