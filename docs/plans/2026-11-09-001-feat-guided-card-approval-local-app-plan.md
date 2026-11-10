@@ -83,14 +83,22 @@ See origin R2, R5, R16–R17 and R27–R37.
 
 ## Key Technical Decisions
 
-- **The local app is a FastAPI service with server-rendered pages (Jinja2 + htmx).** There's no Node toolchain to package, and every interaction is a form or a table. CopilotKit can sit on the same JSON API later.
+- **The UI is Streamlit; the logic lives in a plain-Python service layer (decided 2026-11-09).** Streamlit is the user's usual tool. It's Python-only (no Node toolchain to package), and every interaction is a form or a table. The state machine, store, jobs and approval logic live in `app/service.py` and are UI-independent. Streamlit calls them in-process. No HTTP API in v1. A FastAPI layer over the same service is added only when the MCP adapter or CopilotKit needs one.
+- **Streamlit is configured locked down** (`.streamlit/config.toml` written by the launcher):
+  - `server.address = "127.0.0.1"`, `server.headless = true`
+  - `server.enableXsrfProtection = true`, `server.enableCORS = true`
+  - `browser.gatherUsageStats = false`: no telemetry leaves the machine, which matters for institution data
+  - `server.maxUploadSize` capped
+
+  A per-launch token is passed in the opened URL and checked once per browser session (`st.query_params`). Sessions without it see only a "please open the app from the launcher" page.
 - **The workflow state lives in SQLite under the platform data directory** (`platformdirs`). Tables cover cards (state, version), jobs, answers and audit. Card content stays in `cards/<id>/card.yaml` in an app-managed workspace. The state machine is the only writer of status, and the `status:` line in YAML becomes a mirror written on approval.
-- **Jobs run in a separate worker process** started by the app, one job at a time. Progress goes to SQLite, and pages poll it with htmx. If a job dies with the app, it's marked failed on restart and the card directory is untouched, as `run_stage_a` already guarantees.
+- **Jobs run in a separate worker process** started by the app, one job at a time. Progress goes to SQLite, and pages poll it with `st.fragment(run_every=...)`. If a job dies with the app, it's marked failed on restart and the card directory is untouched, as `run_stage_a` already guarantees.
 - **The expected verdict comes from the parameters.** Each condition carries typed parameters (`comparison`, `value`, `unit`, `semantics`). Each variation dimension names the parameter it varies (`param: c3.min_count`). A variant's expected verdict is the conjunction of every condition's parameter predicate evaluated on the variant's realized settings. No LLM is involved in the oracle.
 - **Examples are parameterized.** The example protocol becomes `build(settings: dict | None = None) -> World`. The positive declares default settings, and the world records the realized settings of each tagged intervention. The sweep replays `build(variant_settings)` with the same seed, so named draws keep everything else identical.
 - **macOS sandbox is Seatbelt via `sandbox-exec`** with a generated profile: deny network, allow writes only to the job workspace, allow reads only of the workspace, the package, the virtual environment and base Python. It's applied by the sandbox runner to every model-written script and detector. If `sandbox-exec` is unavailable, untrusted-input mode refuses to run (fail closed). `sandbox-exec` is deprecated, but it's what Codex and others still use; record that risk.
 - **Keys are stored with `keyring`** (macOS Keychain). The app reads them at job start and passes them to the worker's environment only. They never go to pages, API responses or logs.
-- **New dependencies:** `fastapi`, `uvicorn`, `jinja2`, `python-multipart`, `keyring`, `platformdirs`, `pypdf`.
+- **New dependencies:** `streamlit`, `keyring`, `platformdirs`, `pypdf`.
+- **The sandbox is pluggable behind the existing runner** (`REDFLAG_SIM_SANDBOX=seatbelt|guard`, later `srt` or `container`). Seatbelt is the macOS v1 default because it needs nothing installed. Cloud sandbox providers (E2B, Modal, Daytona, Runloop, LangSmith, …) are ruled out: institution data would leave the machine, and every user would need an account.
 
 ## Open Questions
 
@@ -112,7 +120,7 @@ See origin R2, R5, R16–R17 and R27–R37.
 > *Directional guidance for review, not implementation specification.*
 
 ```
-Browser (127.0.0.1, token)            redflag-sim app (FastAPI)                 Worker process
+Browser (127.0.0.1, token)            Streamlit app → app/service.py            Worker process
 ──────────────────────────            ─────────────────────────                 ──────────────
 Paste / upload  ───────────────────►  POST /intake  → job: card_author+triage ─► intake.author_cards (sandboxed tools)
 Triage page     ◄──────────────────   draft cards + triage reasons
@@ -376,15 +384,15 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 - Create: `src/redflag_sim/app/store.py` (SQLite: cards, versions, jobs, answers, audit)
 - Create: `src/redflag_sim/app/state.py` (state machine)
 - Create: `src/redflag_sim/app/jobs.py` (worker process, progress, crash recovery)
-- Create: `src/redflag_sim/app/api.py` (FastAPI JSON endpoints)
-- Create: `src/redflag_sim/app/security.py` (token, Origin/Host checks, CSRF)
+- Create: `src/redflag_sim/app/service.py` (the UI-independent operations the pages call: submit text, edit parameters, start a job, answer, approve, export)
+- Create: `src/redflag_sim/app/security.py` (launch token generation and checking)
 - Create: `src/redflag_sim/app/keys.py` (`keyring`)
 - Create: `src/redflag_sim/app/estimate.py` (time and cost)
 - Create: `src/redflag_sim/app/evidence_pack.py`
-- Test: `tests/app/test_state.py`, `test_jobs.py`, `test_api.py`, `test_security.py`, `test_estimate.py`, `test_evidence_pack.py`
+- Test: `tests/app/test_state.py`, `test_jobs.py`, `test_service.py`, `test_security.py`, `test_estimate.py`, `test_evidence_pack.py`
 
 **Approach:**
-- **State machine:** as in the High-Level Technical Design. The only path to `approved` is `POST /cards/{id}/approve` with a valid session token and CSRF token. It refuses while blocking "Not sure" answers remain or Stage A hasn't passed on the current version. It writes an audit row: card version, detector SHA-256, answers, sweep summary, timestamp, OS username.
+- **State machine:** as in the High-Level Technical Design. The only path to `approved` is `service.approve(card_id, session)`, which requires a session that passed the launch-token check (only the Streamlit Approve button calls it). It refuses while blocking "Not sure" answers remain or Stage A hasn't passed on the current version. It writes an audit row: card version, detector SHA-256, answers, sweep summary, timestamp, OS username.
 - **Run guard:** an API used by Stage B (`list_approved_cards`) returns only approved cards whose `detector.sql` hash still matches.
 - **Jobs:** one worker process at a time; a progress table; on startup, jobs left `running` are marked `failed`.
 - **Estimate:** shown before any job, from the price table times measured or default token counts. Each finished run records its actual token usage to refine the estimate.
@@ -399,7 +407,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 - The API never returns a key value; set-key followed by get-settings shows only "set"
 - The evidence pack contains a hash that matches the detector file
 
-**Verification:** App tests pass. The API runs headless (`uvicorn`) and passes an end-to-end test with a fake author: paste text → draft → meaning approved → Stage A → answers → approve.
+**Verification:** App tests pass. The service layer passes an end-to-end test with a fake author, with no UI involved: paste text → draft → meaning approved → Stage A → answers → approve.
 
 - [ ] **Unit 9: Local web app pages**
 
@@ -410,10 +418,8 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 **Dependencies:** Unit 8
 
 **Files:**
-- Create: `src/redflag_sim/app/web.py` (routes)
-- Create: `src/redflag_sim/app/templates/*.html` (Jinja2 + htmx)
-- Create: `src/redflag_sim/app/static/` (CSS)
-- Test: `tests/app/test_web.py` (FastAPI TestClient: pages render, forms post, guidance text present)
+- Create: `src/redflag_sim/app/ui/Home.py` and `src/redflag_sim/app/ui/pages/*.py` (Streamlit multipage app)
+- Test: `tests/app/test_ui.py` (`streamlit.testing.v1.AppTest`: pages render, widgets drive the service, guidance text present)
 
 **Approach:** Pages:
 1. **Home:** the red flags and their states.
@@ -446,7 +452,7 @@ Every page states what the user is deciding and what happens next. Plain languag
 **Dependencies:** Unit 9
 
 **Files:**
-- Modify: `src/redflag_sim/cli.py` (`redflag-sim app`: start the service on 127.0.0.1 at a free port, generate the session token, open the browser at the tokenized URL)
+- Modify: `src/redflag_sim/cli.py` (`redflag-sim app`: write the locked-down `.streamlit/config.toml`, start `streamlit run` on 127.0.0.1 at a free port, start the job worker, generate the launch token, open the browser at the tokenized URL)
 - Create: `packaging/macos/Redflag Sim.command` (bootstrap `uv` if missing, then `uv run redflag-sim app`)
 - Create: `docs/user_guide.md`
 - Test: `tests/app/test_launcher.py` (port selection, token URL, 127.0.0.1 bind)
