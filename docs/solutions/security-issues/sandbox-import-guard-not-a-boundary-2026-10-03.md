@@ -7,7 +7,8 @@ component: tooling
 root_cause: missing_permission
 resolution_type: code_fix
 severity: high
-tags: [sandbox, detector-isolation, duckdb, stage-a, answer-key]
+tags: [sandbox, detector-isolation, duckdb, stage-a, answer-key, seatbelt, sandbox-exec, macos]
+last_updated: 2026-11-09
 ---
 
 # Import-guard sandbox does not isolate Python detectors from the answer key
@@ -48,9 +49,27 @@ Stage A accepts **SQL detectors only** (`authors.DETECTOR_FILE = "detector.sql"`
 
 All SQL runs through the one connection whose external access is disabled and locked, and a SQL detector cannot open a second connection or run Python.
 
+## Update 2026-11-09: the OS boundary exists (macOS Seatbelt)
+
+`sandbox/seatbelt.py` generates a profile per run. `run_script` wraps the child as `sandbox-exec -p <profile> python -I boot.py`, with the import guard kept as a second layer (Plan 2026-11-09-001, Unit 6). Things learned while building it:
+
+- **Seatbelt matches resolved paths.** A deny on `$(mktemp -d)` (`/var/folders/...`) silently did nothing, because the kernel sees `/private/var/folders/...`. Always `os.path.realpath` every path in the profile.
+- **The last matching rule wins.** Write the profile as `(allow default)`, then denies (network, all writes, reads under `$HOME` and the temp dir), then specific allows (run root, venv, base Python, package). An allow placed *before* the broader deny was overridden.
+- **Python needs more than the package subpath.** The import system lists each `sys.path` entry, so the package's parent (`src/` for an editable install) needs a `file-read*` literal. Path lookups also stat every parent directory, so parents get `file-read-metadata` only.
+- **Nested `sandbox-exec` works.** It ran inside another `sandbox-exec`, so Codex-run tools (already under Codex's Seatbelt profile) can still wrap their own subprocesses.
+- **Fail closed, in code.** `check_sandbox()` runs before the run root is even created. It raises `SandboxUnavailable` when `sandbox-exec` is missing or can't apply a trivial profile, or when `REDFLAG_SIM_SANDBOX=guard` is combined with `REDFLAG_SIM_UNTRUSTED=1` (set by the app worker).
+- **The guard really isn't a boundary.** The probe test run once in `guard` mode left `~/redflag-sandbox-probe.txt` in the home directory; under Seatbelt the same write is `PermissionError`. Tests about the OS layer pin `REDFLAG_SIM_SANDBOX=seatbelt` themselves, so a developer's guard-mode shell can't silently weaken them, and they delete that file before asserting.
+
+Verified by `tests/sandbox/test_os_sandbox.py`:
+
+- no TCP connect and no DNS
+- denied: another card's `detector.sql`, repo files, another run's `evidence.csv` in the temp dir, writes outside the run or under `$HOME`
+- DuckDB detectors still run
+- fails closed when `sandbox-exec` is missing
+
 ## Prevention
 
-- Before re-enabling Python or networkx detectors (or running untrusted cards), put the sandbox behind an **OS boundary**: `sandbox-exec` on macOS, or bwrap/nsjail/a container on Linux. Allow file reads only from the venv and the work dir, and deny network access.
+- Python or networkx detectors may come back now that the OS boundary exists, but only with a profile that also hides the run's *own* `answer/` directory. Today the example's evidence is exported inside the example's run root, and the detector runs in a separate root holding only `inputs/` copies, so keep it that way. On Linux, use bwrap/nsjail or a container behind the same `run_script`.
 - Keep example runs and answer keys out of any path a sandboxed process can read once that exists.
 - Treat everything that flows back to an author (tool output, failure details) as a leakage channel. Test it, e.g. `test_detector_sees_only_observable_tables` uses the absolute path of the real `evidence.csv`.
 - Keep `.env` in the **repo** `.gitignore`. A global ignore rule doesn't protect other clones or CI.
