@@ -1,0 +1,278 @@
+"""Stage A pipeline: take a card from ``conditions_approved`` to a review-ready detector.
+
+1. The example author writes a positive and one near-miss per condition (retried with
+   feedback until the set runs cleanly, up to ``example_attempts``).
+2. The detector author writes a detector; every example is run through it. Failures
+   (name, expected vs actual, targeted condition) go back to the author, up to
+   ``detector_attempts`` times.
+3. Examples and detector are installed into the card directory and ``review.md`` is
+   written. A card whose detector still fails is marked ``needs_attention``.
+
+A person then reviews ``review.md``, sets ``status: detector_approved`` and bumps
+``detector_version``.
+"""
+
+from __future__ import annotations
+
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from langchain_core.language_models import BaseChatModel
+
+from redflag_sim.cards import Card, load_card, set_status
+from redflag_sim.detect import DetectorResult, run_detector
+from redflag_sim.stage_a.authors import (
+    AuthorError,
+    ExampleSet,
+    Failure,
+    author_detector,
+    author_examples,
+    install,
+    run_examples,
+)
+from redflag_sim.stage_a.backends import AuthorBackend, as_backend, make_backend
+from redflag_sim.stage_a.examples import ExampleRun, check_example_set, expected_names
+from redflag_sim.stage_a.review import write_review
+from redflag_sim.stage_a.tools import DETECTOR_FILE
+
+DETECTOR_ATTEMPTS = 3
+EXAMPLE_ATTEMPTS = 2
+RUNNABLE_STATUSES = ("conditions_approved", "needs_attention")
+#: Marks a directory as Stage A scratch space, so a rerun may delete it.
+WORK_MARKER = ".redflag-stage-a-work"
+
+
+class StageAError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class ExampleOutcome:
+    run: ExampleRun
+    result: DetectorResult
+
+    @property
+    def actual(self) -> str:
+        if not self.result.ok:
+            return "error"
+        if self.result.fired and self.run.expected == "fire" and not self.result.covers_evidence:
+            return "fired without citing evidence"
+        return "fired" if self.result.fired else "silent"
+
+    @property
+    def passed(self) -> bool:
+        wanted = "fired" if self.run.expected == "fire" else "silent"
+        return self.actual == wanted
+
+
+@dataclass
+class Attempt:
+    number: int
+    detector: Path | None
+    source: str
+    outcomes: list[ExampleOutcome]
+    #: Set when the author produced no usable detector in this attempt.
+    error: str = ""
+
+    @property
+    def failures(self) -> list[ExampleOutcome]:
+        return [o for o in self.outcomes if not o.passed]
+
+    @property
+    def ok(self) -> bool:
+        return not self.error and not self.failures
+
+
+@dataclass
+class StageAResult:
+    card: Card
+    examples: ExampleSet
+    attempts: list[Attempt] = field(default_factory=list)
+    model: str = ""
+    work: Path | None = None
+
+    @property
+    def passed(self) -> bool:
+        return bool(self.attempts) and self.attempts[-1].ok and not self.examples.problems
+
+    @property
+    def final_detector(self) -> Attempt | None:
+        """The latest attempt that produced a detector."""
+        return next((a for a in reversed(self.attempts) if a.detector is not None), None)
+
+
+def evaluate(card: Card, detector: Path, runs: dict[str, ExampleRun]) -> list[ExampleOutcome]:
+    """Run the detector on every example; positive first, then near-misses in condition order."""
+    outcomes = []
+    for name in expected_names(card):
+        run = runs[name]
+        result = run_detector(
+            detector,
+            run.observable_dir,
+            flag_id=card.id,
+            evidence_txn_ids=list(run.evidence_txn_ids) if run.expected == "fire" else None,
+        )
+        outcomes.append(ExampleOutcome(run=run, result=result))
+    return outcomes
+
+
+def to_failure(card: Card, outcome: ExampleOutcome) -> Failure:
+    """What the detector author is told about a failed example: no data, only the verdict."""
+    run, result = outcome.run, outcome.result
+    if not result.ok:
+        detail = f"The detector raised an error: {result.error}"
+    elif outcome.actual == "fired without citing evidence":
+        detail = "It fired, but its txn_ids did not include all the transactions that make the red flag true."
+    else:
+        detail = f"{len(result.hits)} hit(s)."
+    return Failure(
+        example=run.name,
+        expected=run.expected or "",
+        actual=outcome.actual,
+        condition_id=run.breaks,
+        condition_text=card.condition(run.breaks).text if run.breaks else None,
+        detail=detail,
+    )
+
+
+def _examples(
+    card: Card,
+    card_dir: Path,
+    work: Path,
+    author: AuthorBackend | None,
+    *,
+    reuse: bool,
+    attempts: int,
+) -> ExampleSet:
+    workspace = work / "examples_ws"
+    existing = sorted((card_dir / "examples").glob("*.py"))
+    if reuse and existing:
+        (workspace / "examples").mkdir(parents=True, exist_ok=True)
+        for script in existing:
+            shutil.copyfile(script, workspace / "examples" / script.name)
+        runs = run_examples(workspace)
+        examples = ExampleSet(
+            scripts={n: r.script for n, r in runs.items()},
+            runs=runs,
+            problems=check_example_set(card, runs),
+        )
+        if not examples.problems:
+            return examples
+        feedback = examples.problems
+    else:
+        feedback = None
+    if author is None:
+        raise StageAError("an example author is required to write examples")
+    examples = author_examples(card, workspace, author, feedback=feedback)
+    for _ in range(attempts - 1):
+        if not examples.problems:
+            break
+        examples = author_examples(card, workspace, author, feedback=examples.problems)
+    return examples
+
+
+def _prepare_work(work: Path) -> None:
+    """Empty the work dir, but only if it is missing, empty or Stage A's own scratch space."""
+    if work.exists() and any(work.iterdir()):
+        if not (work / WORK_MARKER).is_file():
+            raise StageAError(
+                f"refusing to delete {work}: it is not empty and is not a Stage A work directory"
+            )
+        shutil.rmtree(work)
+    work.mkdir(parents=True, exist_ok=True)
+    (work / WORK_MARKER).write_text("Stage A scratch space; deleted on the next run.\n")
+
+
+def _detector_attempts(
+    card: Card, examples: ExampleSet, workspace: Path, author: AuthorBackend, attempts: int
+) -> list[Attempt]:
+    """Up to ``attempts`` rounds of: author writes/fixes the detector, every example is run through it."""
+    history: list[Attempt] = []
+    failures: list[Failure] = []
+    notes: list[str] = []
+    for number in range(1, attempts + 1):
+        try:
+            detector = author_detector(card, workspace, author, failures=failures, notes=notes)
+        except AuthorError as exc:
+            history.append(Attempt(number, None, "", [], error=str(exc)))
+            failures, notes = [], [str(exc)]
+            continue
+        outcomes = evaluate(card, detector, examples.runs)
+        attempt = Attempt(number, detector, detector.read_text(), outcomes)
+        history.append(attempt)
+        if attempt.ok:
+            break
+        failures = [to_failure(card, o) for o in attempt.failures]
+        notes = []
+    return history
+
+
+def _install(card_dir: Path, result: StageAResult) -> None:
+    """Replace the card's examples and detector together, so they always match review.md."""
+    for stale in (card_dir / "examples").glob("*.py"):
+        stale.unlink()
+    for name, script in result.examples.scripts.items():
+        install(script, card_dir / "examples" / f"{name}.py")
+    for name in (DETECTOR_FILE, "detector.py"):
+        (card_dir / name).unlink(missing_ok=True)
+    final = result.final_detector
+    if final is not None and final.detector is not None:
+        install(final.detector, card_dir / DETECTOR_FILE)
+
+
+def run_stage_a(
+    card_dir: Path | str,
+    *,
+    example_model: AuthorBackend | BaseChatModel | None = None,
+    detector_model: AuthorBackend | BaseChatModel | None = None,
+    backend: str | None = None,
+    work_dir: Path | str | None = None,
+    detector_attempts: int = DETECTOR_ATTEMPTS,
+    example_attempts: int = EXAMPLE_ATTEMPTS,
+    reuse_examples: bool = False,
+    model_label: str | None = None,
+) -> StageAResult:
+    """Run Stage A for one card.
+
+    Authors use the backend named by ``backend`` / REDFLAG_SIM_BACKEND (Deep Agents
+    unless set); ``example_model`` / ``detector_model`` override it (a bare chat model
+    runs as a Deep Agent).
+
+    The card directory is changed only at the end: examples and detector are
+    installed together, then status and review.md are written. If an author call
+    raises (e.g. an API error or a failed codex run), the card directory is left
+    exactly as it was.
+    When the examples still have problems, the card's examples and detector are
+    kept and only status (needs_attention) and review.md change.
+    """
+    if detector_attempts < 1 or example_attempts < 1:
+        raise StageAError("detector_attempts and example_attempts must be at least 1")
+    card_dir = Path(card_dir)
+    card = load_card(card_dir)
+    if card.status not in RUNNABLE_STATUSES:
+        raise StageAError(
+            f"{card.id} has status {card.status!r}; Stage A needs one of {RUNNABLE_STATUSES}"
+        )
+    work = Path(work_dir) if work_dir is not None else Path("runtime") / "stage_a" / card.id
+    _prepare_work(work)
+    default = make_backend(backend) if example_model is None or detector_model is None else None
+    example_author = as_backend(example_model) if example_model is not None else default
+    detector_author = as_backend(detector_model) if detector_model is not None else default
+
+    examples = _examples(
+        card, card_dir, work, example_author, reuse=reuse_examples, attempts=example_attempts
+    )
+    label = model_label or detector_author.label
+    result = StageAResult(card=card, examples=examples, model=label, work=work)
+    if not examples.problems:
+        result.attempts = _detector_attempts(
+            card, examples, work / "detector_ws", detector_author, detector_attempts
+        )
+        _install(card_dir, result)
+
+    status = "conditions_approved" if result.passed else "needs_attention"
+    if status != card.status:
+        result.card = set_status(card_dir, status)
+    write_review(result, card_dir / "review.md")
+    return result

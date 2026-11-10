@@ -1,0 +1,199 @@
+# Architecture
+
+This is the canonical description of the system. Requirements and their rationale live in [docs/brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md](brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md). The previous four-agent design is archived in [docs/archive/](archive/) and is historical only.
+
+## Purpose
+
+The system synthesizes labeled **episodes** of transactions that verifiably contain known AML red flags. They are used to:
+
+1. Let an institution measure whether its transaction monitoring system (TMS) detects each red flag (recall).
+2. Measure whether an AI investigator can name the red flags present in an episode, out of a list of candidates.
+
+Downstream systems see only the observable CSVs. The answer key is kept separately.
+
+## Flow
+
+```
+INTAKE: chat; planned, see Plans 003–004
+  red flags (text / advisory)
+    → Triage (typed decision): visible in transactions | visible with profile fields | not observable → excluded, with reason
+    → Draft cards + structured questions → user answers
+         card-level (what the red flag means) → card conditions
+         institution-level (what normal looks like) → institution profile (asked once, reused)
+
+STAGE A: once per red flag (offline, approved by a person)
+  red flag text
+    → Card author (LLM): conditions + thresholds + required fields + variation dimensions
+    → Person approves conditions
+    → Example author (LLM, separate call): 1 positive + 1 near-miss per condition (breaking it, and at most the conditions that depend on it), written against the world core
+    → Detector author (LLM, sandbox): detect() from the card only; iterates until the examples pass
+    → Person approves detector → card + detector frozen and versioned in cards/
+
+STAGE B: per run
+  {approved cards, institution profile, N episodes, targeted flags}
+    → Compatibility (LLM / typed decision): coherent pairs/triples + probability
+    → Coverage allocator (deterministic): flags, combinations, variation settings → N episode slots
+    → Generator agent: one episode script per slot (customers + normal-model rules, then red-flag interventions)
+    → World core: runs the script, enforces invariants, exports CSV + evidence tags
+    → Run ALL approved detectors on each episode
+         intended flags fired on the tagged evidence? unintended flags silent?
+         no → specific failure back to generator (bounded repair)
+    → Export: observable CSVs + answer key
+    → Scorer (later): TMS alerts or investigator output vs answer key
+```
+
+## Components
+
+| Component | Kind | Responsibility |
+|---|---|---|
+| Red flag card | Data (YAML) | Source wording, conditions, required fields, variation dimensions, versions |
+| World core | Deterministic Python | Customers, accounts, normal-model rules, interventions, named draws, balances, transaction posting, invariants, CSV export, evidence tags |
+| Sandbox runner | Deterministic Python | Runs model-written scripts/detectors in a subprocess with a timeout and limited imports |
+| Detector runner | Deterministic Python | Loads CSVs into DuckDB, runs detectors, returns `Hit` records |
+| Card / example / detector authors | LLM (Deep Agent) | Stage A authoring; each sees only what it must |
+| Generator agent | LLM (Deep Agent) | Stage B episode design and script writing |
+| Scorer | Deterministic Python | Recall per flag and per variation dimension; investigator precision/recall/F1 |
+| Institution profile | Data (YAML) | What normal looks like per customer segment (amount/frequency distributions, balances); referenced by card conditions and history generation |
+| Decision interface | Python protocol | Typed question in → answer + probability out; used for triage, compatibility and chat flow; backend: frontier model's structured output (Jev under evaluation) |
+| Coverage allocator | Deterministic Python | Assigns flags, combinations and variation settings to N episodes under coverage constraints |
+| Chat adapter | UI layer | Renders structured questions and results; AG-UI / A2UI adapters; the core never depends on it |
+
+## Contracts
+
+### Red flag card (sketch)
+
+```yaml
+id: rf_cash_structuring
+version: 1
+source: {document: "FinCEN ...", citation: "...", text: "..."}
+conditions:
+  - id: c1
+    text: "Cash deposits"
+    rule: "channel = CASH and direction = credit"
+  - id: c2
+    text: "Each deposit just under the CTR threshold"
+    rule: "8000 <= amount < 10000"
+  - id: c3
+    text: "At least 3 such deposits"
+    depends_on: [c1, c2]   # counts only deposits meeting c1 and c2
+  - id: c4
+    text: "Within 5 days, same customer, possibly across accounts"
+    depends_on: [c1, c2]
+# Conditions may reference institution profile parameters, e.g. for a
+# deviation-from-baseline card:
+#   rule: "monthly_cash > profile.retail.monthly_cash.mean + k * profile.retail.monthly_cash.sd"
+#   params: {k: {range: [2, 4]}}
+required_fields: [transactions.channel, transactions.amount, accounts.customer_id]
+variation_dimensions:
+  - {name: n_deposits, range: [3, 8]}
+  - {name: window_days, range: [1, 5]}
+  - {name: n_accounts, range: [1, 3]}
+  - {name: n_branches, range: [1, 4]}
+  - {name: outflow_channel, values: [WIRE_OUT, CASH_WITHDRAWAL]}  # categorical dimension
+status: draft | conditions_approved | detector_approved | needs_attention
+detector_version: 1        # set when a person approves the detector
+notes: "aspects of the red flag left out because they are not observable"
+```
+
+Cards are loaded by `redflag_sim.cards.load_card` (`Card`, `Condition`, `Param`, `VariationDimension`). The loader rejects duplicate condition IDs, unknown statuses, variation dimensions with neither `range` nor `values`, and `required_fields` that are not exported columns. `Condition.profile_refs` lists `profile.*` references, which Plan 003 resolves. `needs_attention` marks a card whose detector failed its examples after the maximum number of attempts.
+
+### Detector interface
+
+```python
+def detect(con: duckdb.DuckDBPyConnection) -> list[dict]:
+    """Tables available: customers, accounts, transactions, branches."""
+
+# each row: {customer_ids: [str], account_ids: [str], txn_ids: [str] (non-empty),
+#            window_start, window_end, explanation}
+# the runner adds flag_id and returns redflag_sim.detect.Hit
+```
+
+A `detector.sql` is a single `SELECT` returning those columns (lists as DuckDB `LIST`s). A `detector.py` defines `detect(con)`. **Stage A accepts SQL detectors only**: the sandbox is not an OS-level boundary, and a Python detector could open files on the host (including example runs and the answer key) and pass their contents back to the detector author in error text. Python and networkx detectors return once there is a real OS sandbox. `run_detector(detector, observable_dir, flag_id=, evidence_txn_ids=)` runs either one in the sandbox: it loads the observable CSVs with explicit types (dates, timestamps and amounts typed; everything else `VARCHAR`), then disables DuckDB file access. It rejects rows with missing columns, non-list IDs, unknown `txn_id`s or reversed windows, and reports `fired` (at least one hit) and `covers_evidence` (every evidence `txn_id` is cited by some hit). Python detectors may import only `duckdb`, `pandas`, `numpy`, `networkx` and safe standard-library modules.
+
+Detectors default to SQL. Network patterns that need time-ordered paths may use Python and networkx, building the graph from the `transactions` table.
+
+### Observable output (CSV)
+
+- `customers.csv`: customer_id, type, name, occupation_or_industry, onboarded_date, country, expected_monthly_volume
+- `accounts.csv`: account_id, customer_id, product, opened_date, opening_balance, currency, branch_id
+- `transactions.csv`: txn_id, account_id, ts, direction, amount, currency, code, channel, counterparty_name, counterparty_account, counterparty_country, branch_id, memo
+- `branches.csv`: branch_id, city, state, country
+
+The exact columns are fixed by Plan 001 (`redflag_sim.world.export.COLUMNS`; a test checks this list against the code). IDs are meaningless, and no column encodes a typology or label. `branches.csv` gives branch geography, which geographic red flags such as funnel accounts need. `transactions.branch_id` is set only for teller (CASH channel) transactions. Timestamps are naive local time, `YYYY-MM-DD HH:MM:SS`; amounts have two decimals.
+
+`export(world, out_dir)` writes the observable tables to `out_dir/observable/` and the evidence tags to `out_dir/answer/evidence.csv` (txn_id, tag; the tag is the flag id the script passed as `evidence=`, or `evidence` for `evidence=True`). Export refuses to write if any observable value contains an evidence tag. Detectors load only `observable/`.
+
+### Answer key (CSV, never shared with the system under test)
+
+- `answer_key.csv`: episode_id, flag_id, card_version, detector_version, evidence_txn_ids, account_ids, variation_settings (JSON)
+- `episodes.csv`: episode_id, customer_ids, window_start, window_end, script_path, seed
+
+## World model: normal behavior plus interventions
+
+- **Normal model.** Each customer has a set of rules for everyday activity (salary, rent, card spend, occasional cash, ...). Running the rules over a date range produces history. Plan 001 ships a few generic rules. Plan 003 makes them driven by the institution profile (segment → occupation → expected volumes → transactions).
+- **Interventions.** A red flag is applied as an intervention: for chosen customers and a time window, it replaces or adds rules, and it may add parties (e.g. out-of-area cash depositors, wire beneficiaries). Rules outside the intervention keep running, so balances and history stay consistent. Interventions on the same rule that are incompatible are reported as a conflict.
+- **Named draws.** Every random choice has a name (`<customer>/<period>/<rule>/<field>`), and its value is derived from the world seed plus that name, never from a shared sequential generator. Rerunning with a different intervention leaves every draw outside it identical.
+- **Counterfactual replay.** Same seed, same normal model, one intervention changed (e.g. a 9-day window instead of 5). This gives a near-miss that differs from the positive only in the targeted condition.
+
+### World core API and invariants (`redflag_sim.world`)
+
+- `World(seed)`; `add_customer(occupation=, onboarded=, type=, name=, country=, expected_monthly_volume=, segment=)`; `open_account(customer, opened=, opening_balance=, product=, branch_id=, allow_overdraft=)`; `post(account, direction, code, amount, ts, key=, counterparty_*=, branch_id=, memo=, evidence=)`; `transfer(src, dst, amount, ts, ...)`; `build()`; `balance(account)`; `draw(name, dist)`.
+- Postings are validated when made (known code, direction matches code, amount > 0 after rounding, not before the account opened, teller cash only Mon–Sat 08:00–18:00 at a known branch) and applied in `(ts, key)` order on `build()`, where running balances must stay ≥ 0 unless the account opted into overdraft.
+- Amounts are `Decimal`, rounded half up to cents (9999.995 → 10000.00).
+- The opening balance is the account's starting balance, not a transaction row.
+- Each posting has a `key` (its draw scope); its `txn_id` is a named draw of that key, so a posting keeps its ID under counterfactual replay. Customer, account and branch IDs are opaque tokens from named draws; names come from Faker seeded per named draw.
+- The branch network is fixed (`BRANCH_LOCATIONS`, city/state); branch IDs are drawn per world.
+- `apply_normal_model(customer, start=, end=, rules=DEFAULT_RETAIL_RULES, account=)` runs each rule per calendar month with draws scoped `<customer>/<YYYY-MM>/<rule>/...` (and `<customer>/<rule>/...` for per-customer constants such as salary amount), keeping postings inside `[start, end]` (the account-open check applies after that filter, so a model may start mid-month on the open date). Default retail rules: `salary` (1st and 15th, weekend pay days roll to Monday), `rent` (3rd–5th, after the first payroll), `card_spend`, `cash_deposits`, `atm_withdrawals`.
+- `intervene(customer, window=, rule=, replace=, evidence=, name=, account=)` runs `rule` once over the window with draws scoped `<customer>/iv/<name>/...`; its postings must fall inside the window and carry the evidence tag. `replace` drops that normal rule's postings inside the window. Overlapping replacements of the same rule, or a reused intervention name, raise `InterventionConflict`.
+- A rule is any object with `name` and `propose(ctx: RuleContext) -> list[Transaction]`; it draws only through `ctx` and posts through `ctx.post(...)`. Generic intervention rules: `CashDeposits`, `Payments`.
+
+Sketch of an episode script:
+
+```python
+world = World(seed=episode_seed)
+maria = world.add_customer(segment="retail", occupation="nurse", onboarded="2025-03-01")
+acct = world.open_account(maria, opened="2025-03-01", opening_balance=25_000)
+world.apply_normal_model(maria, start="2025-09-01", end="2026-03-31")
+world.intervene(
+    customer=maria, window=("2026-02-10", "2026-02-15"),
+    replace="cash_deposits",
+    rule=CashDeposits(count=4, amount=Uniform(9_000, 9_900), channel="CASH"),
+    evidence=True,
+)
+export(world, out_dir)   # redflag_sim.world.export
+```
+
+## Stage A implementation (`redflag_sim.stage_a`)
+
+- `uv run redflag-sim stage-a cards/<flag_id> [--reuse-examples] [--detector-attempts 3]` runs `run_stage_a`. Work files go to `runtime/stage_a/<flag_id>/` (marked as scratch space; Stage A refuses to delete a non-empty directory without that marker). Outputs installed in the card directory are `examples/*.py`, `detector.sql` and `review.md`. A card that still fails after the last attempt is set to `needs_attention`.
+- **Card updates are all-or-nothing.** Examples and detector are installed together at the end of a run. If an author call raises (e.g. an API error), the card directory is left unchanged. If the examples still have problems after the last example attempt, no detector is attempted, the previous examples and detector are kept, and only `status` (`needs_attention`) and `review.md` change. An attempt in which the detector author writes no `detector.sql` counts as a failed attempt and is reported back to it.
+- **Example contract.** Each `examples/<name>.py` defines `EXPECTED` (`"fire"` or `"silent"`), `BREAKS` (`None` or a condition ID), `DESCRIPTION` and `build() -> World`. `positive.py` must fire and must tag evidence; `near_miss_<cond>.py` must be silent. Examples run in the sandbox and are exported like episodes.
+- **Condition dependencies.** A condition may declare `depends_on` (earlier condition IDs) when it is defined on top of them, e.g. "at least 4 *out-of-area* deposits" depends on the out-of-area condition. The near-miss for a condition must keep every other condition true except its (transitive) dependents, which may also fail. Without this, filter-style conditions cannot be broken in isolation.
+- **Pass rule.** The positive passes when the detector fires and its hits cite every evidence `txn_id`. A near-miss passes when the detector is silent. A detector error fails the example.
+- **Authors** run through an author backend (`redflag_sim.stage_a.backends`). Each author works in its own workspace containing only `card.yaml` and its own output, never the card directory. Code runs only through two tools (`redflag_sim.stage_a.tools`): `run_example <name>` for the example author, and `check_detector` for the detector author, which runs `detector.sql` on a background world of ordinary activity. Everything the tools read or write stays inside the workspace (`.runs/`, `.background/`, `.scratch/`). Tool errors are returned to the model rather than aborting the run.
+  - **`deepagents` (default):** a Deep Agent (`create_deep_agent`) with a `FilesystemBackend(virtual_mode=True)` rooted at the workspace and the tools as LangChain tools. The model is any LangChain chat model, built from `REDFLAG_SIM_MODEL` (`provider:model`, default `openai:gpt-6.1-sol`; a bare name means OpenAI) with `init_chat_model`. OpenAI models use the Responses API, which reasoning models need for tool calls. Keys come from each provider's environment variable. Providers beyond OpenAI and Anthropic are optional extras (`google`, `ollama`). Calls are bounded by an agent recursion limit and a per-request timeout and retries.
+    - *Isolation limit:* the agent's own file tools cannot leave the workspace, and the detector author writes only SQL. But the example author's scripts run in our in-process sandbox, which cannot stop Python from reading host files, so a deliberately misbehaving example script could open a card's `detector.sql`. Acceptable for our own prompts. Use the Codex backend, or put the sandbox runner under an OS sandbox, before running untrusted inputs.
+  - **`codex` (opt-in, OpenAI models only):** `codex exec -m <model> -C <workspace> --ephemeral --skip-git-repo-check --ignore-user-config -o <reply>`, with the prompt on stdin and `OPENAI_API_KEY` removed from the environment (Codex uses the local `codex login`). Tools are shell commands: `<venv python> -m redflag_sim.stage_a.tools run-example|check-detector`. A Codex permission profile (`-c default_permissions="redflag_author"`, extending `:workspace`) denies reads under `$HOME` except the workspace (write), the package source, the venv and the base Python (read), and turns the network off. So no author, or script it runs, can read the other author's workspace, `cards/`, `.git`, `.env`, saved sessions or agent transcripts. This is verified with `codex sandbox` against the backend's exact settings. Each call has a 30-minute wall-clock limit, and a non-zero exit raises, which leaves the card untouched.
+  - Choose with `REDFLAG_SIM_BACKEND=deepagents|codex` or `redflag-sim stage-a --backend`.
+- **Failure feedback** to the detector author is the example name, expected vs actual outcome, the condition the near-miss targets and an error message if there was one. It never includes example contents.
+- `review.md` lists the conditions, a pass/fail table, each near-miss's transaction diff against the positive (which should be confined to the intervention window), the detector source and the attempt history.
+
+## Isolation rules
+
+- The detector author sees the card only, never generated episodes.
+- The example author sees the card only, never the detector code.
+- The generator sees cards and detector *results* (which flag fired or didn't, which condition failed), never detector code.
+- Evidence tags exist only in the answer key, never in the observable CSVs.
+
+## Reproducibility
+
+- An episode is its saved script plus a seed derived from `seeding.derive_effective_seed`. Rerunning the script yields identical CSVs.
+- Named draws make results stable under edits: changing one intervention changes only the transactions it governs.
+- Cards and detectors are versioned, and the answer key records which versions validated each episode.
+
+## Technology
+
+- Python 3.13, managed with `uv`
+- LangChain Deep Agents (filesystem plus our sandbox tools) as the model-agnostic author harness; the Codex CLI as an opt-in backend
+- DuckDB for detectors, pandas for export, networkx for graph detectors, Faker for names
+- Any LangChain chat model via `REDFLAG_SIM_MODEL` (`provider:model`, default `openai:gpt-6.1-sol`); the Codex backend serves OpenAI models through a local Codex login

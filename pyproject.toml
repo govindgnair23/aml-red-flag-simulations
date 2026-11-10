@@ -1,23 +1,61 @@
 [project]
 name = "red-flag-simulations"
 version = "0.1.0"
-description = "Add your description here"
+description = "Synthesize labeled AML red-flag transaction episodes for TMS recall and AI investigator evaluation"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "deepagents>=0.0.1,<1.0",
+    "duckdb>=1.1,<2",
     "faker>=26,<40",
     "langchain>=1.0,<2.0",
     "langchain-anthropic>=1.0,<2.0",
     "langchain-openai>=1.0,<2.0",
-    "langgraph==1.0.5",
     "networkx>=3.4,<4",
     "numpy>=2,<3",
     "pandas>=2.2,<3",
-    "scipy>=1.13,<2",
+    "pyyaml>=6,<7",
 ]
+
+[project.scripts]
+redflag-sim = "redflag_sim.cli:main"
+
+[project.optional-dependencies]
+google = [
+    "langchain-google-genai>=4,<5",
+]
+ollama = [
+    "langchain-ollama>=1,<2",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/redflag_sim"]
 
 [dependency-groups]
 dev = [
     "pytest>=8,<9",
+    "ruff>=0.16.9",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+# cards/ holds model-written examples and detectors: frozen, human-reviewed artifacts.
+extend-exclude = ["archive", "cards"]
+
+[tool.ruff.lint.flake8-bugbear]
+# Frozen distribution dataclasses are safe as dataclass defaults.
+extend-immutable-calls = [
+    "redflag_sim.world.draws.Choice",
+    "redflag_sim.world.draws.Fixed",
+    "redflag_sim.world.draws.IntRange",
+    "redflag_sim.world.draws.LogNormal",
+    "redflag_sim.world.draws.Normal",
+    "redflag_sim.world.draws.Poisson",
+    "redflag_sim.world.draws.Uniform",
 ]

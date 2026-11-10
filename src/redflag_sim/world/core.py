@@ -1,0 +1,517 @@
+"""Deterministic world core: customers, accounts, postings and invariants.
+
+Postings are collected first and applied in timestamp order on ``build()``, so
+balance checks see true chronology whatever order the script made its calls in.
+Every random value (IDs, names, branches) comes from a named draw.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import date, datetime, time
+from decimal import ROUND_HALF_UP, Decimal
+from typing import TYPE_CHECKING, Any
+
+from redflag_sim.world.codes import BRANCH_CHANNELS, CODES, Direction
+from redflag_sim.world.draws import Choice, Distribution, Draws
+
+if TYPE_CHECKING:
+    from redflag_sim.world.interventions import Intervention, NormalModel
+    from redflag_sim.world.rules import Rule
+
+CURRENCY = "USD"
+CENT = Decimal("0.01")
+
+#: Branch hours for teller (cash) transactions: Monday–Saturday, [OPEN, CLOSE).
+BRANCH_OPEN_HOUR = 8
+BRANCH_CLOSE_HOUR = 18
+
+#: The institution's branch network, as (city, state). IDs are drawn per world.
+BRANCH_LOCATIONS: tuple[tuple[str, str], ...] = (
+    ("New York", "NY"),
+    ("Brooklyn", "NY"),
+    ("Newark", "NJ"),
+    ("Philadelphia", "PA"),
+    ("Chicago", "IL"),
+    ("Houston", "TX"),
+    ("Dallas", "TX"),
+    ("Phoenix", "AZ"),
+    ("Los Angeles", "CA"),
+    ("San Diego", "CA"),
+    ("Miami", "FL"),
+    ("Atlanta", "GA"),
+)
+
+
+class WorldInvariantError(ValueError):
+    """A script asked the world to do something a real ledger would not allow."""
+
+
+@dataclass(frozen=True)
+class Branch:
+    branch_id: str
+    city: str
+    state: str
+    country: str = "US"
+
+
+@dataclass(frozen=True)
+class Customer:
+    customer_id: str
+    handle: str
+    type: str
+    name: str
+    occupation_or_industry: str
+    onboarded_date: date
+    country: str
+    expected_monthly_volume: Decimal | None
+    segment: str
+
+
+@dataclass(frozen=True)
+class Account:
+    account_id: str
+    customer_id: str
+    handle: str
+    product: str
+    opened_date: date
+    opening_balance: Decimal
+    currency: str
+    branch_id: str
+    allow_overdraft: bool = False
+
+
+@dataclass(frozen=True)
+class Transaction:
+    txn_id: str
+    account_id: str
+    ts: datetime
+    direction: Direction
+    amount: Decimal
+    currency: str
+    code: str
+    channel: str
+    counterparty_name: str | None = None
+    counterparty_account: str | None = None
+    counterparty_country: str | None = None
+    branch_id: str | None = None
+    memo: str | None = None
+    # Not observable: the draw scope that produced this posting, and its evidence tag.
+    key: str = ""
+    evidence: str | None = None
+
+
+def to_cents(raw: Any) -> Decimal:
+    """Quantize to cents, rounding half up (9999.995 → 10000.00)."""
+    value = raw if isinstance(raw, Decimal) else Decimal(str(raw))
+    return value.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def to_date(raw: date | str) -> date:
+    if isinstance(raw, datetime):
+        return raw.date()
+    if isinstance(raw, date):
+        return raw
+    return date.fromisoformat(raw)
+
+
+def to_datetime(raw: datetime | date | str) -> datetime:
+    if isinstance(raw, datetime):
+        value = raw
+    elif isinstance(raw, date):
+        value = datetime.combine(raw, time())
+    else:
+        value = datetime.fromisoformat(raw)
+    if value.tzinfo is not None:
+        raise WorldInvariantError(f"timestamps are naive local time; got {raw!r}")
+    return value.replace(microsecond=0)
+
+
+def evidence_tag(evidence: bool | str | None) -> str | None:
+    if evidence is True:
+        return "evidence"
+    if not evidence:
+        return None
+    return str(evidence)
+
+
+class World:
+    """An in-memory bank: customers, accounts and an append-only ledger."""
+
+    def __init__(self, seed: int) -> None:
+        self.seed = seed
+        self.draws = Draws(seed)
+        self.branches: list[Branch] = [
+            Branch(self.draws.token(f"branch/{city}/{state}/id", 6), city, state)
+            for city, state in BRANCH_LOCATIONS
+        ]
+        self._branches_by_id = {b.branch_id: b for b in self.branches}
+        self.customers: list[Customer] = []
+        self.accounts: list[Account] = []
+        self._accounts_by_customer: dict[str, list[Account]] = {}
+        self._postings: list[Transaction] = []
+        self._manual_count = 0
+        self._normal_models: list[NormalModel] = []
+        self._interventions: list[Intervention] = []
+        self._ledger: list[Transaction] | None = None
+        self._balances: dict[str, Decimal] = {}
+
+    # ----------------------------------------------------------------- draws
+    def draw(self, name: str, dist: Distribution) -> Any:
+        return self.draws.draw(name, dist)
+
+    # ------------------------------------------------------------- branches
+    def branch(self, branch_id: str) -> Branch:
+        try:
+            return self._branches_by_id[branch_id]
+        except KeyError:
+            raise WorldInvariantError(f"unknown branch {branch_id!r}") from None
+
+    def branches_in(self, state: str) -> list[Branch]:
+        return [b for b in self.branches if b.state == state]
+
+    # ------------------------------------------------------------- entities
+    def add_customer(
+        self,
+        *,
+        occupation: str,
+        onboarded: date | str,
+        type: str = "individual",
+        name: str | None = None,
+        country: str = "US",
+        expected_monthly_volume: float | None = None,
+        segment: str = "retail",
+    ) -> Customer:
+        handle = f"c{len(self.customers)}"
+        if name is None:
+            fake = self.draws.fake(f"{handle}/name")
+            name = fake.name() if type == "individual" else fake.company()
+        customer = Customer(
+            customer_id=self.draws.token(f"{handle}/id", 10),
+            handle=handle,
+            type=type,
+            name=name,
+            occupation_or_industry=occupation,
+            onboarded_date=to_date(onboarded),
+            country=country,
+            expected_monthly_volume=(
+                None if expected_monthly_volume is None else to_cents(expected_monthly_volume)
+            ),
+            segment=segment,
+        )
+        self.customers.append(customer)
+        self._accounts_by_customer[customer.customer_id] = []
+        self._invalidate()
+        return customer
+
+    def open_account(
+        self,
+        customer: Customer,
+        *,
+        opened: date | str,
+        opening_balance: float | Decimal = 0,
+        product: str = "checking",
+        branch_id: str | None = None,
+        allow_overdraft: bool = False,
+    ) -> Account:
+        opened_date = to_date(opened)
+        if opened_date < customer.onboarded_date:
+            raise WorldInvariantError(
+                f"account opened {opened_date} before customer {customer.handle} was "
+                f"onboarded ({customer.onboarded_date})"
+            )
+        balance = to_cents(opening_balance)
+        if balance < 0:
+            raise WorldInvariantError(f"opening balance must be >= 0, got {balance}")
+        own = self._accounts_by_customer[customer.customer_id]
+        handle = f"{customer.handle}/a{len(own)}"
+        if branch_id is None:
+            branch_id = self.draw(f"{handle}/branch", Choice([b.branch_id for b in self.branches]))
+        else:
+            self.branch(branch_id)
+        account = Account(
+            account_id=self.draws.token(f"{handle}/id", 12),
+            customer_id=customer.customer_id,
+            handle=handle,
+            product=product,
+            opened_date=opened_date,
+            opening_balance=balance,
+            currency=CURRENCY,
+            branch_id=branch_id,
+            allow_overdraft=allow_overdraft,
+        )
+        self.accounts.append(account)
+        own.append(account)
+        self._invalidate()
+        return account
+
+    def accounts_of(self, customer: Customer) -> list[Account]:
+        return list(self._accounts_by_customer[customer.customer_id])
+
+    def customer_of(self, account: Account) -> Customer:
+        return next(c for c in self.customers if c.customer_id == account.customer_id)
+
+    # ------------------------------------------------------------- postings
+    def make_posting(
+        self,
+        account: Account,
+        direction: Direction,
+        code: str,
+        amount: float | Decimal | str,
+        ts: datetime | str,
+        *,
+        key: str,
+        counterparty_name: str | None = None,
+        counterparty_account: str | None = None,
+        counterparty_country: str | None = None,
+        branch_id: str | None = None,
+        memo: str | None = None,
+        evidence: bool | str | None = None,
+        check_open_date: bool = True,
+    ) -> Transaction:
+        """Validate one posting without adding it to the ledger.
+
+        ``check_open_date=False`` is for normal-model rules, which propose a whole
+        month and are then filtered to the model's range (which starts on or after
+        the account's open date).
+        """
+        spec = CODES.get(code)
+        if spec is None:
+            raise WorldInvariantError(f"unknown transaction code {code!r} ({key})")
+        if spec.direction != direction:
+            raise WorldInvariantError(
+                f"direction {direction!r} does not match code {code} ({spec.direction}) ({key})"
+            )
+        value = to_cents(amount)
+        if value <= 0:
+            raise WorldInvariantError(f"amount must be > 0 after rounding, got {value} ({key})")
+        when = to_datetime(ts)
+        if check_open_date and when.date() < account.opened_date:
+            raise WorldInvariantError(
+                f"posting on {when.date()} is before account {account.handle} opened "
+                f"({account.opened_date}) ({key})"
+            )
+        if spec.channel in BRANCH_CHANNELS:
+            branch_id = branch_id or account.branch_id
+            self.branch(branch_id)
+            if when.weekday() == 6 or not BRANCH_OPEN_HOUR <= when.hour < BRANCH_CLOSE_HOUR:
+                raise WorldInvariantError(
+                    f"{code} at {when.isoformat()} is outside branch hours "
+                    f"(Mon–Sat {BRANCH_OPEN_HOUR:02d}:00–{BRANCH_CLOSE_HOUR:02d}:00) ({key})"
+                )
+        elif branch_id is not None:
+            raise WorldInvariantError(f"{code} is not a branch channel; branch_id must be empty ({key})")
+        return Transaction(
+            txn_id=self.draws.token(f"{key}/txn_id", 14),
+            account_id=account.account_id,
+            ts=when,
+            direction=direction,
+            amount=value,
+            currency=account.currency,
+            code=code,
+            channel=spec.channel,
+            counterparty_name=counterparty_name,
+            counterparty_account=counterparty_account,
+            counterparty_country=counterparty_country,
+            branch_id=branch_id,
+            memo=memo,
+            key=key,
+            evidence=evidence_tag(evidence),
+        )
+
+    def post(
+        self,
+        account: Account,
+        direction: Direction,
+        code: str,
+        amount: float | Decimal | str,
+        ts: datetime | str,
+        *,
+        key: str | None = None,
+        **details: Any,
+    ) -> Transaction:
+        """Add one posting. Balance checks happen on ``build()``, in time order.
+
+        ``key`` names the posting's draw scope (its txn_id derives from it). Pass a
+        stable key when the posting should keep its ID under counterfactual replay;
+        otherwise ``manual/<n>`` is used.
+        """
+        if key is None:
+            key = f"manual/{self._manual_count}"
+            self._manual_count += 1
+        txn = self.make_posting(account, direction, code, amount, ts, key=key, **details)
+        self._postings.append(txn)
+        self._invalidate()
+        return txn
+
+    def transfer(
+        self,
+        src: Account,
+        dst: Account,
+        amount: float | Decimal | str,
+        ts: datetime | str,
+        *,
+        code_out: str = "INTERNAL_TRANSFER_OUT",
+        code_in: str = "INTERNAL_TRANSFER_IN",
+        key: str | None = None,
+        memo: str | None = None,
+        evidence: bool | str | None = None,
+    ) -> tuple[Transaction, Transaction]:
+        """Move money between two accounts in this world, both legs at the same time."""
+        if key is None:
+            key = f"manual/{self._manual_count}"
+            self._manual_count += 1
+        src_owner = self.customer_of(src)
+        dst_owner = self.customer_of(dst)
+        out_txn = self.make_posting(
+            src, "debit", code_out, amount, ts, key=f"{key}/out", memo=memo, evidence=evidence,
+            counterparty_name=dst_owner.name, counterparty_account=dst.account_id,
+            counterparty_country=dst_owner.country,
+        )
+        in_txn = self.make_posting(
+            dst, "credit", code_in, amount, ts, key=f"{key}/in", memo=memo, evidence=evidence,
+            counterparty_name=src_owner.name, counterparty_account=src.account_id,
+            counterparty_country=src_owner.country,
+        )
+        self._postings.extend([out_txn, in_txn])
+        self._invalidate()
+        return out_txn, in_txn
+
+    # ------------------------------------------------ normal model + interventions
+    def apply_normal_model(
+        self,
+        customer: Customer,
+        *,
+        start: date | str,
+        end: date | str,
+        rules: Iterable[Rule] | None = None,
+        account: Account | None = None,
+    ) -> None:
+        """Attach everyday-activity rules to a customer; postings appear on ``build()``."""
+        from redflag_sim.world.interventions import NormalModel
+        from redflag_sim.world.rules import DEFAULT_RETAIL_RULES
+
+        account = account or self._primary_account(customer)
+        self._check_owner(customer, account)
+        start_date, end_date = to_date(start), to_date(end)
+        if end_date < start_date:
+            raise WorldInvariantError(f"normal model ends before it starts: {start_date}..{end_date}")
+        if start_date < account.opened_date:
+            raise WorldInvariantError(
+                f"normal model starts {start_date}, before account {account.handle} opened "
+                f"({account.opened_date})"
+            )
+        if any(m.customer.customer_id == customer.customer_id for m in self._normal_models):
+            raise WorldInvariantError(f"customer {customer.handle} already has a normal model")
+        rule_list = tuple(DEFAULT_RETAIL_RULES if rules is None else rules)
+        names = [r.name for r in rule_list]
+        if len(names) != len(set(names)):
+            raise WorldInvariantError(f"normal-model rule names must be unique: {names}")
+        self._normal_models.append(NormalModel(customer, account, start_date, end_date, rule_list))
+        self._invalidate()
+
+    def intervene(
+        self,
+        customer: Customer,
+        *,
+        window: tuple[date | str, date | str],
+        rule: Rule,
+        replace: str | None = None,
+        evidence: bool | str = True,
+        name: str | None = None,
+        account: Account | None = None,
+    ) -> None:
+        """Apply red-flag behavior to a customer for a window.
+
+        ``replace`` suspends that normal-model rule inside the window; ``rule`` adds
+        the new behavior, and its postings carry ``evidence`` as their tag.
+        """
+        from redflag_sim.world.interventions import Intervention, check_conflicts
+
+        w0, w1 = to_date(window[0]), to_date(window[1])
+        if w1 < w0:
+            raise WorldInvariantError(f"window ends before it starts: {w0}..{w1}")
+        if replace is not None:
+            model_rules = [
+                r.name
+                for m in self._normal_models
+                if m.customer.customer_id == customer.customer_id
+                for r in m.rules
+            ]
+            if replace not in model_rules:
+                raise WorldInvariantError(
+                    f"no normal rule {replace!r} for customer {customer.handle}; "
+                    f"rules: {model_rules}"
+                )
+        account = account or self._primary_account(customer)
+        self._check_owner(customer, account)
+        intervention = Intervention(
+            customer=customer,
+            account=account,
+            window=(w0, w1),
+            rule=rule,
+            replace=replace,
+            evidence=evidence_tag(evidence),
+            name=name or rule.name,
+        )
+        check_conflicts(self._interventions, intervention)
+        self._interventions.append(intervention)
+        self._invalidate()
+
+    @staticmethod
+    def _check_owner(customer: Customer, account: Account) -> None:
+        if account.customer_id != customer.customer_id:
+            raise WorldInvariantError(
+                f"account {account.handle} does not belong to customer {customer.handle}"
+            )
+
+    def _primary_account(self, customer: Customer) -> Account:
+        own = self._accounts_by_customer[customer.customer_id]
+        if not own:
+            raise WorldInvariantError(f"customer {customer.handle} has no account")
+        return own[0]
+
+    # ---------------------------------------------------------------- build
+    def _generated_postings(self) -> Iterable[Transaction]:
+        """Postings produced by normal-model rules and interventions."""
+        from redflag_sim.world.interventions import generate_postings
+
+        return generate_postings(self, self._normal_models, self._interventions)
+
+    def build(self) -> list[Transaction]:
+        """Apply all postings in timestamp order and check the ledger invariants."""
+        if self._ledger is not None:
+            return self._ledger
+        postings = [*self._postings, *self._generated_postings()]
+        ledger = sorted(postings, key=lambda t: (t.ts, t.key))
+        seen: set[str] = set()
+        for txn in ledger:
+            if txn.txn_id in seen:
+                raise WorldInvariantError(f"duplicate posting key {txn.key!r}")
+            seen.add(txn.txn_id)
+        accounts = {a.account_id: a for a in self.accounts}
+        balances = {a.account_id: a.opening_balance for a in self.accounts}
+        for txn in ledger:
+            account = accounts[txn.account_id]
+            delta = txn.amount if txn.direction == "credit" else -txn.amount
+            balances[txn.account_id] += delta
+            if balances[txn.account_id] < 0 and not account.allow_overdraft:
+                raise WorldInvariantError(
+                    f"overdraft: {txn.code} of {txn.amount} on {txn.ts.isoformat()} takes "
+                    f"account {account.handle} to {balances[txn.account_id]} ({txn.key})"
+                )
+        self._ledger = ledger
+        self._balances = balances
+        return ledger
+
+    @property
+    def ledger(self) -> list[Transaction]:
+        return self.build()
+
+    def balance(self, account: Account) -> Decimal:
+        self.build()
+        return self._balances[account.account_id]
+
+    def _invalidate(self) -> None:
+        self._ledger = None

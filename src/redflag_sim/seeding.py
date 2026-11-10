@@ -54,20 +54,12 @@ def derive_effective_seed(
 
 
 
-def derive_tool_seed(
-    effective_seed: int,
-    tool_id: str,
-    call_index: int,
-    seed_version: str = "v1",
-) -> int:
-    """Derive a deterministic per-tool call seed from the effective seed."""
-    material = "|".join(
-        [
-            "tool",
-            seed_version,
-            str(effective_seed),
-            tool_id,
-            str(call_index),
-        ]
-    )
-    return _hash_to_uint32(material)
+def derive_draw_seed(world_seed: int, name: str, seed_version: str = "v1") -> int:
+    """Derive the seed for one named draw from the world seed and the draw's name.
+
+    The value depends only on (world_seed, name), never on how many draws came
+    before, so changing one part of a world leaves every other draw unchanged.
+    """
+    material = "|".join(["draw", seed_version, str(world_seed), name])
+    digest = hashlib.sha256(material.encode("utf-8")).digest()
+    return int.from_bytes(digest[:16], byteorder="big", signed=False)
