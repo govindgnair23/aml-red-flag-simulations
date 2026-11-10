@@ -24,10 +24,10 @@ The intended product is a chat interface with the agent behind it. The user past
   - a short list of explicit **conditions** with concrete thresholds
   - the customer/account/transaction fields it needs in order to be observable
   - **variation dimensions** with ranges, i.e. the ways the red flag can legitimately appear
-- R2. A person approves each card's conditions before the card is used. This is the main point where human judgment enters, and it is reused across all runs.
+- R2. A person approves each card's meaning and behavior before the card is used, through the local app (R29–R30), never by editing YAML. This is the main point where human judgment enters, and it is reused across all runs.
 - R3. Each card has a **detector**: code written by a frontier model in a sandbox. It defaults to DuckDB SQL over the exported tables, and uses Python with networkx for time-ordered graph patterns. It returns hits that carry evidence: customer IDs, account IDs, transaction IDs, time window and an explanation.
 - R4. A detector is validated against examples built for its card: one positive example, plus one **near-miss** per condition that breaks that single condition (and, where unavoidable, the conditions defined on top of it; see `depends_on` in the architecture). A separate model call writes these examples and never sees the detector code. The detector must fire on the positive and on none of the near-misses.
-- R5. A person signs off on a detector (code plus the pass/fail table across examples). Approved cards and detectors are then frozen and versioned.
+- R5. A person signs off on a red flag in the local app, by approving its meaning and its behavior on example scenarios (R30). They are not required to read the detector code. Approval freezes the card and detector, recording versions and a detector hash.
 
 **Episode generation (Stage B: per run)**
 
@@ -92,7 +92,50 @@ The intended product is a chat interface with the agent behind it. The user past
 
 **Product surface**
 
-- R24. The product is a chat interface over the agent backend. The flow is: intake → Stage A review → run → results. Questions (R18), triage results (R17), card and detector review (R5) and run results are rendered from structured data. The core does not depend on any UI protocol. AG-UI (agent↔front-end event streaming with human-in-the-loop interrupts) and/or A2UI (UI components described declaratively by the agent) are adapters on top.
+- R24. *(Superseded by R27 on 2026-11-09: the primary surface is now a local web app, not a chat interface. The adapter principle below still holds.)* The product is a chat interface over the agent backend. The flow is: intake → Stage A review → run → results. Questions (R18), triage results (R17), card and detector review (R5) and run results are rendered from structured data. The core does not depend on any UI protocol. AG-UI (agent↔front-end event streaming with human-in-the-loop interrupts) and/or A2UI (UI components described declaratively by the agent) are adapters on top.
+
+**Non-technical users and the local app (added 2026-11-09)**
+
+- R27. **Users are non-technical.** The primary surface is a **local web app**: a long-lived process on the user's machine serving pages on 127.0.0.1 over a headless API. Every input and every confirmation goes through it, with clear prompts and guidance. That covers pasting red flags or uploading an advisory, triage overrides, questions, approvals, starting runs and downloading results. Chat (CopilotKit) and an MCP adapter are optional later clients of the same API (R37).
+- R28. **Cards are drafted by AI** from the pasted text or uploaded advisory (card author plus triage, R16–R17). The user never edits YAML.
+- R29. **Card parameters are structured.**
+  - Every threshold is a named, typed parameter: value, unit, comparison and semantics, e.g. `window: 5, unit: calendar_days`. Parameters replace the free-text `rule` strings.
+  - The card shows as a plain-language sentence with the parameters as editable fields, each with a short "why".
+  - Variation dimensions link to the parameter they vary.
+  - Any edit or clarification made after examples exist bumps the card version and reruns Stage A.
+- R30. **Approval is by meaning and behavior.**
+  - **Meaning:** the user confirms the sentence and its parameters.
+  - **Behavior:** the user sees at most about 5–8 scenarios. Each has a one-line story and only the relevant transactions, with the deciding ones highlighted, plus the verdict (Flagged / Not flagged). The user answers Agree / Disagree / Not sure.
+  - **Edge questions:** these come only from boundaries the card parameters don't settle (e.g. 5 calendar days vs 5×24 hours). Answers become permanent examples and parameter clarifications.
+  - **"Not sure"** blocks approval of that boundary until the user either answers it or chooses to narrow the variation range to exclude it. Either choice is recorded.
+  - **Approve:** a single action in the app. It writes an audit record: card version, detector hash, answers, sweep results, who and when.
+  - **Technical details:** the detector SQL stays available under "technical details" but is never required reading. An **evidence pack** (card, detector, hash, sweep results, answers) can be exported for an institution's model-risk review.
+- R31. **Variant sweep with an oracle derived from the card.** The positive example is a parameterized intervention. Stage A replays it (same named draws) with one variation setting at a time, plus a few pairwise combinations, swept across and around each parameter's threshold.
+  - Each variant's **expected verdict is computed from the approved card parameters**: e.g. `n_deposits = 2` against `min_count = 3` gives *silent*. It never comes from detectors agreeing with each other.
+  - Three independent parties must agree: the card parameters (approved by a person), the realized intervention settings (example author), and the detector verdict (detector author). A mismatch between any two is a failure, attributed to whichever party is wrong where possible.
+  - A second, independently written detector is **not** part of v1. Agreement between detectors that read the same card isn't evidence of correctness. It may be added later to look for disagreements on dimensions the sweep doesn't cover.
+- R32. **Checks that SQL review used to cover:**
+  - every detector stays silent on several ordinary background worlds (different seeds and segments), not just one;
+  - hits must not over-cite: `txn_ids` include only the transactions that make the red flag true. For example, a funnel hit cites the out-of-area deposits and the outflows that move them, not rent and card spend in the same window.
+- R33. **An OS-level sandbox is a prerequisite.** User-supplied text and documents reach authors whose code runs on the user's machine. Before the app accepts pasted or uploaded input, model-written code must run under OS-level isolation (no network, writes only to its workspace, reads limited to what it needs), not only the in-process import guard.
+- R34. **The local app is locked down.**
+  - It binds to 127.0.0.1 only, uses a per-session token, and checks the Origin/Host headers, so no other web page and no tool-using assistant can submit actions.
+  - Approval exists only as a human action in the app.
+  - A server-side state machine enforces the order: draft → meaning approved → Stage A passed → approved. A run refuses cards that aren't approved.
+- R35. **Keys and cost.**
+  - Model API keys are entered in the app and stored in the OS keychain, never in a `.env` file, a page or an API response.
+  - Before a job starts, the app shows the expected time and an approximate model cost.
+- R36. **Install.** A non-technical user can install and start the app with a single launcher; Python and `uv` are handled for them. Packaging is planned work, not an afterthought.
+- R37. **MCP adapter (optional, later).**
+  - It's a thin client of the local app's API. It has no approve tool, and every confirmation links back to the app.
+  - The host assistant never authors cards, examples or detectors; the app runs its own authors.
+  - We don't claim the answer key is hidden from hosts that have file access (Claude Code, Codex). Answer keys are written to a separate directory. A host must never be used as the system under test in the same workspace.
+  - Institution profile answers sent through an MCP host also reach that host's model provider. The adapter must say so.
+
+**Recorded scope, not yet designed (added 2026-11-09)**
+
+- R38. **Documents and artifacts.** Where a red flag involves documents (e.g. faulty invoices, faulty identification), episodes include them. They're produced by an image-generation model or a separate document agent called by the main agent. This needs a `/ce:brainstorm` pass: observable format, how detectors or reviewers verify a document "contains" the red flag, and label leakage through file metadata.
+- R39. **Training use.** The output may also be used to train AML systems, not only to evaluate them. This needs a `/ce:brainstorm` pass on what changes: scale, diversity, whether recall-only episodes need negatives for training, and dataset licensing and provenance.
 
 ## Success Criteria
 
@@ -100,6 +143,8 @@ The intended product is a chat interface with the agent behind it. The user past
 - A run of 10 episodes across 4 red flags produces only accepted episodes. Every answer-key label is backed by a detector hit on tagged evidence, and no unintended hits occur.
 - An institution can load the three CSVs into its TMS without seeing any labels, and get per-flag recall back from the scorer.
 - Given a FinCEN advisory's full red flag list, triage matches a hand-labelled set of about 50 red flags on at least 90% of them. Every exclusion has a reason the user can read.
+- A non-technical user goes from pasting a red flag to an approved card without reading YAML or SQL. They answer at most about 8 scenarios and edge questions per red flag, in under 15 minutes of their own time.
+- For both prototype cards, the variant sweep runs at least 20 card-derived variants per card. At least one deliberately planted detector mistake per card (e.g. `<` vs `<=`, calendar vs 24-hour window) is caught by the sweep and not by the single-condition near-misses.
 - The coverage plan for 10 episodes across 4 red flags meets its constraints (each flag at least k times, at least 2 multi-flag episodes) whenever that is possible, and says which constraint it relaxed when it isn't.
 
 ## Scope Boundaries
@@ -110,6 +155,8 @@ The intended product is a chat interface with the agent behind it. The user past
 - No graph database. Graphs are built in memory from the tables when a detector needs one.
 - No multi-agent LangGraph pipeline and no tool-catalog search. Agents get a small set of filesystem and code-execution tools.
 - Red flags that aren't observable are excluded, not approximated. No case-notes or free-text channel is synthesized for now.
+- Single user, on a local machine. No hosted or multi-user deployment, and no shared accounts.
+- No second independent detector in v1 (R31).
 - The first build slice (Plan 001) has no chat UI. Intake, profile and coverage planning come in later plans. Plan 001 only makes sure the card schema can refer to profile parameters.
 - Jev is not adopted yet; it is evaluated against a labelled set first (R21).
 
@@ -124,6 +171,8 @@ The intended product is a chat interface with the agent behind it. The user past
 - **The LLM proposes combinations, an optimizer allocates them, detectors verify them**: LLMs judge well which red flags fit together but tend to cluster on the obvious choices. A deterministic allocator guarantees coverage.
 - **Decision points are typed and their backend is swappable**: calibrated probabilities make "ask the user only when unsure" work. Keeping the interface typed lets us compare backends (frontier model vs Jev) without changing the logic around them.
 - **Normal model plus interventions, with named draws (a lightweight structural-causal-model framing)**: normal behavior is a set of rules, a red flag is an intervention on them, and a near-miss is the same intervention with one setting changed, replayed with the same randomness. Named draws guarantee that a near-miss differs from its positive only in the targeted condition, which an LLM-written near-miss cannot guarantee. No causal-inference library and no learning causal graphs from data. Plan 001 keeps the normal model simple. A richer, profile-driven rule chain (segment → occupation → expected volumes → transactions) comes with the institution profile in Plan 003. The two halves of the chat intake map onto this: "what is normal" sets up the normal model, and "what the red flag means" defines the intervention.
+- **A local web app is the primary surface; MCP is an optional thin client (2026-11-09, after design review)**: Stage A takes minutes, and the review must still be there when the user comes back, so a long-lived local process is needed anyway. Every confirmation already happens on pages. Installing a Python MCP server into Claude/Codex is the hardest step for a non-technical user. MCP clients differ in their elicitation and MCP Apps support. Institution profile answers sent through an MCP host would also go to the host's model provider.
+- **The expected verdict comes from the card, not from detectors agreeing (2026-11-09)**: two detectors that read the same card make correlated mistakes. Deriving each variant's verdict from the approved card parameters gives a verdict source independent of either author.
 - **The UI protocol is an adapter, not a dependency**: AG-UI and A2UI are still evolving. The core produces structured questions and results, and the chosen protocol renders them.
 
 ## Dependencies / Assumptions
@@ -143,11 +192,14 @@ The intended product is a chat interface with the agent behind it. The user past
 - [Affects R21][Needs research] Evaluate TypeSafe Jev (typed decisions with calibrated probabilities; early access since 2026-09-15) against frontier-model structured output on the hand-labelled triage set. Compare accuracy and calibration (is a 0.7 probability right about 70% of the time?). Adopt it only if it clearly wins on calibration; at this volume, speed and cost don't decide it.
 - [Affects R19, R25][Technical] Profile structure, including how profile parameters feed the normal-model rules: which segments (retail, small business, MSB, ...) and which statistics (amount and frequency distributions per transaction code, balance ranges)? Keep it small, and grow it only as cards need parameters.
 - [Affects R23][Technical] Allocator algorithm: greedy pairwise covering is probably enough. Decide k and how to relax constraints when N is small.
-- [Affects R24][Technical] AG-UI vs A2UI vs both, and the front-end stack. Deferred until the intake flow works in a CLI.
+- [Affects R24, R27][Technical] Front-end stack for the local app: server-rendered pages (no Node toolchain, easier to package) vs a React/CopilotKit front end. Plan default: server-rendered first; CopilotKit only if chat or generative UI is wanted.
+- [Affects R33][Technical] The OS sandbox per platform: macOS first (Seatbelt `sandbox-exec` profile), Linux (bubblewrap) later. Decide whether Windows is in scope.
+- [Affects R35][Technical] The cost estimate: a price table per model plus token counts measured from earlier runs.
+- [Affects R38, R39][User decision] Brainstorm documents/artifacts and training use before Stage B fixes its output format.
 
 ## Next Steps
 
 - Plan 001 (in progress): `docs/plans/2026-09-30-001-feat-world-core-and-detector-prototype-plan.md`. The world core and Stage A detector prototype; its card schema supports profile parameter references (R19), and its world core implements the normal model, interventions and named draws (R25–R26).
-- Plan 002 (`/ce:plan`): Stage B. Episode generator, coverage planning (R22–R23), answer key, scoring.
-- Plan 003 (`/ce:plan`): intake. Triage, structured questions, institution profile, typed decision interface (R16–R21), run first through a CLI.
-- Plan 004 (`/ce:plan`): chat UI adapter (R24).
+- Plan `2026-11-09-001` (written): guided card approval in a local app. Structured parameters, AI card author plus triage (headless API), variant sweep with the card-derived oracle, background and over-citation checks, OS sandbox, workflow state machine and audit, the local web app, keychain and cost estimates, the launcher (R27–R36).
+- Plan `2026-11-09-002` (next, can run in parallel): thin Stage B. Single-flag episodes, answer key, recall scoring, no allocator. It gives the approval flow something to feed.
+- Later: full Stage B (multi-flag episodes, coverage allocator R22–R23, investigator scoring), the institution profile (R19), the typed decision interface and Jev evaluation (R21), the optional MCP adapter (R37), and documents/artifacts and training use (R38–R39, after a brainstorm).
