@@ -443,7 +443,7 @@ Every page states what the user is deciding and what happens next. Plain languag
 
 **Verification:** Tests pass. A manual walk-through on both cards (`uv run redflag-sim app`) completes without touching files.
 
-- [ ] **Unit 10: Launcher and packaging (macOS)**
+- [x] **Unit 10: Launcher and packaging (macOS)** (verified locally with a real launch; a clean-account double-click test is pending with the user)
 
 **Goal:** A non-technical user installs and starts the app with one launcher.
 

@@ -1,0 +1,58 @@
+# Red flag workbench: user guide
+
+The workbench turns a red flag from an AML alert or advisory into a tested, approved **red flag card**. You make two decisions:
+
+- what the red flag **means**: a plain sentence with numbers you can change;
+- whether the system **behaves** as you expect on a few example cases.
+
+You never read or write code. Everything happens in your web browser, on your own Mac.
+
+## Before you start
+
+- A Mac (macOS).
+- An API key for the AI model your organization uses (for example OpenAI). You enter it once, in **Settings**; it is stored in your Mac's Keychain.
+- About 15 minutes per red flag, plus the time the automatic check takes.
+
+## Starting the app
+
+1. Open the project folder in Finder, then the `packaging/macos` folder.
+2. Double-click **Redflag Sim.command**. The first time, macOS may ask whether to open it; choose **Open**.
+   - The first start installs what the app needs and can take a few minutes.
+3. Your browser opens the workbench. The Terminal window that appeared must stay open while you work; **closing it stops the app**.
+
+If the browser says "Please open the app from the launcher", the page was opened some other way (for example from a bookmark). Double-click the launcher again. If the app is already running, the launcher reopens it instead of starting a second copy.
+
+## Step by step
+
+1. **Settings**: paste your API key and click **Save**. The page then shows the key as *set*; it never shows the key itself. Optionally, enter the model's prices so that cost estimates can be shown.
+2. **Add red flags**: paste the text of the red flags, or upload the advisory as a PDF, and click **Read**. The page shows how long it will take and roughly what it will cost.
+3. **Triage**: each red flag is listed with a decision and the reason for it:
+   - *visible in transactions*;
+   - *visible with customer or account details*;
+   - *not visible in transaction data*, for example when it depends on who physically made a deposit.
+
+   If you disagree with a decision, change it and click **Save decision**.
+4. **Meaning**: read the sentence. Each number has a short reason next to it, and you can change it. Day limits also say how days are counted: *whole calendar days*, or *a rolling window of hours*. When the sentence says what the red flag means, click **confirm**.
+5. **Run the check**: click **Run the check**. The system writes example cases and a detector, then tests the detector:
+   - on dozens of variations just inside and just outside every number in the sentence;
+   - on ordinary bank activity, where it must stay silent.
+
+   You can leave the page; the check keeps running.
+6. **Review examples**: up to eight short examples, each marked **Flagged** or **Not flagged**. The highlighted (★) transactions are the ones that decided it. Answer each one:
+   - **Agree**: the result is right.
+   - **Disagree**: say whether the result should be the opposite, or which number is wrong. The card is updated and must be checked again.
+   - **Not sure**: approval waits until you answer.
+7. **Edge questions**: cases right at the edge of the red flag that its wording does not settle. A typical one: "the first deposit is on Monday at 17:00 and the last on Saturday at 08:00; does this count as within 5 days?" Answer **Yes** or **No**, or **Leave this case out**.
+8. **Approve**: the page shows what you are approving and anything still missing. When nothing is missing, click **Approve this red flag**. Your name, the time, the card version and the detector's fingerprint are recorded.
+   - **Download the evidence pack** gives your model-risk team a zip with everything that was tested and answered.
+
+## Trying it out
+
+On **Home**, open *Try it with the two example red flags* and click **Load the example red flags**. This adds a cash structuring card and a funnel account card as drafts, so you can walk through every step.
+
+## Good to know
+
+- **Changing a card after approval** creates a new version. It must be checked and approved again before it can be used.
+- **Nothing leaves your Mac except what is sent to the AI model.** The app listens only on your own computer. It sends no usage statistics, and code written by the AI runs in a macOS sandbox without network access.
+- **Technical details** shows the detector and the full test table. It is for specialists; you do not need it to approve.
+- **If a check fails or the app stops**, nothing is lost. Start the check again from **Run the check**.
