@@ -193,7 +193,7 @@ The intended product is a chat interface with the agent behind it. The user past
 - [Affects R19, R25][Technical] Profile structure, including how profile parameters feed the normal-model rules: which segments (retail, small business, MSB, ...) and which statistics (amount and frequency distributions per transaction code, balance ranges)? Keep it small, and grow it only as cards need parameters.
 - [Affects R23][Technical] Allocator algorithm: greedy pairwise covering is probably enough. Decide k and how to relax constraints when N is small.
 - [Affects R24, R27][Technical] Front-end stack for the local app: server-rendered pages (no Node toolchain, easier to package) vs a React/CopilotKit front end. Plan default: server-rendered first; CopilotKit only if chat or generative UI is wanted.
-- [Affects R33][Technical] The OS sandbox per platform: macOS first (Seatbelt `sandbox-exec` profile), Linux (bubblewrap) later. Decide whether Windows is in scope.
+- [Affects R33][Resolved 2026-11-09] macOS only for now, using a Seatbelt `sandbox-exec` profile behind a pluggable sandbox runner. Linux and Windows are out of scope.
 - [Affects R35][Technical] The cost estimate: a price table per model plus token counts measured from earlier runs.
 - [Affects R38, R39][User decision] Brainstorm documents/artifacts and training use before Stage B fixes its output format.
 

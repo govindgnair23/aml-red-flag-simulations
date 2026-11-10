@@ -52,7 +52,7 @@ See origin R2, R5, R16–R17 and R27–R37.
 
 - No Stage B in this plan. Single-flag episodes, the answer key and recall scoring come in Plan `2026-11-09-002`, which can run in parallel. This plan only exposes "approved" cards for it to consume.
 - No MCP adapter (R37), no CopilotKit or chat, no institution profile (R19), no Jev (R21).
-- macOS first for the OS sandbox and the launcher. Linux is a follow-up. Windows is undecided (see Open Questions).
+- macOS only (decided 2026-11-09). Linux and Windows are out of scope for now; the pluggable sandbox keeps them possible later.
 - Single user, local machine. No accounts, and no hosted deployment.
 - No documents/artifacts or training-use work (R38–R39 need a brainstorm first).
 
@@ -106,6 +106,7 @@ See origin R2, R5, R16–R17 and R27–R37.
 
 - Surface: local web app primary, MCP later (design review).
 - Second detector: cut for v1. The card-derived expected verdict replaces it (design review).
+- Platforms: macOS only for now.
 - "Not sure": blocks approval of that boundary until it's answered, or until the user narrows the variation range to exclude it. Both choices are recorded.
 
 ### Deferred to Implementation
@@ -113,7 +114,6 @@ See origin R2, R5, R16–R17 and R27–R37.
 - The exact parameter vocabulary (`comparison` operators, `unit` values, `semantics` options such as `calendar_days` vs `rolling_hours`). Start with what the two cards need and grow it card by card.
 - How many pairwise combinations the sweep runs: start with every pair of dimensions at their boundary values, capped at about 20, and tune.
 - The cost estimate formula: a per-model price table (user-editable in Settings) times token counts measured from earlier runs, with a conservative default before any run has happened.
-- Whether Windows is in scope (it affects Units 6 and 10). Ask the user before Unit 10.
 
 ## High-Level Technical Design
 
@@ -457,7 +457,7 @@ Every page states what the user is deciding and what happens next. Plain languag
 - Create: `docs/user_guide.md`
 - Test: `tests/app/test_launcher.py` (port selection, token URL, 127.0.0.1 bind)
 
-**Approach:** Keep it simple: a double-clickable `.command` script plus a user guide. A signed `.app` bundle or installer is a follow-up once the flow has proven itself. Ask the user whether Windows matters before going further.
+**Approach:** Keep it simple: a double-clickable `.command` script plus a user guide. A signed `.app` bundle or installer is a follow-up once the flow has proven itself.
 
 **Test scenarios:**
 - The service binds only to 127.0.0.1
