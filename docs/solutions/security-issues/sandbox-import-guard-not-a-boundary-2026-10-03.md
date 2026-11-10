@@ -60,6 +60,10 @@ All SQL runs through the one connection whose external access is disabled and lo
 - **Fail closed, in code.** `check_sandbox()` runs before the run root is even created. It raises `SandboxUnavailable` when `sandbox-exec` is missing or can't apply a trivial profile, or when `REDFLAG_SIM_SANDBOX=guard` is combined with `REDFLAG_SIM_UNTRUSTED=1` (set by the app worker).
 - **The guard really isn't a boundary.** The probe test run once in `guard` mode left `~/redflag-sandbox-probe.txt` in the home directory; under Seatbelt the same write is `PermissionError`. Tests about the OS layer pin `REDFLAG_SIM_SANDBOX=seatbelt` themselves, so a developer's guard-mode shell can't silently weaken them, and they delete that file before asserting.
 
+- **`allow default` still leaves side doors (found in review).** File and network denies alone let sandboxed code exec `/usr/bin/open <url>` (LaunchServices opens the URL in the unsandboxed browser: exfiltration without a socket), `/usr/bin/security` or `osascript`, and call Security.framework through ctypes. A Keychain item created by the same `python` binary is readable without a prompt. Deny `process-exec*` except the resolved interpreter, plus `lsopen`, `appleevent-send`, and mach lookups of `com.apple.SecurityServer`/`securityd`, `launchservicesd`/`lsd` and the pasteboard. Verify each one: `SecKeychainCopyDefault` returns 0 outside the sandbox and `-25307` inside.
+- **Symlinks are writes.** Seatbelt allows writes under the run root, and creating a symlink is a write. An example script could link `out/world/observable/transactions.csv` to `~/.ssh/id_rsa`, and the *unsandboxed* parent would read or copy it. Remove and refuse symlinks after every run, and refuse symlinked inputs.
+- **Test against real files, not directories.** The first "can't read the app data" probe opened a directory and failed with `IsADirectoryError` with or without the sandbox. Probe a real file at the real location, and assert `PermissionError`.
+
 Verified by `tests/sandbox/test_os_sandbox.py`:
 
 - no TCP connect and no DNS

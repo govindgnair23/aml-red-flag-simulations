@@ -494,3 +494,17 @@ Every page states what the user is deciding and what happens next. Plain languag
 - Previous plan: [docs/plans/2026-09-30-001-feat-world-core-and-detector-prototype-plan.md](2026-09-30-001-feat-world-core-and-detector-prototype-plan.md)
 - Design review: Fable Advisor session, 2026-11-09 (surface inversion, second detector cut, oracle derived from the card, sandbox first)
 - Architecture: [docs/architecture.md](../architecture.md)
+
+## Implementation status (2026-11-10)
+
+All ten units are implemented on `feat/local-app-guided-approval`, and `/ce:review` findings are fixed (354 tests; ruff clean). The plan stays `active` until these are done:
+
+- **Live runs (deferred by the user):**
+  - regenerate both cards' parameterized positives and rerun Stage A with the sweep and checks;
+  - the funnel detector is expected to fail over-citation and the `outflow_ratio` boundary until it cites only outflows. Whether c4 means all debits or only outflows of the deposited cash is a card-meaning question to confirm;
+  - the FIN-2014-A005 intake run (`redflag-sim intake <pdf>`; the user will provide the PDF).
+- **Manual checks:** the Unit 9 walk-through on both cards, and the Unit 10 double-click test on a clean macOS account.
+- **Follow-ups found in review:**
+  - a CLI for the app's non-approval actions (agent parity; approval stays human-only);
+  - idempotent re-submission of a partly failed intake;
+  - moving the worker-side runners out of `service.py`.
