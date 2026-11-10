@@ -21,6 +21,13 @@ INTAKE: chat; planned, see Plans 003–004
          card-level (what the red flag means) → card conditions
          institution-level (what normal looks like) → institution profile (asked once, reused)
 
+INTAKE (redflag_sim.intake): pasted text or an uploaded PDF
+  → extract: pypdf text with page markers (or paragraph markers), wrapped as untrusted data
+  → split (LLM): individual red flag statements with citations
+  → card author (LLM, one empty workspace per statement): triage.json + card.yaml
+  → deterministic checks: required fields exist (else not observable, overriding the model),
+    class from the fields (transactions | profile), schema errors fed back ≤ 2 times
+
 STAGE A: once per red flag (offline, approved by a person)
   red flag text
     → Card author (LLM): conditions + thresholds + required fields + variation dimensions

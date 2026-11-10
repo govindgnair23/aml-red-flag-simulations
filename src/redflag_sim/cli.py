@@ -1,4 +1,4 @@
-"""Command line: ``redflag-sim stage-a cards/<flag_id>``."""
+"""Command line: ``redflag-sim stage-a cards/<flag_id>``, ``redflag-sim intake <file>``."""
 
 from __future__ import annotations
 
@@ -34,7 +34,15 @@ def main(argv: list[str] | None = None) -> int:
         "--backend", choices=BACKENDS, default=None,
         help=f"author backend (default: ${BACKEND_ENV} or {DEFAULT_BACKEND})",
     )
+    intake = commands.add_parser("intake", help="draft cards from a text or PDF file (live model calls)")
+    intake.add_argument("source", type=Path, help="a .pdf or text file")
+    intake.add_argument("--document", default=None, help="document name for citations (default: file name)")
+    intake.add_argument("--out", type=Path, default=Path("runtime") / "intake", help="where to write drafts")
+    intake.add_argument("--backend", choices=BACKENDS, default=None)
     args = parser.parse_args(argv)
+
+    if args.command == "intake":
+        return _intake(args)
 
     result = run_stage_a(
         args.card_dir,
@@ -55,3 +63,28 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def _intake(args: argparse.Namespace) -> int:
+    from redflag_sim.cards import dump_card
+    from redflag_sim.intake import author_cards, pdf_pages, split_statements
+    from redflag_sim.intake.extract import document_text
+    from redflag_sim.stage_a.backends import make_backend
+
+    source: Path = args.source
+    if source.suffix.lower() == ".pdf":
+        document = document_text(pages=pdf_pages(source))
+    else:
+        document = document_text(text=source.read_text(encoding="utf-8"))
+    backend = make_backend(args.backend)
+    out: Path = args.out
+    statements = split_statements(document, backend, out / "split")
+    items = author_cards(statements, backend, out / "authors", document=args.document or source.name)
+    for item in items:
+        line = f"{item.statement.id} [{item.triage}] {item.statement.text[:80]}"
+        if item.card is not None:
+            (out / "cards").mkdir(parents=True, exist_ok=True)
+            dump_card(item.card, out / "cards" / f"{item.card.id}.yaml")
+            line += f" -> {item.card.id}"
+        print(f"{line}\n    {item.reason}")
+    return 0

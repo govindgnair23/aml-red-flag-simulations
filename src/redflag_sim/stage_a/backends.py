@@ -124,10 +124,12 @@ class CodexBackend:
                 "Your working directory is your workspace. Create and edit files there directly. "
                 "You cannot read anything outside it except installed packages, and you have no network."
             ),
-            "Run code only with these commands, from the workspace root:",
-            "",
         ]
-        lines += [f"- `{command} {TOOL_COMMANDS[t]}`: {TOOL_DESCRIPTIONS[t]}" for t in tools]
+        if tools:
+            lines += ["Run code only with these commands, from the workspace root:", ""]
+            lines += [f"- `{command} {TOOL_COMMANDS[t]}`: {TOOL_DESCRIPTIONS[t]}" for t in tools]
+        else:
+            lines.append("Do not run any commands.")
         return "\n".join(lines)
 
     def run(self, *, system_prompt: str, message: str, workspace: Path, tools: Sequence[str]) -> str:
@@ -189,10 +191,12 @@ class DeepAgentsBackend:
                 "Workspace paths start at `/` (e.g. `/examples/positive.py`). Use `write_file` to "
                 "create a file and `edit_file` to change it; `write_file` cannot overwrite."
             ),
-            "Run code only with these tools:",
-            "",
         ]
-        lines += [f"- {TOOL_DESCRIPTIONS[t]}" for t in tools]
+        if tools:
+            lines += ["Run code only with these tools:", ""]
+            lines += [f"- {TOOL_DESCRIPTIONS[t]}" for t in tools]
+        else:
+            lines.append("You have no tools that run code.")
         return "\n".join(lines)
 
     def run(self, *, system_prompt: str, message: str, workspace: Path, tools: Sequence[str]) -> str:

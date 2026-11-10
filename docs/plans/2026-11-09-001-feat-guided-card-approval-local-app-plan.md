@@ -342,7 +342,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** Tests pass on macOS. The full `uv run pytest` still passes elsewhere, with the OS tests skipped.
 
-- [ ] **Unit 7: AI card author and triage**
+- [x] **Unit 7: AI card author and triage** (offline; the live FIN-2014-A005 run via `redflag-sim intake` is pending approval)
 
 **Goal:** Pasted text or an uploaded PDF becomes draft cards with structured parameters, and each red flag is triaged with a reason.
 
