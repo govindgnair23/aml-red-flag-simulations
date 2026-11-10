@@ -3,7 +3,9 @@
 The profile starts from ``allow default`` (system libraries, devices and the dynamic
 loader keep working) and then:
 
-- denies all network access;
+- denies all network access, executing any program other than Python itself, opening
+  URLs or documents through LaunchServices, Apple events, and the Keychain,
+  LaunchServices and pasteboard mach services;
 - denies file writes everywhere except the run's root (and ``/dev/null``-style devices);
 - denies reads under ``$HOME`` and the user's temporary directory, which covers the
   repository, ``cards/`` (other cards' detectors and examples), Stage A work dirs with
@@ -20,11 +22,9 @@ cannot apply a profile, callers fail closed.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
-from functools import cache
 from pathlib import Path
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
@@ -55,10 +55,25 @@ def profile(root: Path, *, readable: list[Path] | None = None, denied: list[Path
     root_s = _real(root)
     reads = [_real(p) for p in (readable if readable is not None else default_readable())]
     denies = [_real(p) for p in (denied if denied is not None else denied_roots())]
+    executables = sorted({sys.executable, _real(sys.executable)})
     lines = [
         "(version 1)",
         "(allow default)",
         "(deny network*)",
+        # No other programs: `open <url>` would reach the network through LaunchServices,
+        # and `security`/`osascript` reach the Keychain and other apps.
+        "(deny process-exec*)",
+        *(f"(allow process-exec* (literal {_quote(e)}))" for e in executables),
+        "(deny lsopen)",
+        "(deny appleevent-send)",
+        # Keychain, LaunchServices and pasteboard services (reachable through ctypes).
+        (
+            "(deny mach-lookup"
+            ' (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd")'
+            ' (global-name-regex #"^com\\.apple\\.securityd") (global-name-regex #"^com\\.apple\\.security\\.")'
+            ' (global-name "com.apple.coreservices.launchservicesd") (global-name-regex #"^com\\.apple\\.lsd\\.")'
+            ' (global-name "com.apple.pasteboard.1") (global-name-regex #"^com\\.apple\\.pboard"))'
+        ),
         "(deny file-write*)",
         f"(allow file-write* (subpath {_quote(root_s)}))",
         (
@@ -80,10 +95,15 @@ def wrap(command: list[str], profile_text: str) -> list[str]:
     return [SANDBOX_EXEC, "-p", profile_text, *command]
 
 
-@cache
+_AVAILABLE = False
+
+
 def available() -> bool:
-    """Whether ``sandbox-exec`` exists here and can apply a profile."""
-    if sys.platform != "darwin" or not Path(SANDBOX_EXEC).exists() or shutil.which("true") is None:
+    """Whether ``sandbox-exec`` exists here and can apply a profile (only success is cached)."""
+    global _AVAILABLE
+    if _AVAILABLE:
+        return True
+    if sys.platform != "darwin" or not Path(SANDBOX_EXEC).exists():
         return False
     try:
         probe = subprocess.run(
@@ -92,4 +112,5 @@ def available() -> bool:
         )
     except (OSError, subprocess.SubprocessError):
         return False
-    return probe.returncode == 0
+    _AVAILABLE = probe.returncode == 0
+    return _AVAILABLE

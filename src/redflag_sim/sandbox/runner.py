@@ -99,14 +99,18 @@ class SandboxResult:
     #: The run's root directory. The caller owns it (and deletes it when done).
     root: Path
     outputs: dict[str, Path] = field(default_factory=dict)
+    #: Set when the run broke a sandbox rule detected afterwards (e.g. it created a symlink).
+    violation: str = ""
 
     @property
     def ok(self) -> bool:
-        return self.returncode == 0 and not self.timed_out
+        return self.returncode == 0 and not self.timed_out and not self.violation
 
     @property
     def error(self) -> str:
         """The exception that ended the run, without the stack ("" when ok)."""
+        if self.violation:
+            return self.violation
         if self.timed_out:
             return "timed out"
         if self.ok:
@@ -146,6 +150,9 @@ def run_script(
     for directory in (out, inputs_dir, root / "tmp"):
         directory.mkdir(parents=True, exist_ok=True)
 
+    for source in [script, *(files or {}).values(), *(inputs or {}).values()]:
+        if Path(source).is_symlink():
+            raise ValueError(f"refusing to copy a symbolic link into the sandbox: {source}")
     script_path = work / Path(script).name
     shutil.copyfile(script, script_path)
     for name, source in (files or {}).items():
@@ -186,13 +193,15 @@ def run_script(
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:  # the group exited between the timeout and the kill
-            pass
+        _kill_group(proc)
         stdout, stderr = proc.communicate()
+    except BaseException:  # e.g. the worker is being stopped: never leave the child running
+        _kill_group(proc)
+        proc.wait()
+        raise
 
-    outputs = {
+    violation = _remove_links(root)
+    outputs = {} if violation else {
         str(path.relative_to(out)): path for path in sorted(out.rglob("*")) if path.is_file()
     }
     return SandboxResult(
@@ -203,4 +212,22 @@ def run_script(
         workdir=work,
         root=root,
         outputs=outputs,
+        violation=violation,
     )
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:  # the group already exited
+        pass
+
+
+def _remove_links(root: Path) -> str:
+    """Delete symlinks the run created, so the unsandboxed parent never follows one."""
+    links = [p for p in root.rglob("*") if p.is_symlink()]
+    for link in links:
+        link.unlink()
+    if links:
+        return f"the script created {len(links)} symbolic link(s), which the sandbox does not allow"
+    return ""

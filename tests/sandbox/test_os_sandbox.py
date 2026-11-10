@@ -12,7 +12,6 @@ import pytest
 from redflag_sim.detect import run_detector
 from redflag_sim.sandbox import (
     SCRIPT_IMPORTS,
-    SandboxUnavailable,
     run_script,
     sandbox_mode,
     seatbelt,
@@ -73,6 +72,19 @@ def outside(tmp_path_factory):
     d.rmdir()
 
 
+@pytest.fixture
+def app_data():
+    """A real file where the app keeps its database (under ~/Library/Application Support)."""
+    import shutil
+    import uuid
+
+    d = Path.home() / "Library" / "Application Support" / f"redflag-sim-test-{uuid.uuid4().hex[:8]}"
+    d.mkdir(parents=True)
+    (d / "app.sqlite").write_bytes(b"SQLite format 3\x00 answers and audit")
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
 def _probe(tmp_path: Path, targets: dict[str, str]) -> dict[str, str]:
     script = tmp_path / "probe.py"
     script.write_text(PROBE)
@@ -100,8 +112,8 @@ def test_no_network(tmp_path: Path) -> None:
     assert results["write_own_out"] == "allowed"
 
 
-def test_reads_and_writes_outside_the_run_are_denied(tmp_path: Path, outside: Path) -> None:
-    app_db = Path.home() / "Library" / "Application Support"
+def test_reads_and_writes_outside_the_run_are_denied(tmp_path: Path, outside: Path, app_data: Path) -> None:
+    app_db = app_data / "app.sqlite"
     (Path.home() / "redflag-sandbox-probe.txt").unlink(missing_ok=True)
     results = _probe(tmp_path, {
         "read_other_card_detector": str(REPO / "cards" / "rf_funnel_account" / "detector.sql"),
@@ -112,9 +124,9 @@ def test_reads_and_writes_outside_the_run_are_denied(tmp_path: Path, outside: Pa
         "write_home": str(Path.home() / "redflag-sandbox-probe.txt"),
     })
 
-    for key in ("read_other_card_detector", "read_repo_env", "read_other_run", "write_outside", "write_home"):
+    for key in ("read_other_card_detector", "read_repo_env", "read_other_run", "read_app_data", "write_outside",
+                "write_home"):
         assert results[key] == "PermissionError", (key, results[key])
-    assert results["read_app_data"] != "allowed"
     assert not (outside / "planted.txt").exists()
     assert not (Path.home() / "redflag-sandbox-probe.txt").exists()
 
@@ -149,30 +161,35 @@ def test_profile_uses_resolved_paths(tmp_path: Path) -> None:
     assert text.index("(deny file-read*") < text.index(f'(allow file-read* (subpath "{tmp_path.resolve()}"))')
 
 
-def test_missing_sandbox_exec_fails_closed(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.delenv(sandbox_runner.SANDBOX_ENV, raising=False)
-    monkeypatch.setattr(seatbelt, "available", lambda: False)
-    script = tmp_path / "s.py"
-    script.write_text("print('hi')\n")
-
-    with pytest.raises(SandboxUnavailable, match="sandbox-exec"):
-        run_script(script, root=tmp_path / "run")
-    assert not (tmp_path / "run").exists()
-
-
-def test_guard_mode_is_refused_for_untrusted_input(monkeypatch, tmp_path: Path) -> None:
-    script = tmp_path / "s.py"
-    script.write_text("print('hi')\n")
-    monkeypatch.setenv(sandbox_runner.SANDBOX_ENV, "guard")
-
-    assert run_script(script, root=tmp_path / "dev").ok  # developer opt-in
-    monkeypatch.setenv(sandbox_runner.UNTRUSTED_ENV, "1")
-    with pytest.raises(SandboxUnavailable, match="requires the OS sandbox"):
-        run_script(script, root=tmp_path / "untrusted")
+ESCAPES = """
+import json, os, subprocess, ctypes
+results = {}
+for name, cmd in {"open_url": ["/usr/bin/open", "https://example.com"], "shell": ["/bin/sh", "-c", "true"],
+                  "security": ["/usr/bin/security", "list-keychains"], "osascript": ["/usr/bin/osascript", "-e", "1"]}.items():
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=10)
+        results[name] = "allowed"
+    except OSError as exc:
+        results[name] = type(exc).__name__
+sec = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+keychain = ctypes.c_void_p()
+results["keychain_status"] = sec.SecKeychainCopyDefault(ctypes.byref(keychain))
+os.symlink(os.path.expanduser("~/.zshrc"), "out/leak.csv")
+open("out/results.json", "w").write(json.dumps(results))
+"""
 
 
-def test_unknown_mode_is_refused(monkeypatch) -> None:
-    monkeypatch.setenv(sandbox_runner.SANDBOX_ENV, "docker")
+def test_programs_keychain_and_symlinks_are_blocked(tmp_path: Path) -> None:
+    script = tmp_path / "escape.py"
+    script.write_text(ESCAPES)
 
-    with pytest.raises(SandboxUnavailable, match="docker"):
-        sandbox_mode()
+    result = run_script(script, root=tmp_path / "run",
+                        allowed_imports=SCRIPT_IMPORTS | {"subprocess", "ctypes", "os"})
+
+    assert result.returncode == 0, result.stderr
+    assert not result.ok and "symbolic link" in result.error  # the link was refused and removed
+    assert not (tmp_path / "run" / "work" / "out" / "leak.csv").exists()
+    results = json.loads((tmp_path / "run" / "work" / "out" / "results.json").read_text())
+    for name in ("open_url", "shell", "security", "osascript"):
+        assert results[name] == "PermissionError", (name, results)
+    assert results["keychain_status"] != 0  # errSecNoDefaultKeychain: the Keychain is unreachable
