@@ -274,7 +274,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** Tests pass. Rerun Stage A on both cards (offline where possible, live opt-in for the funnel fix) until they pass.
 
-- [ ] **Unit 5: Scenarios, edge questions and answers**
+- [x] **Unit 5: Scenarios, edge questions and answers** (dry run verified on cash structuring with the fixture positive: 8 scenarios, 1 edge question; the funnel dry run needs its regenerated positive)
 
 **Goal:** Turn Stage A output into at most about 8 human-readable scenarios plus edge questions, and turn the answers back into examples or clarifications.
 

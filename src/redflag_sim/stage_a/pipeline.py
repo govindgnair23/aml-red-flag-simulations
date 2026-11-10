@@ -41,8 +41,21 @@ from redflag_sim.stage_a.examples import (
     check_example_set,
     expected_names,
 )
+from redflag_sim.stage_a.questions import (
+    EdgeQuestion,
+    edge_questions,
+    load_user_examples,
+)
 from redflag_sim.stage_a.review import write_review
-from redflag_sim.stage_a.sweep import SweepResult, build_variants, explain, judge
+from redflag_sim.stage_a.scenarios import Scenario, select_scenarios
+from redflag_sim.stage_a.sweep import (
+    SweepResult,
+    build_variants,
+    explain,
+    judge,
+    plan_variants,
+    user_variants,
+)
 from redflag_sim.stage_a.tools import DETECTOR_FILE, background_worlds
 
 DETECTOR_ATTEMPTS = 3
@@ -109,6 +122,9 @@ class StageAResult:
     attempts: list[Attempt] = field(default_factory=list)
     model: str = ""
     work: Path | None = None
+    #: For the behavior page (set when Stage A passed).
+    scenarios: list[Scenario] = field(default_factory=list)
+    questions: list[EdgeQuestion] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -159,7 +175,9 @@ def to_failure(card: Card, outcome: ExampleOutcome) -> Failure:
     )
 
 
-def _with_variants(card: Card, examples: ExampleSet, work: Path, sweep: bool) -> ExampleSet:
+def _with_variants(
+    card: Card, examples: ExampleSet, work: Path, sweep: bool, card_dir: Path | None = None
+) -> ExampleSet:
     """Build the sweep variants of a clean example set; their failures are example problems."""
     if not sweep or examples.problems:
         return examples
@@ -172,7 +190,8 @@ def _with_variants(card: Card, examples: ExampleSet, work: Path, sweep: bool) ->
     variants_dir = work / "variants"
     if variants_dir.exists():
         shutil.rmtree(variants_dir)
-    variants = build_variants(card, positive.script, variants_dir)
+    planned = plan_variants(card) + user_variants(load_user_examples(card_dir) if card_dir else [])
+    variants = build_variants(card, positive.script, variants_dir, variants=planned)
     problems = [
         f"positive.py with settings {{{v.variant.name}}}: "
         + (f"failed to run: {v.run.error}" if not v.run.ok else "; ".join(v.mismatches))
@@ -203,7 +222,7 @@ def _examples(
             runs=runs,
             problems=check_example_set(card, runs),
         )
-        examples = _with_variants(card, examples, work, sweep)
+        examples = _with_variants(card, examples, work, sweep, card_dir)
         if not examples.problems:
             return examples
         feedback = examples.problems
@@ -211,12 +230,12 @@ def _examples(
         feedback = None
     if author is None:
         raise StageAError("an example author is required to write examples")
-    examples = _with_variants(card, author_examples(card, workspace, author, feedback=feedback), work, sweep)
+    examples = _with_variants(card, author_examples(card, workspace, author, feedback=feedback), work, sweep, card_dir)
     for _ in range(attempts - 1):
         if not examples.problems:
             break
         examples = _with_variants(
-            card, author_examples(card, workspace, author, feedback=examples.problems), work, sweep
+            card, author_examples(card, workspace, author, feedback=examples.problems), work, sweep, card_dir
         )
     return examples
 
@@ -357,6 +376,9 @@ def run_stage_a(
         )
         _install(card_dir, result)
 
+    if result.passed:
+        result.scenarios = select_scenarios(card, result)
+        result.questions = edge_questions(card, result.sweep)
     status = "conditions_approved" if result.passed else "needs_attention"
     if status != card.status:
         result.card = set_status(card_dir, status)

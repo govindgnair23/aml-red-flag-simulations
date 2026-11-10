@@ -47,6 +47,8 @@ class Variant:
     #: Parameters this variant probes (empty for unlinked-dimension variants).
     params: tuple[str, ...] = ()
     purpose: str = ""
+    #: A person's verdict for this variant (permanent user example); overrides the oracle.
+    expected: str | None = None
 
 
 @dataclass(frozen=True)
@@ -210,6 +212,15 @@ def _pairwise(card: Card, limit: int) -> list[Variant]:
     return out[:limit]
 
 
+def user_variants(examples: Iterable[tuple[str, dict[str, Any]]]) -> list[Variant]:
+    """Permanent user examples (``questions.load_user_examples``) as variants with a fixed verdict."""
+    return [
+        Variant(f"{name} ({_describe(ex['settings']) or 'defaults'})", dict(ex["settings"]), (),
+                "user example", ex["expected"])
+        for name, ex in examples
+    ]
+
+
 def _describe(settings: dict[str, Any]) -> str:
     return ", ".join(f"{k}={v}" for k, v in settings.items())
 
@@ -249,7 +260,12 @@ def build_variants(
             continue
         realized = realized_settings(card, run)
         mismatches = tuple(settings_mismatches(card, variant.settings, realized))
-        verdict = None if mismatches else expected_verdict(card, realized)
+        if mismatches:
+            verdict = None
+        elif variant.expected is not None:
+            verdict = Verdict(variant.expected, ())
+        else:
+            verdict = expected_verdict(card, realized)
         runs.append(VariantRun(variant, run, realized, mismatches, verdict))
     return runs
 
