@@ -148,3 +148,24 @@ def test_no_page_leaks_keys_sql_or_evidence(ui) -> None:
             assert "SELECT" not in text and sql[:40] not in text, page
         assert "evidence.csv" not in text and "answer/" not in text, page
     assert sql.strip()[:40] in _text(_app("technical"))
+
+
+def test_triage_shows_what_happened_to_an_override(ui) -> None:
+    service, _ = ui
+    sid = service.store.run("INSERT INTO submissions(document, kind, created) VALUES ('Doc', 'text', 'now')")
+    service.store.run(
+        "INSERT INTO intake_items(submission_id, statement, citation, triage, reason, status, card_id, override, created)"
+        " VALUES (?, 'Foreign-agent-directed round payments', '', 'profile', 'The AI could not draft a valid card: x',"
+        " 'needs_attention', NULL, 'profile', 'now')", sid)
+    service.store.run(
+        "INSERT INTO intake_items(submission_id, statement, citation, triage, reason, status, card_id, override, created)"
+        " VALUES (?, 'Cash structuring', '', 'transactions', 'Visible.', 'draft', 'rf_cash_structuring', NULL, 'now')",
+        sid)
+
+    at = _app("triage")
+
+    text = _text(at)
+    assert "could not draft a card yet" in text
+    assert any(b.label == "Try again" for b in at.button)
+    assert "Draft card ready" in text and "rf_cash_structuring" in text
+    assert any("check the meaning" in link.label for link in at.get("page_link"))

@@ -380,3 +380,61 @@ def test_import_keeps_the_card_file_as_written(reviewed) -> None:
     # Only the status line may differ (and it changes as the card moves through the steps).
     strip = [line for line in original.splitlines() if not line.startswith("status:")]
     assert [line for line in imported.splitlines() if not line.startswith("status:")] == strip
+
+
+def _rejected_item(service, session) -> int:
+    """An intake item the AI triaged as not observable (like the MSB foreign-agent flag)."""
+    from redflag_sim.intake.author import IntakeItem
+    from redflag_sim.intake.extract import Statement
+
+    sid = service.store.run("INSERT INTO submissions(document, kind, created) VALUES ('Doc', 'text', 'now')")
+    item = IntakeItem(Statement("s1", "An MSB sends repeated foreign-agent-directed round-dollar payments.", ""),
+                      "not_observable", "Foreign agents cannot be identified.", status="not_observable")
+    service._store_item(sid, item)
+    return service.intake_items()[-1]["id"]
+
+
+def test_override_to_observable_drafts_a_card(tmp_path: Path) -> None:
+    import yaml
+    from langchain_core.messages import AIMessage
+    from stage_a.fakes import call, write
+
+    card = yaml.safe_load((CASH / "card.yaml").read_text()) | {"id": "rf_msb_round_wires"}
+    model = ScriptedModel(replies=[
+        write("/triage.json", '{"class": "not_observable", "reason": "Foreign agents are not visible."}', "t1"),
+        AIMessage(content="not observable"),
+        call("edit_file", {"file_path": "/triage.json", "old_string": "not_observable", "new_string": "profile"}, "e1"),
+        write("/card.yaml", yaml.safe_dump(card, sort_keys=False), "c1"),
+        AIMessage(content="drafted"),
+    ])
+    service = make_service(tmp_path / "home", model)
+    session = service.open_session(TOKEN, HEADERS)
+    item_id = _rejected_item(service, session)
+
+    job = service.override_triage(session, item_id, "profile")
+    assert service.override_triage(session, item_id, "profile") == job  # no duplicate while queued
+    jobs.run_pending(service)
+
+    item = next(i for i in service.intake_items() if i["id"] == item_id)
+    assert item["card_id"] == "rf_msb_round_wires" and item["status"] == "draft"
+    assert service.card_state("rf_msb_round_wires") == "draft"
+
+
+def test_override_that_cannot_be_drafted_stays_visible_and_can_be_retried(tmp_path: Path) -> None:
+    from langchain_core.messages import AIMessage
+    from stage_a.fakes import write
+
+    replies = [write("/triage.json", '{"class": "not_observable", "reason": "Nothing to see."}', "t"),
+               AIMessage(content="no")] * 3
+    service = make_service(tmp_path / "home", ScriptedModel(replies=list(replies)))
+    session = service.open_session(TOKEN, HEADERS)
+    item_id = _rejected_item(service, session)
+
+    service.override_triage(session, item_id, "profile")
+    jobs.run_pending(service)
+
+    item = next(i for i in service.intake_items() if i["id"] == item_id)
+    assert item["card_id"] is None and item["status"] == "needs_attention"
+    assert item["override"] == "profile" and item["triage"] == "profile"
+    assert "could not draft" in item["reason"]
+    assert service.override_triage(session, item_id, "profile") is not None  # "Try again" queues a new job

@@ -23,7 +23,20 @@ Write `/triage.json`:
 
 - `transactions`: visible in the transaction patterns alone.
 - `profile`: visible only together with customer or account fields (occupation, expected volume, account age, product).
-- `not_observable`: needs something the data above does not contain (identities of depositors, documents, intent, news, relationships). Say what is missing.
+- `not_observable`: **only** when nothing meaningful is left once the facts the data lacks are removed. Say what is missing.
+
+**Triage on the observable core.** Most red flags mix a pattern you can see (amounts, round numbers, frequency, timing, channels, counterparties, countries, customer type or industry) with a qualifier you cannot see (who really directed a payment, intent, ownership, relationships, documents, news). When the pattern is visible, draft a card for that pattern and list each unobservable qualifier in `notes`. The tested card is then a faithful, narrower version of the red flag. Use the closest columns as proxies:
+
+- the kind of customer or business (an MSB, a car dealer, a "Mexico-based business"): `customers.type`, `customers.occupation_or_industry` and `customers.country`;
+- foreign or cross-border: `transactions.counterparty_country` (and `customers.country`);
+- the other party: `transactions.counterparty_name` and `transactions.counterparty_account`;
+- round-dollar amounts: `transactions.amount` (e.g. a whole multiple of 1,000).
+
+Examples:
+
+- "Deposits by several unrelated people into one account": the depositors cannot be identified, but out-of-area cash deposits into one account can be. Draft the deposit pattern; put "several unrelated depositors" in `notes`.
+- "An MSB sends repeated payments directed by foreign agents in round amounts": who directed them is not visible, but an MSB customer sending repeated round-amount wires to foreign counterparties is. Draft that; put "directed by foreign agents" in `notes`.
+- "A customer is the subject of negative news": nothing in the data shows it, so this one is `not_observable`.
 
 ## Step 2: the card (only for `transactions` or `profile`)
 
@@ -64,6 +77,6 @@ Rules:
 - Each variation dimension that varies a threshold names it in `param` and says how it is measured from the red-flag transactions: `stat` is one of count, span_days, amount, distinct_accounts, distinct_branches, distinct_branch_states, codes, debit_credit_ratio, outflow_delay_days, optionally filtered by `code` or `direction`. Dimensions that do not change whether the red flag is present (e.g. number of branches used) have no `param`.
 - Keep it small: usually 2–5 conditions and 3–7 dimensions.
 
-`write_file` cannot overwrite; to fix a file, use `edit_file`. When asked to fix errors, fix exactly those.
+`write_file` cannot overwrite; to fix a file, use `edit_file`. When asked to fix errors, fix exactly those. If the reviewer has decided that the red flag is observable, you must write `/card.yaml` for its observable core (and set the class to `transactions` or `profile`); do not answer `not_observable`.
 
 Reply with one sentence summarizing the card or the triage decision.

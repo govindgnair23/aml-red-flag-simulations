@@ -162,3 +162,41 @@ def test_model_cannot_pre_confirm_semantics_or_set_detector_version(tmp_path: Pa
     assert item.card is not None
     assert item.card.param("c4.days").confirmed is False  # only a person confirms semantics
     assert item.card.detector_version is None
+
+
+def test_prompt_triages_on_the_observable_core() -> None:
+    from redflag_sim.intake.extract import PROMPTS
+
+    prompt = (PROMPTS / "card_author.md").read_text()
+
+    assert "observable core" in prompt and "notes" in prompt
+    assert "directed by foreign agents" in prompt  # the worked example that was being rejected
+
+
+def test_override_turns_not_observable_into_a_retry_until_a_card_exists(tmp_path: Path) -> None:
+    msb = {**STRUCTURING, "id": "rf_msb_round_wires", "notes": "Who directed the payments is not observable."}
+    model = ScriptedModel(replies=[
+        *_files(None, "not_observable", "Foreign agents cannot be identified.", 1),
+        # retry: the author fixes its triage and writes the card
+        call("edit_file", {"file_path": "/triage.json", "old_string": "not_observable", "new_string": "profile"}, "e1"),
+        write("/card.yaml", yaml.safe_dump(msb, sort_keys=False), "c2"),
+        AIMessage(content="drafted the observable core"),
+    ])
+
+    item = author_card(Statement("s1", "An MSB sends repeated foreign-agent-directed round-dollar payments.", ""),
+                       model, tmp_path, document="Doc", require_card=True)
+
+    assert item.card is not None and item.card.id == "rf_msb_round_wires"
+    assert item.attempts == 2
+    retry_message = model.received[-2][1].content
+    assert "reviewer decided this red flag is observable" in retry_message
+
+
+def test_override_that_still_fails_reports_why(tmp_path: Path) -> None:
+    model = ScriptedModel(replies=_files(None, "not_observable", "Nothing to see.", 1))
+
+    item = author_card(Statement("s1", "Negative news.", ""), model, tmp_path, document="Doc",
+                       require_card=True, retries=1)
+
+    assert item.card is None and item.status == "needs_attention"
+    assert "could not draft" in item.reason

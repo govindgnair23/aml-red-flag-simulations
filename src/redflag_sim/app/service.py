@@ -247,6 +247,13 @@ class Service:
             return self.store.all("SELECT * FROM intake_items ORDER BY id")
         return self.store.all("SELECT * FROM intake_items WHERE submission_id = ? ORDER BY id", submission)
 
+    def item_job(self, item_id: int) -> dict[str, Any] | None:
+        """The latest re-drafting job for an intake item (after a triage override), if any."""
+        for job in self.store.all("SELECT * FROM jobs WHERE kind = 'intake_one' ORDER BY id DESC"):
+            if json.loads(job["payload"]).get("item") == item_id:
+                return job
+        return None
+
     def submissions(self) -> list[dict[str, Any]]:
         return self.store.all("SELECT * FROM submissions ORDER BY id DESC")
 
@@ -301,6 +308,9 @@ class Service:
         if item["card_id"]:
             self.store.run("UPDATE cards SET triage = ? WHERE id = ?", triage, item["card_id"])
             return None
+        active = self.item_job(item_id)
+        if active is not None and active["state"] in jobs.ACTIVE:
+            return active["id"]
         return jobs.submit(self.store, "intake_one", payload={"item": item_id, "triage": triage})
 
     def run_intake_one_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
@@ -310,14 +320,15 @@ class Service:
         item = self.store.one("SELECT * FROM intake_items WHERE id = ?", job["payload"]["item"])
         sub = self.store.one("SELECT * FROM submissions WHERE id = ?", item["submission_id"])
         author = self._author()
-        note = (f"The reviewer believes this red flag is visible in {job['payload']['triage']} data. "
-                "Draft a card unless a required field truly does not exist.")
+        note = (f"The reviewer decided this red flag is visible in {job['payload']['triage']} data. Draft a card "
+                "for its observable core and list in notes what the data cannot show.")
         result = author_card(Statement(f"item{item['id']}", item["statement"], item["citation"]), author,
                              self.paths.runs / f"intake_one_{job['id']}", document=sub["document"],
-                             taken=self._taken_ids(), note=note)
+                             taken=self._taken_ids(), note=note, require_card=True)
+        status = result.status if result.card is not None else "needs_attention"
         self.store.run("UPDATE intake_items SET triage = ?, reason = ?, status = ?, card_id = ? WHERE id = ?",
-                       result.triage, result.reason, result.status,
-                       result.card.id if result.card else None, item["id"])
+                       result.triage if result.card is not None else job["payload"]["triage"], result.reason,
+                       status, result.card.id if result.card else None, item["id"])
         if result.card is not None:
             self._add_card(result.card, triage=result.triage, reason=result.reason)
         return self._usage(author), getattr(author, "label", "")

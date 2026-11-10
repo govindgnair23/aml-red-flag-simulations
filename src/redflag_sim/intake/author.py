@@ -161,6 +161,7 @@ def author_card(
     taken: set[str] | None = None,
     retries: int = RETRIES,
     note: str | None = None,
+    require_card: bool = False,
 ) -> IntakeItem:
     """Triage one statement and, if it can be simulated, draft its card."""
     if workspace.exists():
@@ -173,6 +174,12 @@ def author_card(
         backend.run(system_prompt=system_prompt, message=author_message(statement, document, errors, note),
                     workspace=workspace, tools=[])
         kind, value = _check(workspace, statement, document, taken or set())
+        if kind == "not_observable" and require_card:
+            # The reviewer overrode the triage: a "not observable" answer is an error to fix.
+            kind, value = "errors", [(
+                "The reviewer decided this red flag is observable. Write /card.yaml for its observable core, "
+                f"list what the data cannot show in notes, and change the class in /triage.json. ({value})"
+            )]
         if kind == "not_observable":
             return IntakeItem(statement, "not_observable", value, status="not_observable", attempts=attempt)
         if kind == "card":
@@ -183,7 +190,8 @@ def author_card(
                 reason = f"{reason} (Classified as {actual} from the fields it uses.)"
             return IntakeItem(statement, actual, reason, card=card, attempts=attempt, class_overridden=overridden)
         errors = value
-    return IntakeItem(statement, "transactions", "The draft card could not be completed.",
+    return IntakeItem(statement, "transactions",
+                      "The AI could not draft a valid card: " + "; ".join(errors or [])[:500],
                       status="needs_attention", problems=list(errors or []), attempts=retries + 1)
 
 
