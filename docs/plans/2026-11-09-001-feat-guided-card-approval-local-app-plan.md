@@ -357,7 +357,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 **Approach:**
 - `extract.py`: `pypdf` text extraction, then an LLM splits the text into individual red flag statements, keeping source citations (page or paragraph).
 - `author.py`: one Deep Agents call per statement produces:
-  - a triage class (visible in transactions / visible with profile or account fields / not observable) and its reason
+  - a triage class (visible in transactions / visible with profile or account fields / not observable) and its reason. Superseded on 2026-11-11 by taxonomy tags from a separate routing call (see Decisions and deviations); the class is now internal.
   - for simulatable flags, a draft card with templates, parameters (with `why`), required fields and variation dimensions linked to parameters
 
   Validate with the card schema; on errors, feed them back up to 2 times. The required-fields check against the exported columns is the deterministic "simulatable" test, and it overrides the model's class if they disagree.
@@ -424,7 +424,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 **Approach:** Pages:
 1. **Home:** the red flags and their states.
 2. **Add red flags:** paste or upload, with an example of what to paste.
-3. **Triage:** each item, its class and reason, with Override.
+3. **Triage:** each item with its draft, the reason it was left out, or a yes/no question (no classes or tags are shown), with Override.
 4. **Meaning:** the sentence with editable parameter fields, each with a "why"; Confirm.
 5. **Check:** time and cost estimate, Run, progress.
 6. **Behavior:** scenario cards with highlighted transactions, and Agree / Disagree / Not sure.
@@ -470,6 +470,7 @@ Every page states what the user is deciding and what happens next. Plain languag
 ## Decisions and deviations
 
 - **2026-11-10, Unit 10 scope (user decision): CLI launch only for v1.** The app starts only from the command line (`uv run redflag-sim app`). `packaging/macos/Redflag Sim.command` was removed, and no double-click, app-bundle or installer work is planned for v1. A first-run API key prompt in the launcher replaces "enter the key in Settings first". Requirement R36 is updated to match. Everything else in the plan is unchanged.
+- **2026-11-11, Unit 7 triage (user decision, relayed from the Chief of Staff session; design in `docs/brainstorms/2026-11-10-red-flag-type-coverage-requirements.md`, R40 and R50–R51).** Triage outputs taxonomy tags instead of the three buckets: one primary and any secondary tags from 1A–1D, 2A–2C, 3A–3C, 4A–4B, 5A–5B, 6, 7 and 8 (8 = not observable), each with a probability, plus a plain-language reason. Tags come from a swappable decision interface (`intake.routing.TriageRouter`, R21). The only backend is frontier-model structured output (`ModelRouter`); Jev is not integrated. Tag 8 excludes a red flag only at p ≥ 0.8. Below that, if 8 is the primary tag or p ≥ 0.5, the user is asked a plain yes/no question with the reason. An author refusal after an observable route is also a question. Users never see tags, types or probabilities; the Triage page shows a draft, a reason for leaving it out, or the question, and the three-bucket picker is gone. Tags are stored on the intake item, on the card row (`cards.tags`) and in the `drafted` audit record, for the follow-up plan's type-specific playbooks. Playbooks, type-specific questions and displays are out of scope here. The type descriptions in `prompts/route.md` are drafted from the coverage table, because the vault's `Red_flag_types.md` was not available; check them against it.
 
 ## System-Wide Impact
 

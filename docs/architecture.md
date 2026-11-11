@@ -16,7 +16,7 @@ Downstream systems see only the observable CSVs. The answer key is kept separate
 ```
 INTAKE: chat; planned, see Plans 003–004
   red flags (text / advisory)
-    → Triage (typed decision): visible in transactions | visible with profile fields | not observable → excluded, with reason
+    → Triage (typed decision): taxonomy tags; confident "not observable" → excluded, with reason; unsure → ask the user
     → Draft cards + structured questions → user answers
          card-level (what the red flag means) → card conditions
          institution-level (what normal looks like) → institution profile (asked once, reused)
@@ -24,7 +24,13 @@ INTAKE: chat; planned, see Plans 003–004
 INTAKE (redflag_sim.intake): pasted text or an uploaded PDF
   → extract: pypdf text with page markers (or paragraph markers), wrapped as untrusted data
   → split (LLM): individual red flag statements with citations
+  → routing (typed decision, intake.routing.TriageRouter; frontier-model JSON for now, Jev later):
+    taxonomy tags (primary + secondary, 1A … 7, 8 = not observable) with probabilities and a plain reason.
+    p(8) ≥ 0.8 → excluded with the reason; 8 primary or p(8) ≥ 0.5 → a yes/no question to the user;
+    otherwise drafted. Tags are internal (never shown); stored on the intake item, cards.tags and the
+    drafted audit record for later type-specific playbooks.
   → card author (LLM, one empty workspace per statement): triage.json + card.yaml
+    (a refusal after an observable route becomes the user's question too)
   → deterministic checks: required fields exist (else not observable, overriding the model),
     class from the fields (transactions | profile), schema errors fed back ≤ 2 times
 

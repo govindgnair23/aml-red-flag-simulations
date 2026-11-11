@@ -40,12 +40,12 @@ If the browser says "Please open the app from the launcher", the page was opened
 
 1. **Settings** (optional): replace your API key, choose another model, or enter the model's prices so that cost estimates can be shown. The page shows a key only as *set* or *not set*.
 2. **Add red flags**: paste the text of the red flags, or upload the advisory as a PDF, and click **Read**. The page shows how long it will take and roughly what it will cost.
-3. **Triage**: each red flag is listed with a decision and the reason for it:
-   - *visible in transactions*;
-   - *visible with customer or account details*;
-   - *not visible in transaction data*, for example when it depends on who physically made a deposit.
+3. **Triage**: each red flag gets one of three outcomes:
+   - a **draft card**, when it can be tested with bank data;
+   - **left out**, with the reason, when the AI is confident the data cannot show it (for example when it depends only on who physically made a deposit);
+   - a **question**, when the AI is unsure: "Could this red flag show up in a customer's transactions or account details?" Answer **Yes** to draft a card, or **No** to leave it out.
 
-   If you disagree with a decision, change it and click **Save decision**.
+   If you disagree, click **It can be tested: draft a card** on a red flag that was left out, or **Leave this red flag out** on a draft.
 4. **Meaning**: read the sentence. Each number has a short reason next to it, and you can change it. Day limits also say how days are counted: *whole calendar days*, or *a rolling window of hours*. When the sentence says what the red flag means, click **confirm**.
 5. **Run the check**: click **Run the check**. The system writes example cases and a detector, then tests the detector:
    - on dozens of variations just inside and just outside every number in the sentence;
