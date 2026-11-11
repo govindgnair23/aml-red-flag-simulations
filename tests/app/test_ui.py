@@ -290,3 +290,29 @@ def test_home_deletes_a_red_flag_after_confirmation(ui) -> None:
 
     assert "rf_funnel_account" not in {c["id"] for c in service.cards()}
     assert not at.exception
+
+
+def test_triage_asks_a_plain_question_and_never_shows_tags(ui) -> None:
+    import json
+
+    service, _ = ui
+    tags = json.dumps({"primary": {"tag": "8", "p": 0.6}, "secondary": [{"tag": "2A", "p": 0.5}],
+                       "reason": "x", "router": "model:test"})
+    sid = service.store.run("INSERT INTO submissions(document, kind, created) VALUES ('Doc', 'text', 'now')")
+    item_id = service.store.run(
+        "INSERT INTO intake_items(submission_id, statement, citation, triage, reason, status, card_id, tags, created)"
+        " VALUES (?, 'Payments directed by foreign agents', '', 'not_observable', 'Who directed them is not in "
+        "the data.', 'question', NULL, ?, 'now')", sid, tags)
+
+    at = _app("triage")
+
+    text = _text(at)
+    assert "Could this red flag show up" in text and "Who directed them is not in the data." in text
+    for word in ("2A", "model:test", "Jev", "tag", "Visible in transactions", "Not visible in transaction data"):
+        assert word not in text, word
+    assert not [s for s in at.selectbox if s.key == f"triage_{item_id}"]  # no bucket picker any more
+    next(b for b in at.button if b.key == f"no_{item_id}").click().run()
+
+    item = next(i for i in service.intake_items() if i["id"] == item_id)
+    assert item["status"] == "not_observable"
+    assert "You left this out" in _text(_app("triage"))

@@ -73,6 +73,7 @@ def _intake(args: argparse.Namespace) -> int:
     from redflag_sim.cards import dump_card
     from redflag_sim.intake import author_cards, pdf_pages, split_statements
     from redflag_sim.intake.extract import document_text
+    from redflag_sim.intake.routing import ModelRouter
     from redflag_sim.stage_a.backends import make_backend
 
     source: Path = args.source
@@ -83,9 +84,12 @@ def _intake(args: argparse.Namespace) -> int:
     backend = make_backend(args.backend)
     out: Path = args.out
     statements = split_statements(document, backend, out / "split")
-    items = author_cards(statements, backend, out / "authors", document=args.document or source.name)
+    items = author_cards(statements, backend, out / "authors", document=args.document or source.name,
+                         router=ModelRouter(backend))
     for item in items:
-        line = f"{item.statement.id} [{item.triage}] {item.statement.text[:80]}"
+        # Developer CLI: the internal tags are printed here; the app never shows them.
+        tags = " ".join(f"{t.code}:{t.probability:.2f}" for t in item.routing.tags) if item.routing else "-"
+        line = f"{item.statement.id} [{item.status}; {tags}] {item.statement.text[:80]}"
         if item.card is not None:
             (out / "cards").mkdir(parents=True, exist_ok=True)
             dump_card(item.card, out / "cards" / f"{item.card.id}.yaml")

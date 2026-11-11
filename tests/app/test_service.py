@@ -488,3 +488,86 @@ def test_removing_a_triage_entry_removes_its_card_too(tmp_path: Path) -> None:
 
     assert service.intake_items() == []
     assert service.cards() == [] and not service.paths.card_dir("rf_cash_structuring").exists()
+
+
+def test_intake_stores_internal_tags_on_the_card_and_in_the_audit(tmp_path: Path) -> None:
+    service = make_service(tmp_path / "home", ScriptedModel(replies=intake_replies()))
+    session = service.open_session(TOKEN, HEADERS)
+
+    service.submit_text(session, "Customers may make several cash deposits just under $10,000.")
+    jobs.run_pending(service)
+
+    [item] = service.intake_items()
+    tags = service.card_tags(item["card_id"])
+    assert tags["primary"] == {"tag": "1A", "p": 0.9} and tags["secondary"] == [{"tag": "5A", "p": 0.6}]
+    assert json.loads(item["tags"]) == tags
+    [drafted] = [e for e in service.audit(item["card_id"]) if e["event"] == "drafted"]
+    assert drafted["record"]["tags"] == tags
+
+
+def _question_service(tmp_path: Path, *after):
+    from langchain_core.messages import AIMessage
+
+    from .conftest import routing_reply
+
+    split = AIMessage(content='{"red_flags": [{"text": "An MSB sends payments directed by foreign agents.", '
+                              '"citation": "page 3"}]}')
+    model = ScriptedModel(replies=[split, routing_reply("8", 0.6, '[{"tag": "1A", "p": 0.5}]',
+                                                        "Who directed the payments is not in the data."), *after])
+    service = make_service(tmp_path / "home", model)
+    session = service.open_session(TOKEN, HEADERS)
+    service.submit_text(session, "An MSB sends payments directed by foreign agents.")
+    jobs.run_pending(service)
+    [item] = service.intake_items()
+    return service, session, item
+
+
+def test_an_uncertain_exclusion_asks_and_yes_drafts_a_card(tmp_path: Path) -> None:
+    import yaml
+    from langchain_core.messages import AIMessage
+    from stage_a.fakes import write
+
+    card = yaml.safe_load((CASH / "card.yaml").read_text()) | {"id": "rf_msb_wires"}
+    service, session, item = _question_service(tmp_path, write("/triage.json", '{"class": "transactions", '
+                                               '"reason": "Wires are visible."}', "t"),
+                                               write("/card.yaml", yaml.safe_dump(card, sort_keys=False), "c"),
+                                               AIMessage(content="drafted"))
+    assert (item["status"], item["card_id"]) == ("question", None)
+    assert item["reason"] == "Who directed the payments is not in the data."
+
+    service.answer_triage_question(session, item["id"], True)
+    jobs.run_pending(service)
+
+    [item] = service.intake_items()
+    assert item["card_id"] == "rf_msb_wires" and service.card_state("rf_msb_wires") == "draft"
+    assert service.card_tags("rf_msb_wires")["primary"]["tag"] == "8"  # the routing is kept for playbooks
+    with pytest.raises(AppError):
+        service.answer_triage_question(session, item["id"], False)  # already answered
+
+
+def test_an_uncertain_exclusion_answered_no_is_left_out(tmp_path: Path) -> None:
+    service, session, item = _question_service(tmp_path)
+
+    assert service.answer_triage_question(session, item["id"], False) is None
+
+    [item] = service.intake_items()
+    assert (item["status"], item["override"], item["card_id"]) == ("not_observable", "not_observable", None)
+
+
+def test_an_older_home_gets_the_tags_columns(tmp_path: Path) -> None:
+    import sqlite3
+
+    from redflag_sim.app.store import Store
+
+    db = tmp_path / "app.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE cards (id TEXT PRIMARY KEY, state TEXT NOT NULL, version INTEGER NOT NULL, "
+                "triage TEXT, reason TEXT, stage_a_version INTEGER, detector_sha256 TEXT, approved_version INTEGER,"
+                " approved_sha256 TEXT, created TEXT NOT NULL, updated TEXT NOT NULL)")
+    con.commit()
+    con.close()
+
+    store = Store(db)
+
+    assert "tags" in {r["name"] for r in store.all("PRAGMA table_info(cards)")}
+    assert "tags" in {r["name"] for r in store.all("PRAGMA table_info(intake_items)")}

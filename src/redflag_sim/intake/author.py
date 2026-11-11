@@ -28,6 +28,7 @@ from langchain_core.language_models import BaseChatModel
 
 from redflag_sim.cards import Card, CardError, dump_card_text
 from redflag_sim.intake.extract import PROMPTS, Statement, delimit_untrusted
+from redflag_sim.intake.routing import Routing, RoutingError, TriageRouter
 from redflag_sim.stage_a.backends import AuthorBackend, as_backend
 from redflag_sim.world.export import COLUMNS
 
@@ -46,11 +47,14 @@ class IntakeItem:
     triage: str  # transactions | profile | not_observable
     reason: str
     card: Card | None = None
-    #: "draft" (card ready for the meaning page), "not_observable" or "needs_attention".
+    #: "draft" (card ready for the meaning page), "not_observable", "question" (an uncertain
+    #: exclusion: the user is asked) or "needs_attention".
     status: str = "draft"
     problems: list[str] = field(default_factory=list)
     attempts: int = 0
     class_overridden: bool = False
+    #: Internal taxonomy tags (never shown to the user); None when no router ran or it failed.
+    routing: Routing | None = None
 
     @property
     def card_text(self) -> str:
@@ -113,14 +117,18 @@ def _unique_id(raw: str, taken: set[str]) -> str:
 
 
 def _check(workspace: Path, statement: Statement, document: str, taken: set[str]) -> tuple[str, Any]:
-    """("not_observable", reason) | ("card", (Card, model_class, reason)) | ("errors", [problems])."""
+    """("refused", reason) | ("not_observable", reason) | ("card", (Card, model_class, reason)) | ("errors", [...]).
+
+    "refused" is the model's own judgment; "not_observable" is deterministic (the card needs
+    columns the data does not have).
+    """
     triage = _read_json(workspace / "triage.json")
     if triage is None or triage.get("class") not in CLASSES or not str(triage.get("reason", "")).strip():
         return "errors", [f"/triage.json must be a JSON object with class (one of {CLASSES}) and reason"]
     model_class, reason = triage["class"], str(triage["reason"]).strip()
     card_file = workspace / "card.yaml"
     if model_class == "not_observable":
-        return "not_observable", reason
+        return "refused", reason
     if not card_file.is_file():
         return "errors", ["/card.yaml is missing; write the card, or set class not_observable with a reason"]
     try:
@@ -162,18 +170,57 @@ def author_card(
     retries: int = RETRIES,
     note: str | None = None,
     require_card: bool = False,
+    router: TriageRouter | None = None,
 ) -> IntakeItem:
-    """Triage one statement and, if it can be simulated, draft its card."""
+    """Triage one statement and, if it can be simulated, draft its card.
+
+    With a ``router``, the statement is first tagged with the taxonomy (R40, R50). A confident
+    "not observable" excludes it without drafting; an uncertain one becomes a question for the
+    user; otherwise the card is drafted and keeps the tags. If routing fails, drafting goes on
+    without tags. With ``require_card`` (the user said it is observable) no routing runs.
+    """
     if workspace.exists():
         shutil.rmtree(workspace)
     workspace.mkdir(parents=True)
-    backend = as_backend(author)
+    routing = None
+    if router is not None and not require_card:
+        try:
+            routing = router.route(statement, document, workspace.with_name(workspace.name + "_route"))
+        except RoutingError:
+            routing = None
+        if routing is not None and routing.exclusion == "confident":
+            return IntakeItem(statement, "not_observable", routing.reason, status="not_observable", routing=routing)
+        if routing is not None and routing.exclusion == "uncertain":
+            return IntakeItem(statement, "not_observable", routing.reason, status="question", routing=routing)
+    item = _author(statement, as_backend(author), workspace, document=document, taken=taken, retries=retries,
+                   note=note, require_card=require_card, routed=routing is not None)
+    item.routing = routing
+    return item
+
+
+def _author(
+    statement: Statement,
+    backend: AuthorBackend,
+    workspace: Path,
+    *,
+    document: str,
+    taken: set[str] | None,
+    retries: int,
+    note: str | None,
+    require_card: bool,
+    routed: bool,
+) -> IntakeItem:
     system_prompt = (PROMPTS / "card_author.md").read_text(encoding="utf-8")
     errors: list[str] | None = None
     for attempt in range(1, retries + 2):
         backend.run(system_prompt=system_prompt, message=author_message(statement, document, errors, note),
                     workspace=workspace, tools=[])
         kind, value = _check(workspace, statement, document, taken or set())
+        if kind == "refused" and routed:
+            # The router judged it observable; the author disagrees. Neither is confident: ask the user.
+            return IntakeItem(statement, "not_observable", value, status="question", attempts=attempt)
+        if kind == "refused":
+            kind = "not_observable"
         if kind == "not_observable" and require_card:
             # The reviewer overrode the triage: a "not observable" answer is an error to fix.
             kind, value = "errors", [(
@@ -202,12 +249,14 @@ def author_cards(
     *,
     document: str,
     existing_ids: set[str] | None = None,
+    router: TriageRouter | None = None,
 ) -> list[IntakeItem]:
     """Triage and draft every statement, each in its own workspace."""
     taken = set(existing_ids or ())
     items = []
     for statement in statements:
-        item = author_card(statement, author, work_dir / statement.id, document=document, taken=taken)
+        item = author_card(statement, author, work_dir / statement.id, document=document, taken=taken,
+                           router=router)
         if item.card is not None:
             taken.add(item.card.id)
         items.append(item)

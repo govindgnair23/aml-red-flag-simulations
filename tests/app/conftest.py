@@ -83,11 +83,18 @@ def example_replies() -> list[AIMessage]:
     ]
 
 
+def routing_reply(primary: str = "1A", p: float = 0.9, secondary: str = '[{"tag": "5A", "p": 0.6}]',
+                  reason: str = "Visible in the deposit amounts and timing.") -> AIMessage:
+    return AIMessage(content=f'{{"primary": {{"tag": "{primary}", "p": {p}}}, "secondary": {secondary}, '
+                             f'"reason": "{reason}"}}')
+
+
 def intake_replies() -> list[AIMessage]:
     card = yaml.safe_load((CASH / "card.yaml").read_text())
     return [
         AIMessage(content='```json\n{"red_flags": [{"text": "Several cash deposits just under $10,000 '
                           'within a few days.", "citation": "paragraph 1"}]}\n```'),
+        routing_reply(),
         write("/triage.json", '{"class": "transactions", "reason": "Visible in cash deposits."}', "t1"),
         write("/card.yaml", yaml.safe_dump(card, sort_keys=False), "c1"),
         AIMessage(content="drafted"),

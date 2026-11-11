@@ -159,19 +159,29 @@ class Service:
             set_status(card_dir, new)
         return new
 
-    def _insert_card_row(self, card: Card, *, triage: str, reason: str) -> None:
+    def _insert_card_row(self, card: Card, *, triage: str, reason: str, tags: str | None = None) -> None:
         stamp = now()
         self.store.run(
-            "INSERT INTO cards(id, state, version, triage, reason, created, updated) VALUES (?, 'draft', ?, ?, ?, ?, ?)",
-            card.id, card.version, triage, reason, stamp, stamp,
+            "INSERT INTO cards(id, state, version, triage, reason, tags, created, updated)"
+            " VALUES (?, 'draft', ?, ?, ?, ?, ?, ?)",
+            card.id, card.version, triage, reason, tags, stamp, stamp,
         )
 
-    def _add_card(self, card: Card, *, triage: str, reason: str) -> None:
+    def _add_card(self, card: Card, *, triage: str, reason: str, tags: str | None = None) -> None:
+        """``tags``: the internal taxonomy routing as JSON (R40, R50), kept for type-specific playbooks."""
         card_dir = self.paths.card_dir(card.id)
         card_dir.mkdir(parents=True, exist_ok=True)
         dump_card(card.with_status("draft"), card_dir)
-        self._insert_card_row(card, triage=triage, reason=reason)
-        self._audit(card.id, "drafted", card.version, {"triage": triage, "reason": reason})
+        self._insert_card_row(card, triage=triage, reason=reason, tags=tags)
+        record = {"triage": triage, "reason": reason}
+        if tags:
+            record["tags"] = json.loads(tags)
+        self._audit(card.id, "drafted", card.version, record)
+
+    def card_tags(self, card_id: str) -> dict[str, Any] | None:
+        """The internal taxonomy routing for a card (never shown in the UI), or None."""
+        row = self.store.one("SELECT tags FROM cards WHERE id = ?", card_id)
+        return json.loads(row["tags"]) if row and row["tags"] else None
 
     def import_card(self, session: Session, source_dir: Path) -> str:
         """Bring an existing card directory (e.g. the prototype cards) into the workspace as a draft."""
@@ -312,18 +322,20 @@ class Service:
         }
 
     def _store_item(self, submission: int, item) -> None:
+        tags = json.dumps(item.routing.to_dict()) if getattr(item, "routing", None) is not None else None
         self.store.run(
-            "INSERT INTO intake_items(submission_id, statement, citation, triage, reason, status, card_id, created) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO intake_items(submission_id, statement, citation, triage, reason, status, card_id, tags,"
+            " created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             submission, item.statement.text, item.statement.citation, item.triage, item.reason, item.status,
-            item.card.id if item.card else None, now(),
+            item.card.id if item.card else None, tags, now(),
         )
         if item.card is not None:
-            self._add_card(item.card, triage=item.triage, reason=item.reason)
+            self._add_card(item.card, triage=item.triage, reason=item.reason, tags=tags)
 
     def run_intake_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
         from redflag_sim.intake import author_card, pdf_pages, split_statements
         from redflag_sim.intake.extract import document_text
+        from redflag_sim.intake.routing import ModelRouter
 
         payload = job["payload"]
         if payload.get("pdf"):
@@ -337,7 +349,7 @@ class Service:
         for i, statement in enumerate(statements, start=1):
             jobs.progress(self.store, job["id"], f"Drafting red flag {i} of {len(statements)}")
             item = author_card(statement, author, work / "authors" / statement.id, document=payload["document"],
-                               taken=self._taken_ids())
+                               taken=self._taken_ids(), router=ModelRouter(author))
             self._store_item(payload["submission"], item)
         return self._usage(author), getattr(author, "label", "")
 
@@ -351,6 +363,8 @@ class Service:
             raise AppError("Choose transactions, profile or not observable.")
         self.store.run("UPDATE intake_items SET override = ? WHERE id = ?", triage, item_id)
         if triage == "not_observable":
+            self.store.run("UPDATE intake_items SET status = 'not_observable' WHERE id = ? AND status = 'question'",
+                           item_id)
             if item["card_id"]:
                 self.exclude(session, item["card_id"])
             return None
@@ -362,6 +376,15 @@ class Service:
             return active["id"]
         return jobs.submit(self.store, "intake_one", payload={"item": item_id, "triage": triage})
 
+    def answer_triage_question(self, session: Session, item_id: int, observable: bool) -> int | None:
+        """The user's yes/no to an uncertain exclusion (R51). Yes drafts a card; no leaves it out."""
+        item = self.store.one("SELECT status FROM intake_items WHERE id = ?", item_id)
+        if item is None:
+            raise AppError("Unknown item.")
+        if item["status"] != "question":
+            raise AppError("This red flag has no open question.")
+        return self.override_triage(session, item_id, "transactions" if observable else "not_observable")
+
     def run_intake_one_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
         from redflag_sim.intake import author_card
         from redflag_sim.intake.extract import Statement
@@ -369,7 +392,7 @@ class Service:
         item = self.store.one("SELECT * FROM intake_items WHERE id = ?", job["payload"]["item"])
         sub = self.store.one("SELECT * FROM submissions WHERE id = ?", item["submission_id"])
         author = self._author()
-        note = (f"The reviewer decided this red flag is visible in {job['payload']['triage']} data. Draft a card "
+        note = ("The reviewer decided this red flag is visible in transaction or account data. Draft a card "
                 "for its observable core and list in notes what the data cannot show.")
         result = author_card(Statement(f"item{item['id']}", item["statement"], item["citation"]), author,
                              self.paths.runs / f"intake_one_{job['id']}", document=sub["document"],
@@ -379,7 +402,7 @@ class Service:
                        result.triage if result.card is not None else job["payload"]["triage"], result.reason,
                        status, result.card.id if result.card else None, item["id"])
         if result.card is not None:
-            self._add_card(result.card, triage=result.triage, reason=result.reason)
+            self._add_card(result.card, triage=result.triage, reason=result.reason, tags=item["tags"])
         return self._usage(author), getattr(author, "label", "")
 
     # ------------------------------------------------------------------ stage A

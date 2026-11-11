@@ -31,11 +31,6 @@ NEXT_PAGE = {
     "behavior_review": ("pages/behavior.py", "Review examples"),
     "approved": ("pages/approve.py", "Approve"),
 }
-TRIAGE_WORDS = {
-    "transactions": "Visible in transactions",
-    "profile": "Visible with customer or account details",
-    "not_observable": "Not visible in transaction data",
-}
 
 
 @st.cache_resource

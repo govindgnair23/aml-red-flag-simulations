@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS cards (
     version INTEGER NOT NULL,
     triage TEXT,
     reason TEXT,
+    tags TEXT,
     stage_a_version INTEGER,
     detector_sha256 TEXT,
     approved_version INTEGER,
@@ -51,6 +52,7 @@ CREATE TABLE IF NOT EXISTS intake_items (
     status TEXT NOT NULL,
     card_id TEXT,
     override TEXT,
+    tags TEXT,
     created TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS jobs (
@@ -144,6 +146,10 @@ class AppPaths:
         self.home.chmod(0o700)
 
 
+#: Columns added after the first release, as (table, column); added to older homes on open.
+ADDED_COLUMNS = (("cards", "tags"), ("intake_items", "tags"))
+
+
 class Store:
     """Thin SQLite access. One connection per operation, so UI threads and the worker can share it."""
 
@@ -153,6 +159,10 @@ class Store:
         with self.connect() as con:
             con.execute("PRAGMA journal_mode=WAL")
             con.executescript(SCHEMA)
+            for table, column in ADDED_COLUMNS:  # homes created before the column existed
+                have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+                if column not in have:
+                    con.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
