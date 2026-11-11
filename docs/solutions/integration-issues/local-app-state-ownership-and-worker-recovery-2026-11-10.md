@@ -7,7 +7,8 @@ component: background_job
 root_cause: logic_error
 resolution_type: code_fix
 severity: high
-tags: [local-app, streamlit, sqlite, worker, crash-recovery, state-machine, stage-a, pytest-fixtures, launcher]
+tags: [local-app, streamlit, sqlite, worker, crash-recovery, state-machine, stage-a, pytest-fixtures, launcher, stale-modules, logging]
+last_updated: 2026-11-10
 ---
 
 # Local app: one owner for card state, PID-aware job recovery, single-instance lock, and session-scoped test env
@@ -49,6 +50,23 @@ A function-scoped autouse fixture deleted `REDFLAG_SIM_SANDBOX`, but the session
 ## 6. The launch token must survive navigation
 
 `st.switch_page` dropped `?token=` from the address bar, so a browser reload on any page after Home showed "open the app from the launcher". Write the token back into `st.query_params` on every run of a trusted session. It rotates on every launch.
+
+## 7. A code update while the app runs mixes new pages with old modules
+
+**Symptom.** In live use, "This app has encountered an error" appeared twice. It could not be reproduced on a fresh copy of the user's data. The traceback was only in the Terminal, because the pages hide error details. After `<home>/logs/app.log` was added, it showed:
+
+```
+pages/check.py: from redflag_sim.cards import rule_warnings
+ImportError: cannot import name 'rule_warnings' from 'redflag_sim.cards'
+```
+
+**Root cause.** Streamlit compiles each page file when that page is first visited, but keeps already-imported modules for the life of the process (and `fileWatcherType = "none"` reloads nothing). A page first opened after an update runs new code against old modules. The first error was most likely the same thing: the new Triage page calling `service.item_job`, which the old in-memory `Service` lacked.
+
+**Fix.**
+- The launcher passes a code stamp (number of package `.py` files plus the newest mtime) to Streamlit. On every run, `Home.py` compares it with the files on disk *before* importing anything else. When they differ, it shows "The app was updated while it was running. Restart it…" instead of crashing. Keep `app/stamp.py` tiny and stable, because it is itself held in memory.
+- Copy all process output to `<home>/logs/app.log`, so a hidden page error can be read without asking the user. Streamlit logs "Uncaught app execution" plus the traceback even with `showErrorDetails = "none"`.
+
+**Lesson.** "Can't reproduce on a fresh copy" for a long-running local app often means a version skew between the code on disk and the code in memory. Ask when the app was started relative to the last change.
 
 ## Prevention
 
