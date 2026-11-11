@@ -215,3 +215,18 @@ def test_meaning_warns_about_a_misdrafted_rule_and_lets_the_user_fix_it(ui, tmp_
     card = service.card("rf_round_wires")
     assert card.param("c3.rounding_unit").comparison == "multiple_of" and card.version == 2
     assert "look mis-drafted" not in _text(_app("meaning", card="rf_round_wires"))
+
+
+def test_an_update_while_running_asks_for_a_restart(ui, monkeypatch) -> None:
+    from redflag_sim.app.stamp import STAMP_ENV
+
+    monkeypatch.setenv(STAMP_ENV, "0-0")  # the app started with older code
+
+    at = AppTest.from_file(str(HOME), default_timeout=60)
+    at.query_params["token"] = TOKEN
+    at.run()
+
+    assert not at.exception
+    text = _text(at)
+    assert "updated while it was running" in text and "uv run redflag-sim app" in text
+    assert "Your red flags" not in text

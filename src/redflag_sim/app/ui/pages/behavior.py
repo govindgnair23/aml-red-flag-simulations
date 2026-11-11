@@ -36,7 +36,7 @@ for scenario in service().scenarios(card_id):
         } for r in scenario.rows])
         st.dataframe(
             rows.style.apply(lambda row: ["background-color: #fff3b0" if row["Deciding"] else "" for _ in row], axis=1),
-            hide_index=True, use_container_width=True,
+            hide_index=True, width="stretch",
         )
         current = answered.get(scenario.id)
         if current:

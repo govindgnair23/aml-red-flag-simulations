@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import IO
 
 from redflag_sim.app import jobs, keys, security
+from redflag_sim.app.stamp import STAMP_ENV, code_stamp
 from redflag_sim.app.store import HOME_ENV, AppPaths
 
 HOST = "127.0.0.1"
@@ -274,7 +275,8 @@ def launch(*, open_browser: bool = True, block: bool = True, paths: AppPaths | N
     log = AppLog(paths.home)
     worker = jobs.start_worker(paths.home, worker_env, capture=True)
     log.follow("worker", worker)
-    env = {**os.environ, security.TOKEN_ENV: token, security.PORT_ENV: str(port), HOME_ENV: str(paths.home)}
+    env = {**os.environ, security.TOKEN_ENV: token, security.PORT_ENV: str(port), HOME_ENV: str(paths.home),
+           STAMP_ENV: code_stamp()}
     for name in keys.PROVIDERS.values():
         env.pop(name, None)  # the pages never need model keys
     streamlit = subprocess.Popen(streamlit_command(port), cwd=paths.home, env=env, stdin=subprocess.DEVNULL,

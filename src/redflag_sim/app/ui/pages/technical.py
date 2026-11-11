@@ -15,7 +15,7 @@ if not summary:
     st.stop()
 st.write(f"Model: `{summary.get('model')}`; detector attempts: {summary.get('attempts')}")
 with st.expander("Variant sweep"):
-    st.dataframe(pd.DataFrame(summary.get("sweep_rows", [])), hide_index=True, use_container_width=True)
+    st.dataframe(pd.DataFrame(summary.get("sweep_rows", [])), hide_index=True, width="stretch")
 with st.expander("Checks"):
     for check in summary.get("checks", []):
         st.write(f"- {check['name']}: {'pass' if check['passed'] else 'fail'}; {'; '.join(check['findings'])}")

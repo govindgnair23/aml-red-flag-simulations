@@ -2,9 +2,21 @@
 
 import streamlit as st
 
-from redflag_sim.app.ui.common import require_session
+from redflag_sim.app.stamp import code_changed
 
 st.set_page_config(page_title="Red flag workbench", page_icon="🚩", layout="wide")
+if code_changed():  # this file is re-read on every run; the modules below may be older
+    st.title("Red flag workbench")
+    st.warning(
+        "The app was updated while it was running. Restart it to use the new version: press **Ctrl+C** in "
+        "Terminal, then run `uv run redflag-sim app` again. Your work is saved."
+    )
+    st.stop()
+
+from redflag_sim.app.ui.common import (
+    require_session,
+)
+
 require_session()
 
 pages = st.navigation([
