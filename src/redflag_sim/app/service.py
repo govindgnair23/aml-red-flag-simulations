@@ -223,6 +223,45 @@ class Service:
         self._set_state(card_id, "confirm_meaning")
         self._audit(card_id, "meaning_confirmed", self.card(card_id).version, {})
 
+    def delete_card(self, session: Session, card_id: str) -> None:
+        """Drop a red flag and everything recorded for it, so it can be added again from scratch.
+
+        Removes the card's files, Stage A results, answers, audit rows, jobs, run directories
+        and its Triage entry. One "deleted" audit row (who, when, version, previous state) is
+        kept so the trail shows the card existed and was removed.
+        """
+        self._require(session)
+        self._refuse_while_running(card_id)
+        row = self._row(card_id)
+        card_dir = self.paths.card_dir(card_id)
+        try:
+            version = load_card(card_dir).version
+        except (CardError, OSError):
+            version = row["version"]
+        with self.store.connect() as con:
+            for table in ("stage_a", "answers", "audit", "jobs"):
+                con.execute(f"DELETE FROM {table} WHERE card_id = ?", (card_id,))  # table names are constants
+            con.execute("DELETE FROM intake_items WHERE card_id = ?", (card_id,))
+            con.execute("DELETE FROM cards WHERE id = ?", (card_id,))
+        shutil.rmtree(card_dir, ignore_errors=True)
+        for run in self.paths.runs.glob(f"{card_id}_v*"):
+            shutil.rmtree(run, ignore_errors=True)
+        self._audit(card_id, "deleted", version, {"previous_state": row["state"], "by": getpass.getuser(),
+                                                 "was_approved": row["approved_version"] is not None})
+
+    def delete_intake_item(self, session: Session, item_id: int) -> None:
+        """Remove a Triage entry (and its draft card, if it has one)."""
+        self._require(session)
+        item = self.store.one("SELECT * FROM intake_items WHERE id = ?", item_id)
+        if item is None:
+            raise AppError("Unknown item.")
+        active = self.item_job(item_id)
+        if active is not None and active["state"] in jobs.ACTIVE:
+            raise NotAllowed("A card is being drafted for this red flag. Wait for it to finish.")
+        if item["card_id"] and self.store.one("SELECT id FROM cards WHERE id = ?", item["card_id"]):
+            self.delete_card(session, item["card_id"])
+        self.store.run("DELETE FROM intake_items WHERE id = ?", item_id)
+
     def exclude(self, session: Session, card_id: str) -> None:
         self._require(session)
         self._refuse_while_running(card_id)

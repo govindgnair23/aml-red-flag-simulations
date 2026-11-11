@@ -55,13 +55,14 @@ for i, line in enumerate(render_card(card), start=1):
         cols[1].caption(f"{field.display}: {p.why or ''}")
         if value != p.value:
             edits[field.ref] = value
+        rule = p.comparison
         if p.unit in ("usd", "count", "ratio"):
             options = [c for c in RULE_WORDS if c != "multiple_of" or p.unit in ("usd", "count")]
             rule = cols[0].selectbox("Rule", options, index=options.index(p.comparison), format_func=RULE_WORDS.get,
                                      key=f"c_{field.ref}")
             if rule != p.comparison:
                 comparisons[field.ref] = rule
-        if p.comparison == "multiple_of" and p.unit == "usd":
+        if rule == "multiple_of" and p.unit == "usd":  # shown as soon as "a multiple of" is chosen
             percent = cols[0].number_input(
                 "Near-round tolerance (% of the step)", min_value=0.0, max_value=49.0, step=1.0,
                 value=float(round((p.tolerance or 0) * 100, 2)), key=f"t_{field.ref}",

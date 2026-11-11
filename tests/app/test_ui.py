@@ -252,3 +252,40 @@ def test_meaning_edits_the_near_round_tolerance_as_a_percent(ui, tmp_path) -> No
 
     assert service.card("rf_round_wires").param("c3.rounding_unit").tolerance == 0.05
     assert "±$5" in _text(_app("meaning", card="rf_round_wires"))
+
+
+def test_choosing_a_multiple_of_shows_the_tolerance_before_saving(ui, tmp_path) -> None:
+    import copy
+
+    import yaml
+    from stage_a.test_round_amounts import ROUND_WIRES
+
+    service, session = ui
+    data = copy.deepcopy(ROUND_WIRES)
+    data["conditions"][2]["params"]["rounding_unit"]["comparison"] = "=="  # the mis-drafted live card
+    source = tmp_path / "rf_round_wires"
+    source.mkdir()
+    (source / "card.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
+    service.import_card(session, source)
+
+    at = _app("meaning", card="rf_round_wires")
+    assert not [n for n in at.number_input if n.key == "t_c3.rounding_unit"]
+    next(s for s in at.selectbox if s.key == "c_c3.rounding_unit").set_value("multiple_of").run()
+    next(n for n in at.number_input if n.key == "t_c3.rounding_unit").set_value(5.0).run()
+    next(b for b in at.button if b.label == "Save changes").click().run()
+
+    p = service.card("rf_round_wires").param("c3.rounding_unit")
+    assert (p.comparison, p.tolerance) == ("multiple_of", 0.05)
+
+
+def test_home_deletes_a_red_flag_after_confirmation(ui) -> None:
+    service, _ = ui
+    at = _app("home")
+    delete = next(b for b in at.button if b.key == "delete_rf_funnel_account")
+    assert delete.disabled
+
+    next(c for c in at.checkbox if c.key == "sure_rf_funnel_account").check().run()
+    next(b for b in at.button if b.key == "delete_rf_funnel_account").click().run()
+
+    assert "rf_funnel_account" not in {c["id"] for c in service.cards()}
+    assert not at.exception

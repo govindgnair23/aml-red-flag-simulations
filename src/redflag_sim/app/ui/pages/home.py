@@ -37,6 +37,19 @@ for c in cards:
     if target and cols[2].button(f"Next: {target[1]}", key=f"next_{c['id']}"):
         st.session_state["card_id"] = c["id"]
         st.switch_page(target[0])
+    if not c["job"]:
+        with st.expander(f"Delete {c['id']} / start over"):
+            st.write(
+                "Deletes this red flag and everything recorded for it: its card, examples, detector, check "
+                "results and your answers. To start over, add the red flag again on **Add red flags**."
+            )
+            if c["state"] == "approved":
+                st.warning("This red flag is approved; after deleting it, it can no longer be used for test data.")
+            sure = st.checkbox("Yes, delete it", key=f"sure_{c['id']}")
+            if st.button("Delete", key=f"delete_{c['id']}", disabled=not sure):
+                act(service().delete_card, session, c["id"])
+                st.session_state.pop("card_id", None)
+                st.rerun()
 
 examples = example_cards_dir()
 if examples is not None:

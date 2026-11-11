@@ -67,6 +67,8 @@ On **Home**, open *Try it with the two example red flags* and click **Load the e
 ## Good to know
 
 - **Changing a card after approval** creates a new version. It must be checked and approved again before it can be used.
+- **Round and near-round amounts.** On **Meaning**, a rule can be "a multiple of" an amount (e.g. $100). As soon as you choose it, a **Near-round tolerance** box appears: 0 means exactly round, and 5 means within 5% of the step (±$5 for $100). Save both together.
+- **Deleting a red flag / starting over.** On **Home**, open *Delete … / start over* under a red flag, tick **Yes, delete it**, then click **Delete**. This removes its card, examples, detector, check results and answers (a short "deleted" note stays in the audit trail). To start over, add the red flag again on **Add red flags**. On **Triage**, *Remove this red flag* does the same for an entry, including ones that never got a card.
 - **Nothing leaves your Mac except what is sent to the AI model.** The app listens only on your own computer. It sends no usage statistics, and code written by the AI runs in a macOS sandbox without network access.
 - **Technical details** shows the detector and the full test table. It is for specialists; you do not need it to approve.
 - **If a check fails or the app stops**, nothing is lost. Start the check again from **Run the check**.

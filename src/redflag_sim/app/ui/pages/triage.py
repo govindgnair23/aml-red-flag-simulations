@@ -19,7 +19,9 @@ OBSERVABLE = ("transactions", "profile")
 
 @st.fragment(run_every="3s")
 def _item(item: dict) -> None:
-    item = next(i for i in service().intake_items() if i["id"] == item["id"])  # fresh on every refresh
+    item = next((i for i in service().intake_items() if i["id"] == item["id"]), None)  # fresh on every refresh
+    if item is None:  # removed meanwhile
+        return
     job = service().item_job(item["id"])
     running = job is not None and job["state"] in jobs.ACTIVE
     decided = item["override"] or item["triage"]
@@ -47,6 +49,12 @@ def _item(item: dict) -> None:
             if choice != decided and st.button("Save decision", key=f"override_{item['id']}"):
                 act(service().override_triage, session, item["id"], choice)
                 st.rerun()
+            with st.expander("Remove this red flag"):
+                st.caption("Removes it from this list, together with its draft card and any checks and answers.")
+                sure = st.checkbox("Yes, remove it", key=f"sure_item_{item['id']}")
+                if st.button("Remove", key=f"remove_{item['id']}", disabled=not sure):
+                    act(service().delete_intake_item, session, item["id"])
+                    st.rerun()
 
 
 for item in items:

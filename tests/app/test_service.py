@@ -438,3 +438,53 @@ def test_override_that_cannot_be_drafted_stays_visible_and_can_be_retried(tmp_pa
     assert item["override"] == "profile" and item["triage"] == "profile"
     assert "could not draft" in item["reason"]
     assert service.override_triage(session, item_id, "profile") is not None  # "Try again" queues a new job
+
+
+def test_delete_drops_the_red_flag_and_its_data_and_allows_a_fresh_start(reviewed) -> None:
+    service, session, card_id = reviewed
+    _ready(service, session, card_id)
+    service.approve(session, card_id)
+    runs = list(service.paths.runs.glob(f"{card_id}_v*"))
+    assert runs and service.answers(card_id)
+
+    service.delete_card(session, card_id)
+
+    assert service.store.one("SELECT id FROM cards WHERE id = ?", card_id) is None
+    assert not service.paths.card_dir(card_id).exists()
+    assert not any(r.exists() for r in runs)
+    for table in ("stage_a", "answers", "jobs"):
+        assert service.store.all(f"SELECT * FROM {table} WHERE card_id = ?", card_id) == []
+    [tombstone] = service.audit(card_id)
+    assert tombstone["event"] == "deleted" and tombstone["record"]["was_approved"] is True
+    assert list_approved_cards(service.paths) == []
+    source = CASH  # start over: the same red flag can be added again
+    assert service.import_card(session, source) == card_id
+    assert service.card_state(card_id) == "draft"
+
+
+def test_delete_is_refused_without_a_session_or_while_a_check_runs(reviewed) -> None:
+    service, session, card_id = reviewed
+
+    with pytest.raises(NotAllowed):
+        service.delete_card(None, card_id)
+    jobs.submit(service.store, "diagnostic_sleep", card_id=card_id)
+    with pytest.raises(NotAllowed, match="running"):
+        service.delete_card(session, card_id)
+    assert service.paths.card_dir(card_id).exists()
+
+
+def test_removing_a_triage_entry_removes_its_card_too(tmp_path: Path) -> None:
+    service = make_service(tmp_path / "home")
+    session = service.open_session(TOKEN, HEADERS)
+    lonely = _rejected_item(service, session)  # no card
+    service.import_card(session, CASH)
+    service.store.run(
+        "INSERT INTO intake_items(submission_id, statement, citation, triage, reason, status, card_id, created) "
+        "VALUES (1, 'Structuring', '', 'transactions', 'Visible.', 'draft', 'rf_cash_structuring', 'now')")
+    with_card = service.intake_items()[-1]["id"]
+
+    service.delete_intake_item(session, lonely)
+    service.delete_intake_item(session, with_card)
+
+    assert service.intake_items() == []
+    assert service.cards() == [] and not service.paths.card_dir("rf_cash_structuring").exists()
