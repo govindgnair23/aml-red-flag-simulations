@@ -124,6 +124,27 @@ The detector and generator design (Stages A and B) doesn't change.
 - R55. **Routing is audited and repeatable.** For each routing decision, the audit trail records the tags, probabilities, backend and playbook versions. A card records the playbook versions it was built with. When the user's answers change what the red flag means (e.g. they edit the meaning sentence), routing runs again. If the tags change, only the new playbook's questions are asked.
 - R56. **Isolation is unchanged.** A playbook's detector guidance is general to the type, e.g. "compute peer statistics from the background population". It never includes example-author output or generator hints. Example authors and the generator still never see detector code.
 
+**Normal behavior profiles (added 2026-11-11)**
+
+- R57. **A library of normal behavior profiles, picked from who the customer is.** The engine chooses a customer's everyday activity from their type, segment and occupation or industry, instead of one retail default.
+  - Individuals: salaried, hourly or gig worker, self-employed, retiree, student, benefits recipient.
+  - Businesses: cash-intensive (restaurant, convenience store, car wash), retail store, professional services, construction and trades, import/export, money services business, nonprofit, shell or holding company (little organic activity).
+  - Each profile sets the kinds of activity, how often they happen, typical amounts, the cash vs. card vs. transfer mix, seasonality and a size scale (a 3-person café vs. a 40-person restaurant).
+  - Occupations and industries not in the library map to the nearest profile.
+  - A business never falls back to individual behavior, or the reverse. A missing profile is an error, not a silent default.
+- R58. **The user signs off on normal behavior for their institution.** Normal differs between institutions and segments, so profiles are part of the institution profile (this extends R19). In the app, each profile in use is shown in plain language:
+  - a sentence, e.g. "A typical small restaurant deposits cash 3–4 times a week, about $800–$2,500 each time, and receives card settlements most days"
+  - a sample month for one simulated customer
+  - a few charts: amounts by channel, and activity over a year to show seasonality
+
+  The user can accept a profile as is or adjust it with plain controls: how often, typical amounts, cash share, size, seasonality. They see a fresh sample after each change, then sign off. Questions are about customer behavior, never about alert thresholds (R20).
+- R59. **The library's defaults work before sign-off.** A user can approve cards and run episodes on the default profiles. The run report says which profiles were used and whether each was signed off or a default, so results are never presented as calibrated when they aren't. Only profiles that a run actually uses (for red flag customers and the background population, R45) need attention.
+- R60. **Red flags act on the signed-off profile.** Interventions replace or add to a customer's profile activity for a window, as today. A card's parameters may be relative to the profile (e.g. "cash deposits rise to 3–5× the customer's usual monthly cash", or "card revenue stays flat"). So the same approved card produces amounts that make sense for each institution and segment. A card's settings stay what the user approved; only the realized amounts follow the profile.
+- R61. **Profile changes are versioned and re-checked.**
+  - Each signed-off profile is versioned. Cards, runs and episodes record the profile versions they used.
+  - Changing a profile re-runs the background silence check (Plan 2026-11-09-001, Unit 4) for every approved detector, on background customers drawn from the new profile.
+  - A detector that now fires on normal customers marks its card `needs_attention`. The app explains this in plain language, e.g. "Your new normal for restaurants looks like this red flag. Review either the restaurant profile or the red flag."
+
 **Scale**
 
 - R49. **Long histories stay fast.** A single episode with 104 weeks of history, plus its background population, builds and runs through all detectors in seconds. The target is under 10 s per episode on a laptop; confirm it in planning. It must also stay deterministic, the same as the rest of the world core (R11).
@@ -133,6 +154,8 @@ The detector and generator design (Stages A and B) doesn't change.
 - For each taxonomy type 1–7, at least one card from the taxonomy's "suggested prototype" list passes Stage A, using only tables in the observable contract.
 - Triage on the hand-labelled set (R17's 90% criterion) also assigns the correct taxonomy type at least 85% of the time.
 - Routing on the hand-labelled set: the primary tag is correct at least 85% of the time, and the tag set misses a needed type on fewer than 5% of red flags. Jev and frontier-model output are both scored on the same set (R21) and the comparison is kept as a regression check.
+- A user can review and adjust the profiles a run uses, and sign them off in under about 15 minutes, without seeing rule names or code.
+- Episodes built from the same card under two different signed-off profiles both pass the card's detector, and their amounts follow each profile.
 - A non-technical tester completes intake and approval for one red flag of each type without meeting taxonomy terms.
 - A scan of every observable table, including the new ones, finds no red flag names, roles or tags.
 
@@ -155,7 +178,9 @@ The detector and generator design (Stages A and B) doesn't change.
 - **Jev is internal** (2026-11-11). It decides which questions to ask; the user never sees it.
 - **Sequencing** (2026-11-11). Plan 2026-11-09-001's triage outputs taxonomy tags with probabilities behind the R21 interface, using a frontier model for now. Jev, playbooks, and type-specific questions and displays come in a follow-up plan.
 
+- **Normal behavior is the user's to sign off** (2026-11-11). It varies between institutions and segments, and red flags are defined against it. Defaults keep things moving before sign-off, and the report says when they were used.
+
 ## Next steps
 
-1. `/ce:plan` a plan for this work after Plan 2026-11-09-001 lands. Order: the Jev backend and playbook framework (R50–R52, R55); contract extensions and world core generators (R42–R45); playbooks with their questions and displays type by type, starting with 1A, 2A and 3A (R53–R54); then events and watchlist (R46–R48).
+1. `/ce:plan` a plan for this work after Plan 2026-11-09-001 lands. Order: the Jev backend and playbook framework (R50–R52, R55); normal behavior profiles with their sign-off (R57–R61); contract extensions and world core generators (R42–R45); playbooks with their questions and displays type by type, starting with 1A, 2A and 3A (R53–R54); then events and watchlist (R46–R48).
 2. Have it build on Plan 2026-11-09-001's structured card parameters and triage, not change them while that plan is in progress.
