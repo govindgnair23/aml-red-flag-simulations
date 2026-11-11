@@ -24,7 +24,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
@@ -41,7 +41,8 @@ MODEL_ENV = "REDFLAG_SIM_MODEL"
 #: ``provider:model`` as understood by LangChain's ``init_chat_model``.
 DEFAULT_MODEL = "openai:gpt-6.1-sol"
 #: Never passed to Codex: it authenticates with the user's ChatGPT login.
-SECRET_ENV = ("OPENAI_API_KEY",)
+#: Removed from the Codex subprocess environment (Codex uses its own login).
+SECRET_ENV = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY")
 
 #: Deep Agents bounds: agent steps, and seconds and retries per model request.
 AGENT_RECURSION_LIMIT = 150
@@ -124,10 +125,12 @@ class CodexBackend:
                 "Your working directory is your workspace. Create and edit files there directly. "
                 "You cannot read anything outside it except installed packages, and you have no network."
             ),
-            "Run code only with these commands, from the workspace root:",
-            "",
         ]
-        lines += [f"- `{command} {TOOL_COMMANDS[t]}`: {TOOL_DESCRIPTIONS[t]}" for t in tools]
+        if tools:
+            lines += ["Run code only with these commands, from the workspace root:", ""]
+            lines += [f"- `{command} {TOOL_COMMANDS[t]}`: {TOOL_DESCRIPTIONS[t]}" for t in tools]
+        else:
+            lines.append("Do not run any commands.")
         return "\n".join(lines)
 
     def run(self, *, system_prompt: str, message: str, workspace: Path, tools: Sequence[str]) -> str:
@@ -159,6 +162,8 @@ class CodexBackend:
 class DeepAgentsBackend:
     model: BaseChatModel
     spec: str | None = None
+    #: Tokens used by every run of this backend so far (from the models' usage metadata).
+    usage: dict[str, int] = field(default_factory=lambda: {"input_tokens": 0, "output_tokens": 0})
 
     @property
     def label(self) -> str:
@@ -189,10 +194,12 @@ class DeepAgentsBackend:
                 "Workspace paths start at `/` (e.g. `/examples/positive.py`). Use `write_file` to "
                 "create a file and `edit_file` to change it; `write_file` cannot overwrite."
             ),
-            "Run code only with these tools:",
-            "",
         ]
-        lines += [f"- {TOOL_DESCRIPTIONS[t]}" for t in tools]
+        if tools:
+            lines += ["Run code only with these tools:", ""]
+            lines += [f"- {TOOL_DESCRIPTIONS[t]}" for t in tools]
+        else:
+            lines.append("You have no tools that run code.")
         return "\n".join(lines)
 
     def run(self, *, system_prompt: str, message: str, workspace: Path, tools: Sequence[str]) -> str:
@@ -209,6 +216,10 @@ class DeepAgentsBackend:
             {"messages": [{"role": "user", "content": message}]},
             config={"recursion_limit": AGENT_RECURSION_LIMIT},
         )
+        for reply in state["messages"]:
+            meta = getattr(reply, "usage_metadata", None) or {}
+            for key in self.usage:
+                self.usage[key] += int(meta.get(key) or 0)
         return state["messages"][-1].text
 
 
@@ -261,15 +272,18 @@ def backend_name(name: str | None = None) -> str:
     return chosen
 
 
-def make_backend(name: str | None = None) -> AuthorBackend:
-    """The configured backend: Deep Agents unless ``name`` or REDFLAG_SIM_BACKEND says ``codex``."""
+def make_backend(name: str | None = None, *, spec: str | None = None) -> AuthorBackend:
+    """The configured backend: Deep Agents unless ``name`` or REDFLAG_SIM_BACKEND says ``codex``.
+
+    ``spec`` (``provider:model``) overrides REDFLAG_SIM_MODEL.
+    """
+    spec = spec or model_spec()
     if backend_name(name) == "deepagents":
-        spec = model_spec()
         return DeepAgentsBackend(make_chat_model(spec), spec=spec)
     codex_bin = shutil.which("codex")
     if codex_bin is None:
         raise BackendError("the codex CLI is not on PATH (needed by the codex backend)")
-    return CodexBackend(model=codex_model(), codex_bin=codex_bin)
+    return CodexBackend(model=codex_model(spec), codex_bin=codex_bin)
 
 
 def as_backend(author: AuthorBackend | BaseChatModel) -> AuthorBackend:

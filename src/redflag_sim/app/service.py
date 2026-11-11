@@ -1,0 +1,754 @@
+"""The UI-independent operations of the local app (R27, R30, R34, R35).
+
+Streamlit pages call these in-process. There is no HTTP API in v1. Every state
+change goes through the state machine (``state``), and every human decision through a
+``Session`` that ``open_session`` issued after the launch-token and Host/Origin
+checks. Approval exists only as ``approve(session, card_id)``.
+
+Model work (intake, Stage A) runs as jobs in the worker process (``jobs``). The
+``run_*_job`` methods are what the worker executes.
+"""
+
+from __future__ import annotations
+
+import getpass
+import json
+import secrets
+import shutil
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from redflag_sim.app import jobs, keys, security
+from redflag_sim.app.estimate import Estimate, estimate
+from redflag_sim.app.evidence_pack import build_pack, sha256_file
+from redflag_sim.app.state import RUNNABLE, InvalidTransition, transition
+from redflag_sim.app.store import AppPaths, Store, now
+from redflag_sim.cards import (
+    Card,
+    CardError,
+    dump_card,
+    load_card,
+    set_param,
+    set_status,
+)
+from redflag_sim.stage_a import questions as q
+from redflag_sim.stage_a.backends import AuthorBackend, make_backend, model_spec
+from redflag_sim.stage_a.questions import EdgeQuestion
+from redflag_sim.stage_a.scenarios import Scenario
+
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_TEXT_CHARS = 200_000
+
+
+class AppError(RuntimeError):
+    """A plain-language reason an action cannot be done."""
+
+
+class NotAllowed(AppError):
+    """The session or the card's state does not allow this action."""
+
+
+@dataclass(frozen=True)
+class Session:
+    """A browser session that passed the launch-token and Host/Origin checks."""
+
+    id: str
+
+
+@dataclass(frozen=True)
+class ApprovedCard:
+    card_id: str
+    version: int
+    card_dir: Path
+    detector: Path
+    detector_sha256: str
+
+
+AuthorFactory = Callable[[], AuthorBackend]
+
+
+def _number_or_text(raw: str) -> Any:
+    try:
+        number = float(raw)
+    except ValueError:
+        return raw
+    return int(number) if number.is_integer() else number
+
+
+def _params_snapshot(card: Card) -> dict[str, Any]:
+    return {ref: card.param(ref).value for ref in card.param_refs()}
+
+
+class Service:
+    def __init__(
+        self,
+        paths: AppPaths | None = None,
+        *,
+        token: str | None = None,
+        port: int | None = None,
+        author_factory: AuthorFactory | None = None,
+    ) -> None:
+        self.paths = paths or AppPaths.default()
+        self.paths.ensure()
+        self.store = Store(self.paths.db)
+        self._token = token if token is not None else security.expected_token()
+        self._port = port if port is not None else security.expected_port()
+        self._sessions: set[str] = set()
+        self._author_factory = author_factory
+
+    # ------------------------------------------------------------------ sessions
+    def open_session(self, token: str | None, headers: Mapping[str, str]) -> Session:
+        """Trust a browser session: its token must match this launch, its headers this machine."""
+        if not security.tokens_match(self._token, token):
+            raise NotAllowed("Please open the app from the launcher (`uv run redflag-sim app`).")
+        ok, reason = security.headers_ok(headers, self._port)
+        if not ok:
+            raise NotAllowed(f"This request did not come from the app on this computer ({reason}).")
+        session = Session(secrets.token_hex(16))
+        self._sessions.add(session.id)
+        return session
+
+    def _require(self, session: Session | None) -> None:
+        if session is None or session.id not in self._sessions:
+            raise NotAllowed("This action needs the app opened from the launcher.")
+
+    # ------------------------------------------------------------------ authors
+    def _author(self) -> AuthorBackend:
+        if self._author_factory is not None:
+            return self._author_factory()
+        return make_backend(self.store.setting("backend"), spec=self.model())
+
+    @staticmethod
+    def _usage(author: AuthorBackend) -> dict[str, int] | None:
+        usage = getattr(author, "usage", None)
+        return dict(usage) if usage else None
+
+    # ------------------------------------------------------------------ cards
+    def _row(self, card_id: str) -> dict[str, Any]:
+        row = self.store.one("SELECT * FROM cards WHERE id = ?", card_id)
+        if row is None:
+            raise AppError(f"There is no red flag {card_id!r}.")
+        return row
+
+    def card(self, card_id: str) -> Card:
+        return load_card(self.paths.card_dir(card_id))
+
+    def cards(self) -> list[dict[str, Any]]:
+        rows = self.store.all("SELECT * FROM cards WHERE state != 'excluded' ORDER BY created, id")
+        for row in rows:
+            row["job"] = jobs.active_for(self.store, row["id"])
+        return rows
+
+    def card_state(self, card_id: str) -> str:
+        return self._row(card_id)["state"]
+
+    def _set_state(self, card_id: str, event: str, *, extra: dict[str, Any] | None = None) -> str:
+        row = self._row(card_id)
+        try:
+            new = transition(row["state"], event)
+        except InvalidTransition as exc:
+            raise NotAllowed(str(exc)) from None
+        card_dir = self.paths.card_dir(card_id)
+        version = load_card(card_dir).version
+        fields = {"state": new, "version": version, "updated": now(), **(extra or {})}
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        self.store.run(f"UPDATE cards SET {sets} WHERE id = ?", *fields.values(), card_id)
+        if new != "excluded":
+            set_status(card_dir, new)
+        return new
+
+    def _insert_card_row(self, card: Card, *, triage: str, reason: str, tags: str | None = None) -> None:
+        stamp = now()
+        self.store.run(
+            "INSERT INTO cards(id, state, version, triage, reason, tags, created, updated)"
+            " VALUES (?, 'draft', ?, ?, ?, ?, ?, ?)",
+            card.id, card.version, triage, reason, tags, stamp, stamp,
+        )
+
+    def _add_card(self, card: Card, *, triage: str, reason: str, tags: str | None = None) -> None:
+        """``tags``: the internal taxonomy routing as JSON (R40, R50), kept for type-specific playbooks."""
+        card_dir = self.paths.card_dir(card.id)
+        card_dir.mkdir(parents=True, exist_ok=True)
+        dump_card(card.with_status("draft"), card_dir)
+        self._insert_card_row(card, triage=triage, reason=reason, tags=tags)
+        record = {"triage": triage, "reason": reason}
+        if tags:
+            record["tags"] = json.loads(tags)
+        self._audit(card.id, "drafted", card.version, record)
+
+    def card_tags(self, card_id: str) -> dict[str, Any] | None:
+        """The internal taxonomy routing for a card (never shown in the UI), or None."""
+        row = self.store.one("SELECT tags FROM cards WHERE id = ?", card_id)
+        return json.loads(row["tags"]) if row and row["tags"] else None
+
+    def import_card(self, session: Session, source_dir: Path) -> str:
+        """Bring an existing card directory (e.g. the prototype cards) into the workspace as a draft."""
+        self._require(session)
+        card = load_card(source_dir)
+        if self.store.one("SELECT id FROM cards WHERE id = ?", card.id):
+            raise AppError(f"{card.id} is already in the app.")
+        target = self.paths.card_dir(card.id)
+        shutil.copytree(source_dir, target)
+        (target / "review.md").unlink(missing_ok=True)
+        if card.status != "draft":
+            set_status(target, "draft")  # keep the hand-written file as it is apart from status
+        self._insert_card_row(card, triage="transactions", reason="Imported card.")
+        self._audit(card.id, "imported", card.version, {"from": source_dir.name})
+        return card.id
+
+    def _refuse_while_running(self, card_id: str) -> None:
+        if jobs.active_for(self.store, card_id):
+            raise NotAllowed("A check is running for this red flag. Wait for it to finish.")
+
+    def edit_param(self, session: Session, card_id: str, ref: str, value: Any = None, *,
+                   semantics: str | None = None, comparison: str | None = None,
+                   tolerance: float | None = None) -> Card:
+        """Change one parameter; past draft, the card returns to meaning approved (version + 1)."""
+        self._require(session)
+        self._refuse_while_running(card_id)
+        if self.card_state(card_id) == "excluded":
+            raise NotAllowed("This red flag was excluded.")
+        card = self.card(card_id)
+        try:
+            edited = set_param(card, ref, value, semantics=semantics, comparison=comparison, tolerance=tolerance)
+        except CardError as exc:
+            raise AppError(str(exc)) from None
+        if edited is card:
+            return card
+        self._save_edit(card_id, edited, {"ref": ref, "value": value, "semantics": semantics,
+                                          "comparison": comparison, "tolerance": tolerance})
+        return edited
+
+    def _save_edit(self, card_id: str, edited: Card, record: dict[str, Any]) -> None:
+        card_dir = self.paths.card_dir(card_id)
+        dump_card(edited, card_dir)
+        self._set_state(card_id, "edit")
+        self._audit(card_id, "edited", edited.version, record)
+
+    def confirm_meaning(self, session: Session, card_id: str) -> None:
+        self._require(session)
+        self._refuse_while_running(card_id)
+        self._set_state(card_id, "confirm_meaning")
+        self._audit(card_id, "meaning_confirmed", self.card(card_id).version, {})
+
+    def delete_card(self, session: Session, card_id: str) -> None:
+        """Drop a red flag and everything recorded for it, so it can be added again from scratch.
+
+        Removes the card's files, Stage A results, answers, audit rows, jobs, run directories
+        and its Triage entry. One "deleted" audit row (who, when, version, previous state) is
+        kept so the trail shows the card existed and was removed.
+        """
+        self._require(session)
+        self._refuse_while_running(card_id)
+        row = self._row(card_id)
+        card_dir = self.paths.card_dir(card_id)
+        try:
+            version = load_card(card_dir).version
+        except (CardError, OSError):
+            version = row["version"]
+        with self.store.connect() as con:
+            for table in ("stage_a", "answers", "audit", "jobs"):
+                con.execute(f"DELETE FROM {table} WHERE card_id = ?", (card_id,))  # table names are constants
+            con.execute("DELETE FROM intake_items WHERE card_id = ?", (card_id,))
+            con.execute("DELETE FROM cards WHERE id = ?", (card_id,))
+        shutil.rmtree(card_dir, ignore_errors=True)
+        for run in self.paths.runs.glob(f"{card_id}_v*"):
+            shutil.rmtree(run, ignore_errors=True)
+        self._audit(card_id, "deleted", version, {"previous_state": row["state"], "by": getpass.getuser(),
+                                                 "was_approved": row["approved_version"] is not None})
+
+    def delete_intake_item(self, session: Session, item_id: int) -> None:
+        """Remove a Triage entry (and its draft card, if it has one)."""
+        self._require(session)
+        item = self.store.one("SELECT * FROM intake_items WHERE id = ?", item_id)
+        if item is None:
+            raise AppError("Unknown item.")
+        active = self.item_job(item_id)
+        if active is not None and active["state"] in jobs.ACTIVE:
+            raise NotAllowed("A card is being drafted for this red flag. Wait for it to finish.")
+        if item["card_id"] and self.store.one("SELECT id FROM cards WHERE id = ?", item["card_id"]):
+            self.delete_card(session, item["card_id"])
+        self.store.run("DELETE FROM intake_items WHERE id = ?", item_id)
+
+    def exclude(self, session: Session, card_id: str) -> None:
+        self._require(session)
+        self._refuse_while_running(card_id)
+        self._set_state(card_id, "exclude")
+        self._audit(card_id, "excluded", self.card(card_id).version, {})
+
+    # ------------------------------------------------------------------ intake
+    def submit_text(self, session: Session, text: str, *, document: str = "Pasted text") -> int:
+        self._require(session)
+        if not text or not text.strip():
+            raise AppError("Paste some text first.")
+        if len(text) > MAX_TEXT_CHARS:
+            raise AppError(f"That is too long; paste at most {MAX_TEXT_CHARS:,} characters at a time.")
+        sid = self.store.run("INSERT INTO submissions(document, kind, created) VALUES (?, 'text', ?)",
+                             document, now())
+        return jobs.submit(self.store, "intake", payload={"submission": sid, "text": text, "document": document})
+
+    def submit_pdf(self, session: Session, filename: str, data: bytes) -> int:
+        self._require(session)
+        if not data.startswith(b"%PDF"):
+            raise AppError("That file is not a PDF.")
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise AppError("That file is too large (the limit is 25 MB).")
+        name = Path(filename).name or "upload.pdf"
+        sid = self.store.run("INSERT INTO submissions(document, kind, created) VALUES (?, 'pdf', ?)", name, now())
+        path = self.paths.uploads / f"submission_{sid}.pdf"
+        path.write_bytes(data)
+        return jobs.submit(self.store, "intake", payload={"submission": sid, "pdf": str(path), "document": name})
+
+    def intake_items(self, submission: int | None = None) -> list[dict[str, Any]]:
+        if submission is None:
+            return self.store.all("SELECT * FROM intake_items ORDER BY id")
+        return self.store.all("SELECT * FROM intake_items WHERE submission_id = ? ORDER BY id", submission)
+
+    def item_job(self, item_id: int) -> dict[str, Any] | None:
+        """The latest re-drafting job for an intake item (after a triage override), if any."""
+        for job in self.store.all("SELECT * FROM jobs WHERE kind = 'intake_one' ORDER BY id DESC"):
+            if json.loads(job["payload"]).get("item") == item_id:
+                return job
+        return None
+
+    def submissions(self) -> list[dict[str, Any]]:
+        return self.store.all("SELECT * FROM submissions ORDER BY id DESC")
+
+    def _taken_ids(self) -> set[str]:
+        return {r["id"] for r in self.store.all("SELECT id FROM cards")} | {
+            p.name for p in self.paths.cards.iterdir() if p.is_dir()
+        }
+
+    def _store_item(self, submission: int, item) -> None:
+        tags = json.dumps(item.routing.to_dict()) if getattr(item, "routing", None) is not None else None
+        self.store.run(
+            "INSERT INTO intake_items(submission_id, statement, citation, triage, reason, status, card_id, tags,"
+            " created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            submission, item.statement.text, item.statement.citation, item.triage, item.reason, item.status,
+            item.card.id if item.card else None, tags, now(),
+        )
+        if item.card is not None:
+            self._add_card(item.card, triage=item.triage, reason=item.reason, tags=tags)
+
+    def run_intake_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
+        from redflag_sim.intake import author_card, pdf_pages, split_statements
+        from redflag_sim.intake.extract import document_text
+        from redflag_sim.intake.routing import ModelRouter
+
+        payload = job["payload"]
+        if payload.get("pdf"):
+            document = document_text(pages=pdf_pages(payload["pdf"]))
+        else:
+            document = document_text(text=payload["text"])
+        author = self._author()
+        work = self.paths.runs / f"intake_{job['id']}"
+        jobs.progress(self.store, job["id"], "Finding the red flags in the text")
+        statements = split_statements(document, author, work / "split")
+        for i, statement in enumerate(statements, start=1):
+            jobs.progress(self.store, job["id"], f"Drafting red flag {i} of {len(statements)}")
+            item = author_card(statement, author, work / "authors" / statement.id, document=payload["document"],
+                               taken=self._taken_ids(), router=ModelRouter(author))
+            self._store_item(payload["submission"], item)
+        return self._usage(author), getattr(author, "label", "")
+
+    def override_triage(self, session: Session, item_id: int, triage: str) -> int | None:
+        """The user disagrees with a triage decision. Returns a job id when a card must be drafted."""
+        self._require(session)
+        item = self.store.one("SELECT * FROM intake_items WHERE id = ?", item_id)
+        if item is None:
+            raise AppError("Unknown item.")
+        if triage not in ("transactions", "profile", "not_observable"):
+            raise AppError("Choose transactions, profile or not observable.")
+        self.store.run("UPDATE intake_items SET override = ? WHERE id = ?", triage, item_id)
+        if triage == "not_observable":
+            self.store.run("UPDATE intake_items SET status = 'not_observable' WHERE id = ? AND status = 'question'",
+                           item_id)
+            if item["card_id"]:
+                self.exclude(session, item["card_id"])
+            return None
+        if item["card_id"]:
+            self.store.run("UPDATE cards SET triage = ? WHERE id = ?", triage, item["card_id"])
+            return None
+        active = self.item_job(item_id)
+        if active is not None and active["state"] in jobs.ACTIVE:
+            return active["id"]
+        return jobs.submit(self.store, "intake_one", payload={"item": item_id, "triage": triage})
+
+    def answer_triage_question(self, session: Session, item_id: int, observable: bool) -> int | None:
+        """The user's yes/no to an uncertain exclusion (R51). Yes drafts a card; no leaves it out."""
+        item = self.store.one("SELECT status FROM intake_items WHERE id = ?", item_id)
+        if item is None:
+            raise AppError("Unknown item.")
+        if item["status"] != "question":
+            raise AppError("This red flag has no open question.")
+        return self.override_triage(session, item_id, "transactions" if observable else "not_observable")
+
+    def run_intake_one_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
+        from redflag_sim.intake import author_card
+        from redflag_sim.intake.extract import Statement
+
+        item = self.store.one("SELECT * FROM intake_items WHERE id = ?", job["payload"]["item"])
+        sub = self.store.one("SELECT * FROM submissions WHERE id = ?", item["submission_id"])
+        author = self._author()
+        note = ("The reviewer decided this red flag is visible in transaction or account data. Draft a card "
+                "for its observable core and list in notes what the data cannot show.")
+        result = author_card(Statement(f"item{item['id']}", item["statement"], item["citation"]), author,
+                             self.paths.runs / f"intake_one_{job['id']}", document=sub["document"],
+                             taken=self._taken_ids(), note=note, require_card=True)
+        status = result.status if result.card is not None else "needs_attention"
+        self.store.run("UPDATE intake_items SET triage = ?, reason = ?, status = ?, card_id = ? WHERE id = ?",
+                       result.triage if result.card is not None else job["payload"]["triage"], result.reason,
+                       status, result.card.id if result.card else None, item["id"])
+        if result.card is not None:
+            self._add_card(result.card, triage=result.triage, reason=result.reason, tags=item["tags"])
+        return self._usage(author), getattr(author, "label", "")
+
+    # ------------------------------------------------------------------ stage A
+    def model(self) -> str:
+        return self.store.setting("model") or model_spec()
+
+    def estimate_stage_a(self, card_id: str | None = None) -> Estimate:
+        history = self.store.all(
+            "SELECT input_tokens, output_tokens FROM jobs WHERE kind = 'stage_a' AND state = 'done' AND model LIKE ?",
+            f"%{self.model()}",
+        )
+        return estimate("stage_a", self.model(), history, self.store.setting("prices", {}))
+
+    def estimate_intake(self, n_flags: int = 5) -> Estimate:
+        return estimate("intake", self.model(), [], self.store.setting("prices", {}), units=n_flags)
+
+    def start_stage_a(self, session: Session, card_id: str) -> int:
+        self._require(session)
+        self._refuse_while_running(card_id)
+        state = self.card_state(card_id)
+        if state not in RUNNABLE:
+            raise NotAllowed("Confirm the meaning of the red flag before running the check.")
+        card = self.card(card_id)
+        return jobs.submit(self.store, "stage_a", card_id=card_id, payload={"version": card.version})
+
+    def run_stage_a_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
+        from redflag_sim.stage_a.pipeline import run_stage_a
+
+        card_id = job["card_id"]
+        card_dir = self.paths.card_dir(card_id)
+        card = self.card(card_id)
+        if card.version != job["payload"]["version"]:
+            raise AppError("The red flag changed after the check was requested; start it again.")
+        installed = [json.loads(r["summary"]) for r in self.store.all(
+            "SELECT summary FROM stage_a WHERE card_id = ? ORDER BY card_version DESC", card_id)]
+        installed = [x for x in installed if x.get("examples_installed")]
+        # Reuse the card's examples unless a parameter value changed since they were written
+        # (the pipeline still validates them and asks the example author to fix problems).
+        has_examples = any((card_dir / "examples").glob("*.py"))
+        reuse = has_examples and (not installed or installed[0].get("params") == _params_snapshot(card))
+        author = self._author()
+        jobs.progress(self.store, job["id"], "Writing examples and the detector, then checking them")
+        result = run_stage_a(
+            card_dir, example_model=author, detector_model=author, reuse_examples=reuse,
+            work_dir=self.paths.runs / f"{card_id}_v{card.version}_job{job['id']}",
+            app_managed=True,
+        )
+        summary = self._summary(card, result)
+        self.store.run(
+            "INSERT INTO stage_a(card_id, card_version, passed, summary, created) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(card_id, card_version) DO UPDATE SET passed = excluded.passed, summary = excluded.summary, "
+            "created = excluded.created",
+            card_id, card.version, int(result.passed), json.dumps(summary), now(),
+        )
+        detector = card_dir / "detector.sql"
+        if result.passed:
+            self._set_state(card_id, "stage_a_passed", extra={
+                "stage_a_version": card.version, "detector_sha256": sha256_file(detector),
+            })
+        else:
+            self._set_state(card_id, "stage_a_failed")
+        self._audit(card_id, "stage_a", card.version, {"passed": result.passed, "model": result.model,
+                                                      "sweep": summary["sweep"]})
+        return self._usage(author), result.model
+
+    @staticmethod
+    def _summary(card: Card, result) -> dict[str, Any]:
+        final = result.final_detector
+        sweep = result.sweep
+        return {
+            "passed": result.passed,
+            "model": result.model,
+            "attempts": len(result.attempts),
+            "params": _params_snapshot(card),
+            "examples_installed": not result.examples.problems,
+            "example_problems": list(result.examples.problems),
+            "sweep": sweep.summary() if sweep else None,
+            "sweep_rows": [
+                {"variant": o.variant.name, "probes": list(o.variant.params), "expected": o.expected,
+                 "actual": o.actual, "status": o.status, "edge_question": list(o.ambiguous)}
+                for o in (sweep.outcomes if sweep else ())
+            ],
+            "checks": [{"name": c.name, "passed": c.passed, "findings": list(c.findings)}
+                       for c in (final.checks if final else [])],
+            "scenarios": [s.to_dict() for s in result.scenarios],
+            "questions": [x.to_dict() for x in result.questions],
+        }
+
+    def stage_a_summary(self, card_id: str) -> dict[str, Any] | None:
+        """The latest Stage A result for the card's current version."""
+        row = self.store.one("SELECT summary FROM stage_a WHERE card_id = ? AND card_version = ?",
+                             card_id, self.card(card_id).version)
+        return json.loads(row["summary"]) if row else None
+
+    def check_problems(self, card_id: str) -> list[str]:
+        """Why the last check on the current version failed, in plain words for the Check page."""
+        from redflag_sim.stage_a.scenarios import story_for
+
+        summary = self.stage_a_summary(card_id)
+        if not summary:
+            return ["The check did not finish. Run it again."]
+        card = self.card(card_id)
+        words = {"fire": "flagged", "fired": "flagged", "silent": "not flagged"}
+        out = [f"The AI's test cases were not usable: {p}" for p in summary.get("example_problems", [])[:3]]
+        for row in summary.get("sweep_rows", []):
+            if row["status"] != "detector_failure":
+                continue
+            settings = dict(item.split("=", 1) for item in row["variant"].split(", ") if "=" in item)
+            settings = {k: _number_or_text(v) for k, v in settings.items()}
+            story = story_for(card, settings, "The main example.")
+            out.append(f"{story} The card says this should be {words.get(row['expected'], row['expected'])}; "
+                       f"the detector said {words.get(row['actual'], row['actual'])}.")
+        for check in summary.get("checks", []):
+            if not check["passed"]:
+                label = {"background": "It flagged ordinary bank activity",
+                         "over_citation": "It pointed at transactions that are not part of the red flag"}
+                out.append(f"{label.get(check['name'], check['name'])}: {'; '.join(check['findings'])}")
+        return out or ["The detector could not be written. Run the check again."]
+
+    def detector_sql(self, card_id: str) -> str:
+        path = self.paths.card_dir(card_id) / "detector.sql"
+        return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+    def scenarios(self, card_id: str) -> list[Scenario]:
+        summary = self.stage_a_summary(card_id) or {}
+        return [Scenario.from_dict(d) for d in summary.get("scenarios", [])]
+
+    def questions(self, card_id: str) -> list[EdgeQuestion]:
+        summary = self.stage_a_summary(card_id) or {}
+        return [EdgeQuestion.from_dict(d) for d in summary.get("questions", [])]
+
+    # ------------------------------------------------------------------ answers
+    def answers(self, card_id: str, version: int | None = None) -> list[dict[str, Any]]:
+        version = self.card(card_id).version if version is None else version
+        rows = self.store.all("SELECT * FROM answers WHERE card_id = ? AND card_version = ? ORDER BY id",
+                              card_id, version)
+        for r in rows:
+            r["record"] = json.loads(r["record"])
+        return rows
+
+    def latest_answers(self, card_id: str, kind: str) -> dict[str, str]:
+        return {r["key"]: r["answer"] for r in self.answers(card_id) if r["kind"] == kind}
+
+    def _record_answer(self, card_id: str, version: int, kind: str, key: str, effect: q.AnswerEffect) -> None:
+        # The answer's effects land first, so a recorded answer never stands for an edit that failed.
+        if effect.user_example is not None:
+            q.save_user_example(self.paths.card_dir(card_id), effect.user_example)
+        if effect.card is not None and effect.card.version != version:
+            self._save_edit(card_id, effect.card, {"from_answer": effect.record})
+        self.store.run(
+            "INSERT INTO answers(card_id, card_version, kind, key, answer, record, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            card_id, version, kind, key, effect.record["answer"], json.dumps(effect.record), now(),
+        )
+        self._audit(card_id, f"answer_{kind}", version, effect.record)
+
+    def edge_records(self, card_id: str) -> list[dict[str, Any]]:
+        """Edge answers that count now: this version's, plus exclusions from earlier versions.
+
+        An exclusion ("leave this case out") stays valid after the card changes, so a
+        narrowed range does not bring the same question back.
+        """
+        current = self.card(card_id).version
+        rows = self.store.all("SELECT * FROM answers WHERE card_id = ? AND kind = 'edge' ORDER BY id", card_id)
+        return [json.loads(r["record"]) for r in rows
+                if r["card_version"] == current or r["answer"] == "excluded"]
+
+    def _behavior_open(self, session: Session, card_id: str) -> Card:
+        self._require(session)
+        self._refuse_while_running(card_id)
+        if self.card_state(card_id) != "behavior_review":
+            raise NotAllowed("Run the check first; the examples to review come from it.")
+        return self.card(card_id)
+
+    def answer_scenario(self, session: Session, card_id: str, scenario_id: str, answer: str, *,
+                        wrong_part: str | None = None, ref: str | None = None, value: Any = None) -> None:
+        card = self._behavior_open(session, card_id)
+        scenario = next((s for s in self.scenarios(card_id) if s.id == scenario_id), None)
+        if scenario is None:
+            raise AppError("Unknown example.")
+        try:
+            effect = q.answer_scenario(card, scenario, answer, wrong_part=wrong_part, ref=ref, value=value)
+        except (ValueError, CardError) as exc:
+            raise AppError(str(exc)) from None
+        self._record_answer(card_id, card.version, "scenario", scenario_id, effect)
+
+    def _question(self, card_id: str, question_id: str) -> EdgeQuestion:
+        question = next((x for x in self.questions(card_id) if x.id == question_id), None)
+        if question is None:
+            raise AppError("Unknown question.")
+        return question
+
+    def answer_edge(self, session: Session, card_id: str, question_id: str, answer: str) -> None:
+        card = self._behavior_open(session, card_id)
+        try:
+            effect = q.answer_edge(card, self._question(card_id, question_id), answer)
+        except (ValueError, CardError) as exc:
+            raise AppError(str(exc)) from None
+        self._record_answer(card_id, card.version, "edge", question_id, effect)
+
+    def exclude_edge(self, session: Session, card_id: str, question_id: str,
+                     new_range: tuple[float, float] | None = None) -> None:
+        card = self._behavior_open(session, card_id)
+        try:
+            effect = q.exclude_edge(card, self._question(card_id, question_id), new_range)
+        except CardError as exc:
+            raise AppError(str(exc)) from None
+        self._record_answer(card_id, card.version, "edge", question_id, effect)
+
+    # ------------------------------------------------------------------ approval
+    def approval_blockers(self, card_id: str) -> list[str]:
+        """Why the card cannot be approved now (empty: it can)."""
+        row = self._row(card_id)
+        card = self.card(card_id)
+        if jobs.active_for(self.store, card_id):
+            return ["A check is still running."]
+        if row["state"] != "behavior_review":
+            return ["The check has not passed on the current version of this red flag."]
+        blockers = []
+        summary = self.stage_a_summary(card_id)
+        if not summary or not summary.get("passed") or row["stage_a_version"] != card.version:
+            blockers.append("The check has not passed on the current version of this red flag.")
+        detector = self.paths.card_dir(card_id) / "detector.sql"
+        if not detector.is_file() or sha256_file(detector) != row["detector_sha256"]:
+            blockers.append("The detector changed after the check ran; run the check again.")
+        answered = self.latest_answers(card_id, "scenario")
+        for s in self.scenarios(card_id):
+            if answered.get(s.id) is None:
+                blockers.append(f"Example not answered yet: {s.story}")
+            elif answered[s.id] == "not_sure":
+                blockers.append(f"You were not sure about: {s.story}")
+            elif answered[s.id] == "disagree":
+                blockers.append(f"You disagreed with: {s.story} Change the card so that it matches.")
+        for question in q.unresolved(self.questions(card_id), self.edge_records(card_id)):
+            blockers.append(f"Edge question not settled: {question.text}")
+        return blockers
+
+    def approve(self, session: Session, card_id: str) -> dict[str, Any]:
+        """The human approval. Freezes the card version and the detector hash, and writes the audit record."""
+        self._require(session)
+        blockers = self.approval_blockers(card_id)
+        if blockers:
+            raise NotAllowed("Not ready to approve: " + " ".join(blockers))
+        card = self.card(card_id)
+        detector = self.paths.card_dir(card_id) / "detector.sql"
+        digest = sha256_file(detector)
+        summary = self.stage_a_summary(card_id) or {}
+        record = {
+            "card_version": card.version,
+            "detector_sha256": digest,
+            "answers": [r["record"] for r in self.answers(card_id)],
+            "sweep": summary.get("sweep"),
+            "checks": summary.get("checks"),
+            "model": summary.get("model"),
+            "approved_by": getpass.getuser(),
+            "approved_at": now(),
+        }
+        self._set_state(card_id, "approve", extra={"approved_version": card.version, "approved_sha256": digest})
+        self._audit(card_id, "approved", card.version, record)
+        return record
+
+    # ------------------------------------------------------------------ audit + export
+    def _audit(self, card_id: str, event: str, version: int, record: dict[str, Any]) -> None:
+        self.store.run("INSERT INTO audit(card_id, event, card_version, record, created) VALUES (?, ?, ?, ?, ?)",
+                       card_id, event, version, json.dumps(record, default=str), now())
+
+    def audit(self, card_id: str) -> list[dict[str, Any]]:
+        rows = self.store.all("SELECT * FROM audit WHERE card_id = ? ORDER BY id", card_id)
+        for r in rows:
+            r["record"] = json.loads(r["record"])
+        return rows
+
+    def evidence_pack(self, card_id: str) -> bytes:
+        card = self.card(card_id)
+        all_answers = self.store.all("SELECT * FROM answers WHERE card_id = ? ORDER BY id", card_id)
+        return build_pack(
+            self.paths.card_dir(card_id), card_id=card_id, version=card.version,
+            approved_sha256=self._row(card_id)["approved_sha256"],
+            stage_a=self.stage_a_summary(card_id),
+            answers=[{**a, "record": json.loads(a["record"])} for a in all_answers],
+            audit=self.audit(card_id),
+        )
+
+    # ------------------------------------------------------------------ settings
+    def settings_view(self) -> dict[str, Any]:
+        """What the Settings page shows. Keys appear only as "set" / "not set"."""
+        return {
+            "keys": {p: ("set" if is_set else "not set") for p, is_set in keys.key_status().items()},
+            "model": self.model(),
+            "backend": self.store.setting("backend") or "deepagents",
+            "prices": self.store.setting("prices", {}),
+        }
+
+    def set_api_key(self, session: Session, provider: str, value: str) -> None:
+        self._require(session)
+        try:
+            keys.set_key(provider, value)
+        except keys.KeyStoreError as exc:
+            raise AppError(str(exc)) from None
+
+    def set_model(self, session: Session, spec: str) -> None:
+        self._require(session)
+        spec = spec.strip()
+        if not spec or len(spec) > 200:
+            raise AppError("Enter a model such as openai:gpt-6.1-sol.")
+        self.store.set_setting("model", spec)
+
+    def set_price(self, session: Session, model: str, input_per_mtok: float, output_per_mtok: float) -> None:
+        self._require(session)
+        if input_per_mtok < 0 or output_per_mtok < 0:
+            raise AppError("Prices cannot be negative.")
+        prices = self.store.setting("prices", {})
+        prices[model] = {"input_per_mtok": float(input_per_mtok), "output_per_mtok": float(output_per_mtok)}
+        self.store.set_setting("prices", prices)
+
+    # ------------------------------------------------------------------ jobs
+    def job(self, job_id: int) -> dict[str, Any] | None:
+        return jobs.get(self.store, job_id)
+
+    def recent_jobs(self, limit: int = 10) -> list[dict[str, Any]]:
+        return self.store.all("SELECT id, kind, card_id, state, progress, error, created, finished FROM jobs "
+                              "ORDER BY id DESC LIMIT ?", limit)
+
+    def recover_jobs(self) -> int:
+        return jobs.recover(self.store)
+
+
+def list_approved_cards(paths: AppPaths | None = None) -> list[ApprovedCard]:
+    """Approved cards whose files still match what was approved (the run guard used by Stage B).
+
+    A card is returned only if its state is approved, its ``card.yaml`` version is the
+    approved version and the SHA-256 of ``detector.sql`` matches the hash recorded at approval.
+    """
+    paths = paths or AppPaths.default()
+    store = Store(paths.db)
+    out = []
+    for row in store.all("SELECT * FROM cards WHERE state = 'approved' ORDER BY id"):
+        card_dir = paths.card_dir(row["id"])
+        detector = card_dir / "detector.sql"
+        try:
+            version = load_card(card_dir).version
+        except (CardError, OSError):
+            continue
+        if version != row["approved_version"] or not detector.is_file():
+            continue
+        digest = sha256_file(detector)
+        if digest != row["approved_sha256"]:
+            continue
+        out.append(ApprovedCard(row["id"], version, card_dir, detector, digest))
+    return out

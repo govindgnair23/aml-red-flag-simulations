@@ -7,6 +7,7 @@ Every random value (IDs, names, branches) comes from a named draw.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, time
@@ -126,6 +127,26 @@ def to_datetime(raw: datetime | date | str) -> datetime:
     if value.tzinfo is not None:
         raise WorldInvariantError(f"timestamps are naive local time; got {raw!r}")
     return value.replace(microsecond=0)
+
+
+def _json_settings(settings: dict[str, Any] | None) -> dict[str, Any]:
+    """A JSON-safe copy of an intervention's settings."""
+    if not settings:
+        return {}
+    if not isinstance(settings, dict) or not all(isinstance(k, str) for k in settings):
+        raise WorldInvariantError(f"settings must be a dict with string keys, got {settings!r}")
+    try:
+        return json.loads(json.dumps(settings, default=_json_default))
+    except (TypeError, ValueError) as exc:
+        raise WorldInvariantError(f"settings must be JSON values: {exc}") from None
+
+
+def _json_default(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, date | datetime | time):
+        return value.isoformat()
+    raise TypeError(f"{type(value).__name__} is not a JSON value")
 
 
 def evidence_tag(evidence: bool | str | None) -> str | None:
@@ -421,11 +442,13 @@ class World:
         evidence: bool | str = True,
         name: str | None = None,
         account: Account | None = None,
+        settings: dict[str, Any] | None = None,
     ) -> None:
         """Apply red-flag behavior to a customer for a window.
 
         ``replace`` suspends that normal-model rule inside the window; ``rule`` adds
         the new behavior, and its postings carry ``evidence`` as their tag.
+        ``settings`` records the variation settings the script used (JSON values).
         """
         from redflag_sim.world.interventions import Intervention, check_conflicts
 
@@ -454,10 +477,15 @@ class World:
             replace=replace,
             evidence=evidence_tag(evidence),
             name=name or rule.name,
+            settings=_json_settings(settings),
         )
         check_conflicts(self._interventions, intervention)
         self._interventions.append(intervention)
         self._invalidate()
+
+    @property
+    def interventions(self) -> list[Intervention]:
+        return list(self._interventions)
 
     @staticmethod
     def _check_owner(customer: Customer, account: Account) -> None:

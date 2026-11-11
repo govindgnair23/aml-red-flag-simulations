@@ -46,7 +46,7 @@ See origin R2, R5, R16–R17 and R27–R37.
 - R33. OS-level sandbox before accepting user input
 - R34. 127.0.0.1, token, Origin/Host checks; server-side state machine
 - R35. API keys in the OS keychain; time and cost estimate before jobs
-- R36. A single launcher
+- R36. CLI launch only for v1 (`uv run redflag-sim app`)
 
 ## Scope Boundaries
 
@@ -146,7 +146,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 ## Implementation Units
 
-- [ ] **Unit 1: Structured card parameters**
+- [x] **Unit 1: Structured card parameters**
 
 **Goal:** Thresholds become typed parameters that drive the plain-language sentence, the detector prompt and (later) the expected verdict.
 
@@ -181,7 +181,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** Card tests pass. Rerun `run_stage_a` offline on both cards, reusing examples, and check they still pass.
 
-- [ ] **Unit 2: Parameterized examples and realized settings**
+- [x] **Unit 2: Parameterized examples and realized settings** (protocol and measurement landed; regenerating the two cards' positives is a live run, pending approval)
 
 **Goal:** The positive example can be rebuilt with different settings and the same randomness. The world reports what was actually built.
 
@@ -209,7 +209,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** Tests pass. Both cards' positives accept settings.
 
-- [ ] **Unit 3: Variant sweep with a card-derived expected verdict**
+- [x] **Unit 3: Variant sweep with a card-derived expected verdict**
 
 **Goal:** A mechanical sweep gives dozens of labelled variants per card, and the detector must match the verdict the card implies.
 
@@ -249,7 +249,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** At least 20 variants per card. Planted mistakes are caught (success criterion in the origin doc).
 
-- [ ] **Unit 4: Background silence and over-citation checks**
+- [x] **Unit 4: Background silence and over-citation checks** (rerunning both cards needs their regenerated positives, a live run pending approval)
 
 **Goal:** Cover what SQL review used to: no hits on ordinary activity, and evidence that cites only what makes the red flag true.
 
@@ -274,7 +274,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** Tests pass. Rerun Stage A on both cards (offline where possible, live opt-in for the funnel fix) until they pass.
 
-- [ ] **Unit 5: Scenarios, edge questions and answers**
+- [x] **Unit 5: Scenarios, edge questions and answers** (dry run verified on cash structuring with the fixture positive: 8 scenarios, 1 edge question; the funnel dry run needs its regenerated positive)
 
 **Goal:** Turn Stage A output into at most about 8 human-readable scenarios plus edge questions, and turn the answers back into examples or clarifications.
 
@@ -310,7 +310,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** Tests pass. A dry run on both cards produces ≤8 scenarios and at least one edge question for cash structuring.
 
-- [ ] **Unit 6: OS-level sandbox (macOS)**
+- [x] **Unit 6: OS-level sandbox (macOS)**
 
 **Goal:** Model-written scripts and detectors run with no network access, writes limited to their workspace, and limited reads.
 
@@ -342,7 +342,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** Tests pass on macOS. The full `uv run pytest` still passes elsewhere, with the OS tests skipped.
 
-- [ ] **Unit 7: AI card author and triage**
+- [x] **Unit 7: AI card author and triage** (offline; the live FIN-2014-A005 run via `redflag-sim intake` is pending approval)
 
 **Goal:** Pasted text or an uploaded PDF becomes draft cards with structured parameters, and each red flag is triaged with a reason.
 
@@ -357,7 +357,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 **Approach:**
 - `extract.py`: `pypdf` text extraction, then an LLM splits the text into individual red flag statements, keeping source citations (page or paragraph).
 - `author.py`: one Deep Agents call per statement produces:
-  - a triage class (visible in transactions / visible with profile or account fields / not observable) and its reason
+  - a triage class (visible in transactions / visible with profile or account fields / not observable) and its reason. Superseded on 2026-11-11 by taxonomy tags from a separate routing call (see Decisions and deviations); the class is now internal.
   - for simulatable flags, a draft card with templates, parameters (with `why`), required fields and variation dimensions linked to parameters
 
   Validate with the card schema; on errors, feed them back up to 2 times. The required-fields check against the exported columns is the deterministic "simulatable" test, and it overrides the model's class if they disagree.
@@ -372,7 +372,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** Offline tests pass. A live opt-in run on FinCEN FIN-2014-A005 gives a funnel card whose parameters match the hand-written card in substance.
 
-- [ ] **Unit 8: Workflow service, jobs and audit (headless API)**
+- [x] **Unit 8: Workflow service, jobs and audit (headless API)**
 
 **Goal:** A local service that owns state, runs jobs, enforces the order of steps, and records approvals.
 
@@ -409,7 +409,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 
 **Verification:** App tests pass. The service layer passes an end-to-end test with a fake author, with no UI involved: paste text → draft → meaning approved → Stage A → answers → approve.
 
-- [ ] **Unit 9: Local web app pages**
+- [x] **Unit 9: Local web app pages** (pages and AppTest tests landed; the manual walk-through is pending with the user)
 
 **Goal:** A non-technical user does the whole flow in the browser, with clear prompts and guidance.
 
@@ -424,7 +424,7 @@ Any parameter edit or clarification returns the card to `meaning_approved` with 
 **Approach:** Pages:
 1. **Home:** the red flags and their states.
 2. **Add red flags:** paste or upload, with an example of what to paste.
-3. **Triage:** each item, its class and reason, with Override.
+3. **Triage:** each item with its draft, the reason it was left out, or a yes/no question (no classes or tags are shown), with Override.
 4. **Meaning:** the sentence with editable parameter fields, each with a "why"; Confirm.
 5. **Check:** time and cost estimate, Run, progress.
 6. **Behavior:** scenario cards with highlighted transactions, and Agree / Disagree / Not sure.
@@ -443,28 +443,34 @@ Every page states what the user is deciding and what happens next. Plain languag
 
 **Verification:** Tests pass. A manual walk-through on both cards (`uv run redflag-sim app`) completes without touching files.
 
-- [ ] **Unit 10: Launcher and packaging (macOS)**
+- [x] **Unit 10: CLI launch (macOS)** (scope changed 2026-11-10: CLI launch only for v1; verified locally with a real launch)
 
-**Goal:** A non-technical user installs and starts the app with one launcher.
+**Goal:** The user starts the app with one command, `uv run redflag-sim app`, after a one-time `uv sync`.
 
 **Requirements:** R36
 
 **Dependencies:** Unit 9
 
 **Files:**
-- Modify: `src/redflag_sim/cli.py` (`redflag-sim app`: write the locked-down `.streamlit/config.toml`, start `streamlit run` on 127.0.0.1 at a free port, start the job worker, generate the launch token, open the browser at the tokenized URL)
-- Create: `packaging/macos/Redflag Sim.command` (bootstrap `uv` if missing, then `uv run redflag-sim app`)
-- Create: `docs/user_guide.md`
-- Test: `tests/app/test_launcher.py` (port selection, token URL, 127.0.0.1 bind)
+- Modify: `src/redflag_sim/cli.py` (`redflag-sim app`)
+- Create: `src/redflag_sim/app/launcher.py`. It writes the locked-down `.streamlit/config.toml`, asks for the API key on first use (hidden input, saved to the Keychain), recovers crashed jobs, starts the job worker and Streamlit on 127.0.0.1 at a free port with a launch token, and opens the tokenized URL in the default browser.
+- Create: `docs/user_guide.md`, which starts from the one command.
+- Test: `tests/app/test_launcher.py` (port selection, locked-down config, token URL, 127.0.0.1 bind, single instance, key prompt)
 
-**Approach:** Keep it simple: a double-clickable `.command` script plus a user guide. A signed `.app` bundle or installer is a follow-up once the flow has proven itself.
+**Approach:** CLI launch only. There is no double-click `.command` script, `.app` bundle or installer in v1 (see Decisions and deviations).
 
 **Test scenarios:**
 - The service binds only to 127.0.0.1
-- The opened URL carries the token, and requests without it are rejected
+- The opened URL carries the token, and sessions without it are rejected
 - A second launch while the app is running opens the existing instance instead of starting another
+- The first-run key prompt saves the key to the Keychain without printing it, and is skipped when a key exists, the input is empty or stdin is not a terminal
 
-**Verification:** On a clean macOS user account, double-clicking the launcher opens the app. The `docs/user_guide.md` walk-through works.
+**Verification:** On macOS, `uv sync` then `uv run redflag-sim app` opens the app, and the `docs/user_guide.md` walk-through works.
+
+## Decisions and deviations
+
+- **2026-11-10, Unit 10 scope (user decision): CLI launch only for v1.** The app starts only from the command line (`uv run redflag-sim app`). `packaging/macos/Redflag Sim.command` was removed, and no double-click, app-bundle or installer work is planned for v1. A first-run API key prompt in the launcher replaces "enter the key in Settings first". Requirement R36 is updated to match. Everything else in the plan is unchanged.
+- **2026-11-11, Unit 7 triage (user decision, relayed from the Chief of Staff session; design in `docs/brainstorms/2026-11-10-red-flag-type-coverage-requirements.md`, R40 and R50–R51).** Triage outputs taxonomy tags instead of the three buckets: one primary and any secondary tags from 1A–1D, 2A–2C, 3A–3C, 4A–4B, 5A–5B, 6, 7 and 8 (8 = not observable), each with a probability, plus a plain-language reason. Tags come from a swappable decision interface (`intake.routing.TriageRouter`, R21). The only backend is frontier-model structured output (`ModelRouter`); Jev is not integrated. Tag 8 excludes a red flag only at p ≥ 0.8. Below that, if 8 is the primary tag or p ≥ 0.5, the user is asked a plain yes/no question with the reason. An author refusal after an observable route is also a question. Users never see tags, types or probabilities; the Triage page shows a draft, a reason for leaving it out, or the question, and the three-bucket picker is gone. Tags are stored on the intake item, on the card row (`cards.tags`) and in the `drafted` audit record, for the follow-up plan's type-specific playbooks. Playbooks, type-specific questions and displays are out of scope here. The type descriptions in `prompts/route.md` were first drafted from the coverage table, then corrected against the vault's `Red_flag_types.md` (2C, 5A, 5B, 6 vs 8 for adverse media, the categories under 8, and additions to 1D and 7).
 
 ## System-Wide Impact
 
@@ -494,3 +500,17 @@ Every page states what the user is deciding and what happens next. Plain languag
 - Previous plan: [docs/plans/2026-09-30-001-feat-world-core-and-detector-prototype-plan.md](2026-09-30-001-feat-world-core-and-detector-prototype-plan.md)
 - Design review: Fable Advisor session, 2026-11-09 (surface inversion, second detector cut, oracle derived from the card, sandbox first)
 - Architecture: [docs/architecture.md](../architecture.md)
+
+## Implementation status (2026-11-10)
+
+All ten units are implemented on `feat/local-app-guided-approval`, and `/ce:review` findings are fixed (354 tests; ruff clean). The plan stays `active` until these are done:
+
+- **Live runs (deferred by the user):**
+  - regenerate both cards' parameterized positives and rerun Stage A with the sweep and checks;
+  - the funnel detector is expected to fail over-citation and the `outflow_ratio` boundary until it cites only outflows. Whether c4 means all debits or only outflows of the deposited cash is a card-meaning question to confirm;
+  - the FIN-2014-A005 intake run (`redflag-sim intake <pdf>`; the user will provide the PDF).
+- **Manual checks:** the Unit 9 walk-through on both cards, started with `uv run redflag-sim app`.
+- **Follow-ups found in review:**
+  - a CLI for the app's non-approval actions (agent parity; approval stays human-only);
+  - idempotent re-submission of a partly failed intake;
+  - moving the worker-side runners out of `service.py`.

@@ -16,10 +16,23 @@ Downstream systems see only the observable CSVs. The answer key is kept separate
 ```
 INTAKE: chat; planned, see Plans 003–004
   red flags (text / advisory)
-    → Triage (typed decision): visible in transactions | visible with profile fields | not observable → excluded, with reason
+    → Triage (typed decision): taxonomy tags; confident "not observable" → excluded, with reason; unsure → ask the user
     → Draft cards + structured questions → user answers
          card-level (what the red flag means) → card conditions
          institution-level (what normal looks like) → institution profile (asked once, reused)
+
+INTAKE (redflag_sim.intake): pasted text or an uploaded PDF
+  → extract: pypdf text with page markers (or paragraph markers), wrapped as untrusted data
+  → split (LLM): individual red flag statements with citations
+  → routing (typed decision, intake.routing.TriageRouter; frontier-model JSON for now, Jev later):
+    taxonomy tags (primary + secondary, 1A … 7, 8 = not observable) with probabilities and a plain reason.
+    p(8) ≥ 0.8 → excluded with the reason; 8 primary or p(8) ≥ 0.5 → a yes/no question to the user;
+    otherwise drafted. Tags are internal (never shown); stored on the intake item, cards.tags and the
+    drafted audit record for later type-specific playbooks.
+  → card author (LLM, one empty workspace per statement): triage.json + card.yaml
+    (a refusal after an observable route becomes the user's question too)
+  → deterministic checks: required fields exist (else not observable, overriding the model),
+    class from the fields (transactions | profile), schema errors fed back ≤ 2 times
 
 STAGE A: once per red flag (offline, approved by a person)
   red flag text
@@ -48,7 +61,7 @@ STAGE B: per run
 |---|---|---|
 | Red flag card | Data (YAML) | Source wording, conditions, required fields, variation dimensions, versions |
 | World core | Deterministic Python | Customers, accounts, normal-model rules, interventions, named draws, balances, transaction posting, invariants, CSV export, evidence tags |
-| Sandbox runner | Deterministic Python | Runs model-written scripts/detectors in a subprocess with a timeout and limited imports |
+| Sandbox runner | Deterministic Python | Runs model-written scripts/detectors in a subprocess under the macOS Seatbelt sandbox (no network, writes only to the run, limited reads), with a timeout and limited imports; fails closed |
 | Detector runner | Deterministic Python | Loads CSVs into DuckDB, runs detectors, returns `Hit` records |
 | Card / example / detector authors | LLM (Deep Agent) | Stage A authoring; each sees only what it must |
 | Generator agent | LLM (Deep Agent) | Stage B episode design and script writing |
@@ -69,33 +82,41 @@ source: {document: "FinCEN ...", citation: "...", text: "..."}
 conditions:
   - id: c1
     text: "Cash deposits"
-    rule: "channel = CASH and direction = credit"
+    template: "The deposits are cash deposits made at a teller."
+    rule: "code = 'CASH_DEPOSIT'"            # optional technical restatement
   - id: c2
     text: "Each deposit just under the CTR threshold"
-    rule: "8000 <= amount < 10000"
+    template: "Each counted deposit is at least {min_amount} and below {ctr_threshold}."
+    params:
+      min_amount:    {value: 8000,  comparison: ">=", unit: usd, why: "..."}
+      ctr_threshold: {value: 10000, comparison: "<",  unit: usd, why: "..."}
   - id: c3
-    text: "At least 3 such deposits"
+    template: "There are at least {min_count} such deposits."
+    params: {min_count: {value: 3, comparison: ">=", unit: count, why: "..."}}
     depends_on: [c1, c2]   # counts only deposits meeting c1 and c2
   - id: c4
-    text: "Within 5 days, same customer, possibly across accounts"
+    template: "All counted deposits fall within {max_days} ..."
+    params:
+      max_days: {value: 5, comparison: "<=", unit: days, semantics: calendar_days, why: "..."}
     depends_on: [c1, c2]
-# Conditions may reference institution profile parameters, e.g. for a
-# deviation-from-baseline card:
+# Untyped parameters (range only) remain for institution-profile rules, e.g.
 #   rule: "monthly_cash > profile.retail.monthly_cash.mean + k * profile.retail.monthly_cash.sd"
 #   params: {k: {range: [2, 4]}}
-required_fields: [transactions.channel, transactions.amount, accounts.customer_id]
+required_fields: [transactions.code, transactions.amount, accounts.customer_id]
 variation_dimensions:
-  - {name: n_deposits, range: [3, 8]}
-  - {name: window_days, range: [1, 5]}
-  - {name: n_accounts, range: [1, 3]}
-  - {name: n_branches, range: [1, 4]}
+  - {name: n_deposits, range: [3, 8], param: c3.min_count, measure: {stat: count, code: CASH_DEPOSIT}}
+  - {name: window_days, range: [1, 5], param: c4.max_days, measure: {stat: span_days, code: CASH_DEPOSIT}}
+  - {name: deposit_amount, range: [8000, 9999.99], param: [c2.min_amount, c2.ctr_threshold], measure: {stat: amount}}
+  - {name: n_branches, range: [1, 4]}                       # unlinked: must not change the verdict
   - {name: outflow_channel, values: [WIRE_OUT, CASH_WITHDRAWAL]}  # categorical dimension
-status: draft | conditions_approved | detector_approved | needs_attention
-detector_version: 1        # set when a person approves the detector
+status: draft | meaning_approved | behavior_review | approved | needs_attention (mirror; see the app)
+detector_version: 1
 notes: "aspects of the red flag left out because they are not observable"
 ```
 
-Cards are loaded by `redflag_sim.cards.load_card` (`Card`, `Condition`, `Param`, `VariationDimension`). The loader rejects duplicate condition IDs, unknown statuses, variation dimensions with neither `range` nor `values`, and `required_fields` that are not exported columns. `Condition.profile_refs` lists `profile.*` references, which Plan 003 resolves. `needs_attention` marks a card whose detector failed its examples after the maximum number of attempts.
+Cards are loaded by `redflag_sim.cards.load_card` (`Card`, `Condition`, `Param`, `VariationDimension`). The loader rejects duplicate condition IDs, unknown statuses, variation dimensions with neither `range` nor `values`, and `required_fields` that are not exported columns. `Condition.profile_refs` lists `profile.*` references, which Plan 003 resolves. `needs_attention` marks a card whose detector failed its checks after the maximum number of attempts.
+
+**Typed parameters (R29).** A threshold is a typed `Param`: `value`, `comparison` (`>= > <= < == !=`, read as "realized *comparison* value", or `multiple_of`: every realized amount or count is a whole multiple of the value, for round-dollar rules; an optional `tolerance`, a share of the step from 0 to under 0.5, makes it near-round, e.g. 0.05 with $100 means within $5 of a multiple. It is drafted only when the source says near-round, and the user edits it as a percent on Meaning), `unit` (`count usd days ratio code state`), `semantics` for `days` (`calendar_days`: whole calendar days first-to-last inclusive; `rolling_hours`: value × 24 hours between first and last timestamp), a plain-language `why`, and `confirmed` once a person has settled the semantics. A condition's `template` names its parameters as `{name}`; `cards.render` turns templates into the plain-language sentence with editable fields. A variation dimension's `param` links it to the parameter(s) it varies, and `measure` says how the world measures its realized value from the evidence postings (`count`, `span_days`, `amount`, `distinct_accounts`, `distinct_branches`, `distinct_branch_states`, `codes`, `debit_credit_ratio`, `outflow_delay_days`). The loader rejects a template or link to an unknown parameter, and unknown comparisons, units, semantics or measure stats. `cards.set_param` edits one parameter (value or semantics) and bumps `version`.
 
 ### Detector interface
 
@@ -108,7 +129,7 @@ def detect(con: duckdb.DuckDBPyConnection) -> list[dict]:
 # the runner adds flag_id and returns redflag_sim.detect.Hit
 ```
 
-A `detector.sql` is a single `SELECT` returning those columns (lists as DuckDB `LIST`s). A `detector.py` defines `detect(con)`. **Stage A accepts SQL detectors only**: the sandbox is not an OS-level boundary, and a Python detector could open files on the host (including example runs and the answer key) and pass their contents back to the detector author in error text. Python and networkx detectors return once there is a real OS sandbox. `run_detector(detector, observable_dir, flag_id=, evidence_txn_ids=)` runs either one in the sandbox: it loads the observable CSVs with explicit types (dates, timestamps and amounts typed; everything else `VARCHAR`), then disables DuckDB file access. It rejects rows with missing columns, non-list IDs, unknown `txn_id`s or reversed windows, and reports `fired` (at least one hit) and `covers_evidence` (every evidence `txn_id` is cited by some hit). Python detectors may import only `duckdb`, `pandas`, `numpy`, `networkx` and safe standard-library modules.
+A `detector.sql` is a single `SELECT` returning those columns (lists as DuckDB `LIST`s). A `detector.py` defines `detect(con)`. **Stage A accepts SQL detectors only.** This was originally because the import guard is not a boundary: a Python detector could open host files (example runs, the answer key) and pass their contents back in error text. The Seatbelt sandbox now denies those reads. Re-enabling Python and networkx detectors is a separate decision: it needs a per-run profile that also hides the run's own `answer/` directory. `run_detector(detector, observable_dir, flag_id=, evidence_txn_ids=)` runs either one in the sandbox: it loads the observable CSVs with explicit types (dates, timestamps and amounts typed; everything else `VARCHAR`), then disables DuckDB file access. It rejects rows with missing columns, non-list IDs, unknown `txn_id`s or reversed windows, and reports `fired` (at least one hit) and `covers_evidence` (every evidence `txn_id` is cited by some hit). Python detectors may import only `duckdb`, `pandas`, `numpy`, `networkx` and safe standard-library modules.
 
 Detectors default to SQL. Network patterns that need time-ordered paths may use Python and networkx, building the graph from the `transactions` table.
 
@@ -144,7 +165,8 @@ The exact columns are fixed by Plan 001 (`redflag_sim.world.export.COLUMNS`; a t
 - Each posting has a `key` (its draw scope); its `txn_id` is a named draw of that key, so a posting keeps its ID under counterfactual replay. Customer, account and branch IDs are opaque tokens from named draws; names come from Faker seeded per named draw.
 - The branch network is fixed (`BRANCH_LOCATIONS`, city/state); branch IDs are drawn per world.
 - `apply_normal_model(customer, start=, end=, rules=DEFAULT_RETAIL_RULES, account=)` runs each rule per calendar month with draws scoped `<customer>/<YYYY-MM>/<rule>/...` (and `<customer>/<rule>/...` for per-customer constants such as salary amount), keeping postings inside `[start, end]` (the account-open check applies after that filter, so a model may start mid-month on the open date). Default retail rules: `salary` (1st and 15th, weekend pay days roll to Monday), `rent` (3rd–5th, after the first payroll), `card_spend`, `cash_deposits`, `atm_withdrawals`.
-- `intervene(customer, window=, rule=, replace=, evidence=, name=, account=)` runs `rule` once over the window with draws scoped `<customer>/iv/<name>/...`; its postings must fall inside the window and carry the evidence tag. `replace` drops that normal rule's postings inside the window. Overlapping replacements of the same rule, or a reused intervention name, raise `InterventionConflict`.
+- `intervene(customer, window=, rule=, replace=, evidence=, name=, account=, settings=)` runs `rule` once over the window with draws scoped `<customer>/iv/<name>/...`; its postings must fall inside the window and carry the evidence tag. `replace` drops that normal rule's postings inside the window. Overlapping replacements of the same rule, or a reused intervention name, raise `InterventionConflict`. `settings` (JSON values) records the variation settings the script built with; `export` writes them to `answer/settings.json` (intervention name → settings), never to `observable/`.
+- `world.measure.realized_settings([(dimension, measure)], world_dir)` measures realized settings from an exported world's evidence postings (count, calendar span plus hours and first/last time of day, amount or `[min, max]`, distinct accounts/branches/branch states, codes, debit/credit ratio, outflow delay). It reads only the exported CSVs, so the expected verdict never rests on the script's word.
 - A rule is any object with `name` and `propose(ctx: RuleContext) -> list[Transaction]`; it draws only through `ctx` and posts through `ctx.post(...)`. Generic intervention rules: `CashDeposits`, `Payments`.
 
 Sketch of an episode script:
@@ -165,18 +187,72 @@ export(world, out_dir)   # redflag_sim.world.export
 
 ## Stage A implementation (`redflag_sim.stage_a`)
 
-- `uv run redflag-sim stage-a cards/<flag_id> [--reuse-examples] [--detector-attempts 3]` runs `run_stage_a`. Work files go to `runtime/stage_a/<flag_id>/` (marked as scratch space; Stage A refuses to delete a non-empty directory without that marker). Outputs installed in the card directory are `examples/*.py`, `detector.sql` and `review.md`. A card that still fails after the last attempt is set to `needs_attention`.
+- `uv run redflag-sim app` starts the local app (see Local app). `uv run redflag-sim intake <file>` runs intake from the command line. `uv run redflag-sim stage-a cards/<flag_id> [--reuse-examples] [--detector-attempts 3] [--no-sweep]` runs `run_stage_a`. Work files go to `runtime/stage_a/<flag_id>/` (marked as scratch space; Stage A refuses to delete a non-empty directory without that marker). Outputs installed in the card directory are `examples/*.py`, `detector.sql` and `review.md`. A card that still fails after the last attempt is set to `needs_attention`.
 - **Card updates are all-or-nothing.** Examples and detector are installed together at the end of a run. If an author call raises (e.g. an API error), the card directory is left unchanged. If the examples still have problems after the last example attempt, no detector is attempted, the previous examples and detector are kept, and only `status` (`needs_attention`) and `review.md` change. An attempt in which the detector author writes no `detector.sql` counts as a failed attempt and is reported back to it.
 - **Example contract.** Each `examples/<name>.py` defines `EXPECTED` (`"fire"` or `"silent"`), `BREAKS` (`None` or a condition ID), `DESCRIPTION` and `build() -> World`. `positive.py` must fire and must tag evidence; `near_miss_<cond>.py` must be silent. Examples run in the sandbox and are exported like episodes.
+- **Parameterized positive (R31).** `positive.py` also defines `DEFAULT_SETTINGS` (one key per variation dimension; `None` = the script's own choice) and `build(settings=None)`, which overrides the defaults, honours every setting exactly (including values outside the dimension's range), accepts `<dim>_start_time` / `<dim>_end_time` (`HH:MM`) for day spans, and passes the settings to `intervene(settings=)`. `run_example(script, out, settings=)` passes them through `settings.json`. `examples.realized_settings(card, run)` measures each dimension with a `measure` (falling back to the declared settings otherwise), and `settings_mismatches` reports requested ≠ realized; that is an example failure, never a detector failure.
 - **Condition dependencies.** A condition may declare `depends_on` (earlier condition IDs) when it is defined on top of them, e.g. "at least 4 *out-of-area* deposits" depends on the out-of-area condition. The near-miss for a condition must keep every other condition true except its (transitive) dependents, which may also fail. Without this, filter-style conditions cannot be broken in isolation.
 - **Pass rule.** The positive passes when the detector fires and its hits cite every evidence `txn_id`. A near-miss passes when the detector is silent. A detector error fails the example.
+- **Variant sweep and card-derived oracle (R31).** Once the examples are clean, `sweep.plan_variants` lists settings for the parameterized positive: for each dimension linked to a parameter, values just inside, at and just outside the threshold (integers ±1, amounts and ratios ±0.01, day spans ±1 plus within-day timing extremes 08:00/17:00, where calendar days and rolling hours differ), range endpoints, every value of unlinked dimensions, and pairwise boundary combinations (capped at 20). When a day span is varied, count dimensions are pinned at their minimum so the span alone decides. `build_variants` replays `build(settings)` with the same seed in the sandbox and measures realized settings. `oracle.expected_verdict` computes the expected verdict as the conjunction of every linked parameter's predicate on the realized values. A `multiple_of` amount rule is also applied, unlinked, to every amount dimension a variant changes, using all measured amounts (`<dim>_values`). Amount thresholds are additionally stepped on that grid (e.g. $9,900 and $10,100 around $10,000), and at the edge of a near-round tolerance (just inside and just outside it); no model or detector is involved, and there is no second detector. `judge` then runs the detector on every variant. Three parties must agree:
+  - realized ≠ requested (or the variant fails to run) → example problem, fed back to the example author before any detector attempt;
+  - oracle undefined (a `days` parameter with no semantics whose two readings disagree) → edge question for the user; also a question when the semantics is set but not `confirmed` and the readings disagree (the verdict then follows the card);
+  - a failed span check with more postings than the minimum count cannot be judged (a subset may fit) → `skipped`;
+  - detector ≠ oracle → detector failure, reported to the detector author as the variant's settings and the parameter it probes, never data.
+
+- **Checks that replace SQL review (R32, `stage_a.checks`).** Once every example passes, each attempt also runs:
+  - *background silence*: the detector on five worlds of ordinary activity (`tools.background_worlds`, seeds `BACKGROUND_SEEDS`; six retail customers plus three small businesses on `DEFAULT_SMALL_BUSINESS_RULES`). Any hit fails. The author is told in how many worlds it fired and which parameter the cited transactions fail. That is found by measuring the cited transactions against the card, as the oracle does, never by passing on the data.
+  - *no over-citation*: on the positive and on every passing fire variant, cited `txn_ids` must be evidence postings (rent or card spend in the window is a failure).
+
+  A detector attempt passes only when every example, every judged variant and both checks pass.
+- **Scenarios and edge questions (R30).** When Stage A passes, `scenarios.select_scenarios` picks at most 8 scenarios: the positive, the passing variant nearest the threshold on each side for the first three linked parameters, and variants fixed during the run. Each has a one-line story, only the relevant rows (evidence plus cited), the deciding IDs (cited, or the probed evidence when silent) and the detector's verdict. `questions.edge_questions` asks one question per ambiguous parameter, using the variant's concrete times. Answers are pure functions (`answer_edge`, `answer_scenario`, `exclude_edge`) that return the edited card (version bumped, rerun needed) and an audit record. "Not sure" blocks approval until it is answered or the case is excluded from the variation range. A verdict disagreement becomes a permanent user example, `examples/user_<n>.json` (settings plus the user's verdict), which is replayed in every later sweep with the verdict enforced over the oracle. `run_stage_a(sweep=False)` (`--no-sweep`) skips the sweep for non-parameterized examples (developer use). `review.md` includes the sweep table.
 - **Authors** run through an author backend (`redflag_sim.stage_a.backends`). Each author works in its own workspace containing only `card.yaml` and its own output, never the card directory. Code runs only through two tools (`redflag_sim.stage_a.tools`): `run_example <name>` for the example author, and `check_detector` for the detector author, which runs `detector.sql` on a background world of ordinary activity. Everything the tools read or write stays inside the workspace (`.runs/`, `.background/`, `.scratch/`). Tool errors are returned to the model rather than aborting the run.
   - **`deepagents` (default):** a Deep Agent (`create_deep_agent`) with a `FilesystemBackend(virtual_mode=True)` rooted at the workspace and the tools as LangChain tools. The model is any LangChain chat model, built from `REDFLAG_SIM_MODEL` (`provider:model`, default `openai:gpt-6.1-sol`; a bare name means OpenAI) with `init_chat_model`. OpenAI models use the Responses API, which reasoning models need for tool calls. Keys come from each provider's environment variable. Providers beyond OpenAI and Anthropic are optional extras (`google`, `ollama`). Calls are bounded by an agent recursion limit and a per-request timeout and retries.
-    - *Isolation limit:* the agent's own file tools cannot leave the workspace, and the detector author writes only SQL. But the example author's scripts run in our in-process sandbox, which cannot stop Python from reading host files, so a deliberately misbehaving example script could open a card's `detector.sql`. Acceptable for our own prompts. Use the Codex backend, or put the sandbox runner under an OS sandbox, before running untrusted inputs.
+    - *Isolation:* the agent's own file tools cannot leave the workspace, and the detector author writes only SQL. The example author's scripts, and every detector, run under the OS sandbox (see Sandbox), so a misbehaving script cannot read a card's `detector.sql`, another run's answer key or anything else under `$HOME`.
   - **`codex` (opt-in, OpenAI models only):** `codex exec -m <model> -C <workspace> --ephemeral --skip-git-repo-check --ignore-user-config -o <reply>`, with the prompt on stdin and `OPENAI_API_KEY` removed from the environment (Codex uses the local `codex login`). Tools are shell commands: `<venv python> -m redflag_sim.stage_a.tools run-example|check-detector`. A Codex permission profile (`-c default_permissions="redflag_author"`, extending `:workspace`) denies reads under `$HOME` except the workspace (write), the package source, the venv and the base Python (read), and turns the network off. So no author, or script it runs, can read the other author's workspace, `cards/`, `.git`, `.env`, saved sessions or agent transcripts. This is verified with `codex sandbox` against the backend's exact settings. Each call has a 30-minute wall-clock limit, and a non-zero exit raises, which leaves the card untouched.
   - Choose with `REDFLAG_SIM_BACKEND=deepagents|codex` or `redflag-sim stage-a --backend`.
 - **Failure feedback** to the detector author is the example name, expected vs actual outcome, the condition the near-miss targets and an error message if there was one. It never includes example contents.
 - `review.md` lists the conditions, a pass/fail table, each near-miss's transaction diff against the positive (which should be confined to the intervention window), the detector source and the attempt history.
+
+## Local app (R27, R30, R34, R35)
+
+The primary surface for non-technical users. Streamlit pages call a plain-Python service layer, `redflag_sim.app.service.Service`, in-process; there is no HTTP API in v1.
+
+- **Storage.** Card content lives in `<home>/workspace/cards/<id>/` (`card.yaml`, examples, `detector.sql`, `review.md`). Workflow state lives in `<home>/app.sqlite`: cards (state, versions, detector hash at the Stage A pass and at approval), submissions, intake items, jobs, Stage A summaries per card version, answers per card version, audit, settings. `home` is the platform data dir (`~/Library/Application Support/redflag-sim`, or `REDFLAG_SIM_APP_HOME`); the OS sandbox denies it to model-written code.
+- **State machine (`app.state`)** is the only writer of a card's state, and the `status:` line in `card.yaml` mirrors it:
+
+  ```
+  draft ──confirm_meaning──► meaning_approved ──stage_a_passed──► behavior_review ──approve──► approved
+                                │ stage_a_failed → needs_attention (rerun allowed)
+  any edit after draft (parameter, edge answer, user example, range change) → meaning_approved, version + 1
+  ```
+  `run_stage_a(..., passed_status="behavior_review")` is used by the app. The developer CLI still writes `conditions_approved`.
+- **Approval** exists only as `service.approve(session, card_id)`, called by the Streamlit Approve button. `session` must come from `open_session(token, headers)` on the same service instance: the launch token must match (constant time), and `Host`/`Origin` must name 127.0.0.1 or localhost on the app's port. Approval is refused while a job runs, while any scenario answer is "disagree", unless Stage A passed on the current version, if `detector.sql` changed since that pass, while any scenario is unanswered or "not sure", and while any edge question is unresolved. It writes an audit record: card version, detector SHA-256, answers, sweep and check summaries, model, OS user, time.
+- **Delete / start over.** `service.delete_card(session, card_id)` (refused while a job runs) removes the card directory, its Stage A results, answers, audit rows, jobs, run directories and Triage entry, and writes one `deleted` audit row (who, when, version, previous state, whether it had been approved). `delete_intake_item` removes a Triage entry and its card, if any. An approved card that is deleted disappears from `list_approved_cards`.
+- **Run guard.** `service.list_approved_cards()` (for Stage B) returns only approved cards whose `card.yaml` version is the approved version and whose `detector.sql` hash still matches the approved hash.
+- **Jobs (`app.jobs`).** Intake, re-authoring after a triage override, and Stage A run as jobs. A separate worker process (`python -m redflag_sim.app.worker`) runs one job at a time, writes progress to SQLite and records token usage. At start, jobs whose worker PID is gone are marked failed (a live worker's job is left alone), and `finish` only updates a job that is still `running`. The worker survives database errors (with backoff), marks its job failed when stopped, and is restarted by the launcher if it exits. Stage A runs with `app_managed=True`: the pipeline skips its YAML status gate, never writes `status:`, and computes scenarios and questions before installing files. The app writes state to SQLite, then mirrors it to YAML. Jobs set `REDFLAG_SIM_UNTRUSTED=1`, so the sandbox runner refuses guard mode. Card edits are refused while a job for that card is queued or running. Examples are reused unless a parameter value changed since the last check.
+- **Keys (`app.keys`)** live in the macOS Keychain via `keyring` (service `redflag-sim`, one entry per provider env var). The app can only set or replace them and ask whether one is set. They go into the worker's environment only; they never appear in pages, settings views, logs or the database.
+- **Estimates (`app.estimate`)** are shown before each job: tokens from earlier runs of that kind and model (else conservative defaults), times the user-editable price table. With no price the cost is "unknown"; it is never guessed.
+- **Launcher (`app.launcher`, `uv run redflag-sim app`; CLI launch only for v1).** On first use, if no API key is stored for the configured model's provider and stdin is a terminal, it asks for one (hidden input) and saves it to the Keychain. If an instance for the data dir is alive (`<home>/app.json`, health check), the launcher opens it instead of starting another. Otherwise it:
+  1. picks a free port on 127.0.0.1 and a new token;
+  2. writes `<home>/.streamlit/config.toml`, and passes the same flags on the command line: address 127.0.0.1, headless, `enableXsrfProtection` and `enableCORS` on, `browser.gatherUsageStats = false`, 25 MB uploads, no file watcher, no error details;
+  3. recovers crashed jobs, then starts the worker with the Keychain keys;
+  4. starts Streamlit with the token, port and home in its environment (but no model keys);
+     Streamlit's and the worker's output (including page tracebacks, which the pages hide) goes both to the Terminal and to `<home>/logs/app.log` (0700 directory; the previous launch is kept as `app.log.1`);
+  5. opens `http://127.0.0.1:<port>/?token=<token>`.
+
+  An exclusive lock on `<home>/app.lock`, held for the launcher's lifetime, makes the app single-instance: a second launch waits for the first one's URL and opens it. The token stays in the address bar across pages, so a reload keeps the session. SIGHUP (closing the Terminal window) and SIGTERM stop Streamlit and the worker.
+- **Evidence pack (`app.evidence_pack`):** a zip of card.yaml, detector.sql, its SHA-256, the Stage A summary (sweep, checks, scenarios, questions), answers, audit and review.md.
+
+## Sandbox (R33)
+
+`redflag_sim.sandbox.run_script` runs every model-written script and detector as `python -I` in a fresh run root, with a minimal environment (no API keys) and the import guard. On macOS it runs under `sandbox-exec` with a profile generated per run (`sandbox.seatbelt.profile`):
+
+- `allow default`, then deny all network
+- deny executing any program except the Python interpreter itself, `lsopen` (opening URLs or documents through LaunchServices, which would reach the network via another app), Apple events, and mach lookups of the Keychain/security, LaunchServices and pasteboard services
+- deny all file writes except under the run root (and `/dev/null`-style devices)
+- deny reads under `$HOME` and the user's temp dir, then re-allow reads of the run root, the virtual environment, the base Python and the installed package; Seatbelt matches resolved paths, and the last matching rule wins
+
+After each run, symlinks the script created anywhere in its root are deleted and the run fails, so the unsandboxed parent never follows one. Symlinked inputs are refused. If the caller is interrupted (e.g. the worker is stopped), the sandboxed process group is killed. Modes are set with `REDFLAG_SIM_SANDBOX`. `seatbelt` (alias `os`) is the default on macOS. `guard` is the import guard only, a developer opt-in for our own prompts. The runner **fails closed**: if `sandbox-exec` is missing or cannot apply a profile, it raises `SandboxUnavailable` instead of degrading. It also refuses `guard` while `REDFLAG_SIM_UNTRUSTED=1`, which the app's job worker sets whenever pasted or uploaded text is involved. `sandbox-exec` is deprecated by Apple but still shipped and used (e.g. by Codex); a container or VM runner can be plugged in behind the same function later. Cloud sandboxes are ruled out: institution data would leave the machine.
 
 ## Isolation rules
 

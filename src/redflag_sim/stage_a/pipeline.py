@@ -1,10 +1,12 @@
 """Stage A pipeline: take a card from ``conditions_approved`` to a review-ready detector.
 
-1. The example author writes a positive and one near-miss per condition (retried with
-   feedback until the set runs cleanly, up to ``example_attempts``).
-2. The detector author writes a detector; every example is run through it. Failures
-   (name, expected vs actual, targeted condition) go back to the author, up to
-   ``detector_attempts`` times.
+1. The example author writes a parameterized positive and one near-miss per condition
+   (retried with feedback until the set runs cleanly, up to ``example_attempts``).
+   The positive is then replayed across the variant sweep (``sweep``); variants that
+   do not build what was asked for are example problems, fed back the same way.
+2. The detector author writes a detector; every example and every sweep variant is run
+   through it. Failures (name, expected vs actual, targeted condition or parameter) go
+   back to the author, up to ``detector_attempts`` times.
 3. Examples and detector are installed into the card directory and ``review.md`` is
    written. A card whose detector still fails is marked ``needs_attention``.
 
@@ -15,7 +17,7 @@ A person then reviews ``review.md``, sets ``status: detector_approved`` and bump
 from __future__ import annotations
 
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
@@ -32,13 +34,33 @@ from redflag_sim.stage_a.authors import (
     run_examples,
 )
 from redflag_sim.stage_a.backends import AuthorBackend, as_backend, make_backend
-from redflag_sim.stage_a.examples import ExampleRun, check_example_set, expected_names
-from redflag_sim.stage_a.review import write_review
-from redflag_sim.stage_a.tools import DETECTOR_FILE
+from redflag_sim.stage_a.checks import CheckResult, background_check, overcitation_check
+from redflag_sim.stage_a.examples import (
+    POSITIVE,
+    ExampleRun,
+    check_example_set,
+    expected_names,
+)
+from redflag_sim.stage_a.questions import (
+    EdgeQuestion,
+    edge_questions,
+    load_user_examples,
+)
+from redflag_sim.stage_a.review import render_review
+from redflag_sim.stage_a.scenarios import Scenario, select_scenarios
+from redflag_sim.stage_a.sweep import (
+    SweepResult,
+    build_variants,
+    explain,
+    judge,
+    plan_variants,
+    user_variants,
+)
+from redflag_sim.stage_a.tools import DETECTOR_FILE, background_worlds
 
 DETECTOR_ATTEMPTS = 3
 EXAMPLE_ATTEMPTS = 2
-RUNNABLE_STATUSES = ("conditions_approved", "needs_attention")
+RUNNABLE_STATUSES = ("conditions_approved", "meaning_approved", "needs_attention")
 #: Marks a directory as Stage A scratch space, so a rerun may delete it.
 WORK_MARKER = ".redflag-stage-a-work"
 
@@ -74,6 +96,11 @@ class Attempt:
     outcomes: list[ExampleOutcome]
     #: Set when the author produced no usable detector in this attempt.
     error: str = ""
+    #: The sweep, run when every example passed (None when not run).
+    sweep: SweepResult | None = None
+    sweep_required: bool = False
+    #: Background silence and over-citation, run when every example passed.
+    checks: list[CheckResult] = field(default_factory=list)
 
     @property
     def failures(self) -> list[ExampleOutcome]:
@@ -81,7 +108,11 @@ class Attempt:
 
     @property
     def ok(self) -> bool:
-        return not self.error and not self.failures
+        if self.error or self.failures or not self.checks or not all(c.passed for c in self.checks):
+            return False
+        if self.sweep_required:
+            return self.sweep is not None and self.sweep.passed
+        return True
 
 
 @dataclass
@@ -91,6 +122,9 @@ class StageAResult:
     attempts: list[Attempt] = field(default_factory=list)
     model: str = ""
     work: Path | None = None
+    #: For the behavior page (set when Stage A passed).
+    scenarios: list[Scenario] = field(default_factory=list)
+    questions: list[EdgeQuestion] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -100,6 +134,11 @@ class StageAResult:
     def final_detector(self) -> Attempt | None:
         """The latest attempt that produced a detector."""
         return next((a for a in reversed(self.attempts) if a.detector is not None), None)
+
+    @property
+    def sweep(self) -> SweepResult | None:
+        final = self.final_detector
+        return final.sweep if final is not None else None
 
 
 def evaluate(card: Card, detector: Path, runs: dict[str, ExampleRun]) -> list[ExampleOutcome]:
@@ -136,6 +175,31 @@ def to_failure(card: Card, outcome: ExampleOutcome) -> Failure:
     )
 
 
+def _with_variants(
+    card: Card, examples: ExampleSet, work: Path, sweep: bool, card_dir: Path | None = None
+) -> ExampleSet:
+    """Build the sweep variants of a clean example set; their failures are example problems."""
+    if not sweep or examples.problems:
+        return examples
+    positive = examples.runs[POSITIVE]
+    if not positive.accepts_settings:
+        return replace(examples, problems=[(
+            "positive.py must be parameterized: define DEFAULT_SETTINGS and build(settings=None), "
+            "and pass the settings to world.intervene(..., settings=...)"
+        )])
+    variants_dir = work / "variants"
+    if variants_dir.exists():
+        shutil.rmtree(variants_dir)
+    planned = plan_variants(card) + user_variants(load_user_examples(card_dir) if card_dir else [])
+    variants = build_variants(card, positive.script, variants_dir, variants=planned)
+    problems = [
+        f"positive.py with settings {{{v.variant.name}}}: "
+        + (f"failed to run: {v.run.error}" if not v.run.ok else "; ".join(v.mismatches))
+        for v in variants if not v.run.ok or v.mismatches
+    ]
+    return replace(examples, variants=tuple(variants), problems=problems)
+
+
 def _examples(
     card: Card,
     card_dir: Path,
@@ -144,6 +208,7 @@ def _examples(
     *,
     reuse: bool,
     attempts: int,
+    sweep: bool = True,
 ) -> ExampleSet:
     workspace = work / "examples_ws"
     existing = sorted((card_dir / "examples").glob("*.py"))
@@ -157,6 +222,7 @@ def _examples(
             runs=runs,
             problems=check_example_set(card, runs),
         )
+        examples = _with_variants(card, examples, work, sweep, card_dir)
         if not examples.problems:
             return examples
         feedback = examples.problems
@@ -164,11 +230,13 @@ def _examples(
         feedback = None
     if author is None:
         raise StageAError("an example author is required to write examples")
-    examples = author_examples(card, workspace, author, feedback=feedback)
+    examples = _with_variants(card, author_examples(card, workspace, author, feedback=feedback), work, sweep, card_dir)
     for _ in range(attempts - 1):
         if not examples.problems:
             break
-        examples = author_examples(card, workspace, author, feedback=examples.problems)
+        examples = _with_variants(
+            card, author_examples(card, workspace, author, feedback=examples.problems), work, sweep, card_dir
+        )
     return examples
 
 
@@ -185,9 +253,11 @@ def _prepare_work(work: Path) -> None:
 
 
 def _detector_attempts(
-    card: Card, examples: ExampleSet, workspace: Path, author: AuthorBackend, attempts: int
+    card: Card, examples: ExampleSet, workspace: Path, author: AuthorBackend, attempts: int,
+    *, sweep: bool = True, background: list[Path] | None = None,
 ) -> list[Attempt]:
-    """Up to ``attempts`` rounds of: author writes/fixes the detector, every example is run through it."""
+    """Up to ``attempts`` rounds of: author writes/fixes the detector; examples, sweep and checks run."""
+    background = background if background is not None else background_worlds(workspace.parent / "background")
     history: list[Attempt] = []
     failures: list[Failure] = []
     notes: list[str] = []
@@ -199,13 +269,45 @@ def _detector_attempts(
             failures, notes = [], [str(exc)]
             continue
         outcomes = evaluate(card, detector, examples.runs)
-        attempt = Attempt(number, detector, detector.read_text(), outcomes)
+        attempt = Attempt(number, detector, detector.read_text(), outcomes, sweep_required=sweep)
+        if not attempt.failures:
+            if sweep:
+                attempt.sweep = judge(card, detector, list(examples.variants))
+            attempt.checks = _checks(card, detector, attempt, background)
         history.append(attempt)
         if attempt.ok:
             break
         failures = [to_failure(card, o) for o in attempt.failures]
-        notes = []
+        if attempt.sweep is not None:
+            failures += [sweep_failure(card, o) for o in attempt.sweep.detector_failures]
+        notes = [line for c in attempt.checks if not c.passed for line in c.feedback]
     return history
+
+
+def _checks(card: Card, detector: Path, attempt: Attempt, background: list[Path]) -> list[CheckResult]:
+    """Background silence on several worlds, and no over-citation where the detector should fire."""
+    cases = [(o.run.name, o.run, o.result) for o in attempt.outcomes if o.run.expected == "fire"]
+    if attempt.sweep is not None:
+        cases += [
+            (f"variant {o.variant.name}", o.vrun.run, o.result)
+            for o in attempt.sweep.outcomes
+            if o.status == "pass" and o.expected == "fire" and o.result is not None
+        ]
+    return [background_check(card, detector, background), overcitation_check(card, cases)]
+
+
+def sweep_failure(card: Card, outcome) -> Failure:
+    """A sweep variant the detector got wrong, by condition and parameter (never data)."""
+    ref = outcome.variant.params[0] if outcome.variant.params else None
+    cid = ref.partition(".")[0] if ref else None
+    return Failure(
+        example=f"variant {outcome.variant.name}",
+        expected=outcome.expected or "",
+        actual=outcome.actual or "",
+        condition_id=cid,
+        condition_text=card.condition(cid).text if cid else None,
+        summary=explain(card, outcome),
+    )
 
 
 def _install(card_dir: Path, result: StageAResult) -> None:
@@ -232,6 +334,9 @@ def run_stage_a(
     example_attempts: int = EXAMPLE_ATTEMPTS,
     reuse_examples: bool = False,
     model_label: str | None = None,
+    sweep: bool = True,
+    passed_status: str = "conditions_approved",
+    app_managed: bool = False,
 ) -> StageAResult:
     """Run Stage A for one card.
 
@@ -245,12 +350,17 @@ def run_stage_a(
     exactly as it was.
     When the examples still have problems, the card's examples and detector are
     kept and only status (needs_attention) and review.md change.
+    ``sweep=False`` skips the variant sweep (developer use with non-parameterized examples).
+    ``passed_status`` is the status written when Stage A passes (the developer CLI
+    keeps ``conditions_approved``). With ``app_managed=True`` the app's database owns the
+    card's state: the status gate is skipped (the app checks its own state machine) and
+    ``status:`` is never written here; the app writes it after committing its database.
     """
     if detector_attempts < 1 or example_attempts < 1:
         raise StageAError("detector_attempts and example_attempts must be at least 1")
     card_dir = Path(card_dir)
     card = load_card(card_dir)
-    if card.status not in RUNNABLE_STATUSES:
+    if not app_managed and card.status not in RUNNABLE_STATUSES:
         raise StageAError(
             f"{card.id} has status {card.status!r}; Stage A needs one of {RUNNABLE_STATUSES}"
         )
@@ -261,18 +371,25 @@ def run_stage_a(
     detector_author = as_backend(detector_model) if detector_model is not None else default
 
     examples = _examples(
-        card, card_dir, work, example_author, reuse=reuse_examples, attempts=example_attempts
+        card, card_dir, work, example_author, reuse=reuse_examples, attempts=example_attempts,
+        sweep=sweep,
     )
     label = model_label or detector_author.label
     result = StageAResult(card=card, examples=examples, model=label, work=work)
     if not examples.problems:
         result.attempts = _detector_attempts(
-            card, examples, work / "detector_ws", detector_author, detector_attempts
+            card, examples, work / "detector_ws", detector_author, detector_attempts, sweep=sweep
         )
+    if result.passed:  # everything that can still fail runs before the card directory changes
+        result.scenarios = select_scenarios(card, result)
+        result.questions = edge_questions(card, result.sweep)
+    review = render_review(result)
+    if not examples.problems:
         _install(card_dir, result)
-
-    status = "conditions_approved" if result.passed else "needs_attention"
-    if status != card.status:
-        result.card = set_status(card_dir, status)
-    write_review(result, card_dir / "review.md")
+    if not app_managed:
+        status = passed_status if result.passed else "needs_attention"
+        if status != card.status:
+            result.card = set_status(card_dir, status)
+            review = render_review(result)
+    (card_dir / "review.md").write_text(review, encoding="utf-8")
     return result

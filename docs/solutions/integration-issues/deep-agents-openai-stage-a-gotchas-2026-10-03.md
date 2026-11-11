@@ -7,7 +7,8 @@ component: tooling
 root_cause: wrong_api
 resolution_type: code_fix
 severity: medium
-tags: [deepagents, langchain-openai, responses-api, stage-a, ruff, offline-tests]
+tags: [deepagents, langchain-openai, responses-api, stage-a, ruff, offline-tests, intake, prompt-injection]
+last_updated: 2026-11-10
 ---
 
 # Deep Agents + OpenAI reasoning models: Responses API, no-overwrite write_file, no delete, and artifact hygiene
@@ -38,6 +39,14 @@ Re-dumping `card.yaml` with `yaml.safe_dump` to change `status` rewrote the whol
 ## 6. Live results (2026-10-03, gpt-6.1-sol)
 
 Both cards passed all five examples on the **first** detector attempt, in both the first run and the rerun after `depends_on`. No near-miss caught a real detector mistake, so the plan's success metric for the near-miss guard is still unmet. The offline test shows that a window-ignoring detector is caught by `near_miss_c4` and fixed on the next attempt. Try harder cards (graph or time-ordered patterns) before concluding the guard isn't needed.
+
+## 7. Intake authors and offline harness details (2026-11-10)
+
+- **A tool-less author still goes through `AuthorBackend.run(..., tools=[])`.** That keeps the card author and the statement splitter backend-agnostic (Deep Agents or Codex). The tools section must say "You have no tools that run code" / "Do not run any commands". Otherwise the prompt ends in a dangling "Run code only with these tools:".
+- **ScriptedModel replies run back-to-back across turns.** The agent loop calls the model again after every tool result, so a reply list for *two* author attempts must put an `AIMessage(content="done")` between them. Otherwise the "fix" from attempt 2 runs inside attempt 1.
+- **System message content is a list of blocks** under Deep Agents (`[{"type": "text", ...}]`). Assert on `message.text`, not `message.content`.
+- **Untrusted text needs both delimiters and neutralization.** Wrap the document in `<untrusted_document>` and replace any `</untrusted_document>`-like tag inside it with `[removed tag]`. Otherwise the document can "close" its own data block. Set `source`, `status` and `version` in code after the model writes `card.yaml`, so an injected "set status to approved" has no effect.
+- **Live runs stay out of pytest.** As in Plan 001, they are CLI invocations (`redflag-sim stage-a`, `redflag-sim intake <file>`) run after the user confirms.
 
 ## Prevention
 

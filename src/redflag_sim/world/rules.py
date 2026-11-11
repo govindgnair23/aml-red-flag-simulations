@@ -309,3 +309,17 @@ class Payments:
                 )
             )
         return postings
+
+
+#: Everyday activity of a small business: card-terminal settlements, supplier and
+#: payroll ACH, rent, regular till cash at the home branch and the odd supplier wire.
+DEFAULT_SMALL_BUSINESS_RULES: tuple[Rule, ...] = (
+    Payments(name="card_settlements", code="ACH_CREDIT", count=8, amount=LogNormal(median=1_800, sigma=0.4)),
+    Payments(name="supplier_payments", code="ACH_DEBIT", count=4, amount=LogNormal(median=1_500, sigma=0.5)),
+    Payments(name="staff_payroll", code="ACH_DEBIT", count=2, amount=Normal(3_500, 400, low=2_000)),
+    Rent(amount=Normal(3_000, 500, low=1_500, high=4_500)),
+    CardSpend(count=Poisson(10), amount=LogNormal(median=60, sigma=0.8)),
+    Payments(name="cash_deposits", code="CASH_DEPOSIT", count=3, amount=Uniform(400, 2_500)),
+    Payments(name="supplier_wires", code="WIRE_OUT", count=1, amount=Uniform(1_000, 4_000),
+             counterparty_country="US"),
+)

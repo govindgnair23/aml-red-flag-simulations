@@ -48,6 +48,8 @@ Rules:
   - Example authors never see detector code.
   - The generator sees detector results, never detector code.
 - **Reproducibility:** an episode is its script plus a seed (`seeding.derive_effective_seed`).
+- **Approval happens only in the app.** A person approves a card's meaning and behavior in the local app (`redflag-sim app`). The app's state machine owns card status (the YAML `status:` line mirrors it); never set `approved` by editing YAML. Stage B must use `app.service.list_approved_cards()`, which re-checks the detector hash.
+- **Model-written code runs under the macOS Seatbelt sandbox** (`REDFLAG_SIM_SANDBOX=seatbelt`, the default on macOS; it fails closed). `guard` is a developer opt-in for our own prompts only, and is refused for user-supplied input.
 - **Agent harness:** LangChain Deep Agents, model-agnostic. `REDFLAG_SIM_MODEL` is a LangChain `provider:model` string (default `openai:gpt-6.1-sol`; e.g. `anthropic:<model>`, `google_genai:<model>` with `--extra google`, `ollama:<model>` with `--extra ollama`), with keys in the provider's usual environment variable. An opt-in Codex CLI backend (`REDFLAG_SIM_BACKEND=codex` or `--backend codex`) runs OpenAI models through a local `codex login` under a Codex OS sandbox. There is no multi-agent LangGraph pipeline.
 
 ## Project structure
@@ -58,7 +60,9 @@ Rules:
   - `cards/`: card schema and loader
   - `sandbox/`: subprocess runner for model-written code
   - `detect/`: detector runner and `Hit`
-  - `stage_a/`, `stage_b/`: agent wrappers, prompts, pipelines
+  - `stage_a/`, `stage_b/`: agent wrappers, prompts, pipelines (Stage A: examples, detector, variant sweep and oracle, checks, scenarios and edge questions)
+  - `intake/`: pasted text or PDF → red flag statements → triage and draft cards (AI card author)
+  - `app/`: the local app: SQLite store, card state machine, jobs and worker, service layer, launcher, keys, estimates, evidence pack; `app/ui/` holds the Streamlit pages
 - `cards/<flag_id>/`: `card.yaml`, `examples/`, `detector.sql|py`, `review.md`
 - `tests/`: mirrors the package (`tests/world`, `tests/detect`, ...)
 - `runtime/`: run outputs (gitignored)
@@ -71,7 +75,9 @@ Some of this layout is still being built (see the active plan). The old code liv
 - `uv sync`: install (always use `uv` for dependencies; never use pip directly)
 - `uv run pytest`: tests
 - `uv run ruff check .`: lint
-- `uv run redflag-sim stage-a cards/<flag_id>`: Stage A for one card (once built)
+- `uv run redflag-sim app`: start the local app (the user-facing way to draft, check and approve cards)
+- `uv run redflag-sim stage-a cards/<flag_id>`: Stage A for one card (developer CLI; live model calls)
+- `uv run redflag-sim intake <file.pdf|file.txt>`: draft cards from a document (developer CLI; live model calls)
 
 ## Coding conventions
 

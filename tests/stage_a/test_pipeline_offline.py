@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from functools import partial
 from itertools import pairwise
 from pathlib import Path
 
@@ -10,11 +11,14 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from redflag_sim.cards import load_card, set_status
-from redflag_sim.stage_a.pipeline import StageAError, run_stage_a
+from redflag_sim.stage_a.pipeline import StageAError
+from redflag_sim.stage_a.pipeline import run_stage_a as _run_stage_a
 
 from .fakes import ScriptedModel, call, write
 
 REPO = Path(__file__).resolve().parents[2]
+# These fixtures' positives are not parameterized; the sweep is tested in test_sweep*.py.
+run_stage_a = partial(_run_stage_a, sweep=False)
 
 _HEADER = '''
 from datetime import date, timedelta

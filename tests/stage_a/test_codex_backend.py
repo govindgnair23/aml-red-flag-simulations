@@ -7,6 +7,7 @@ import os
 import stat
 import sys
 import tomllib
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -19,12 +20,14 @@ from redflag_sim.stage_a.backends import (
     backend_name,
     make_backend,
 )
-from redflag_sim.stage_a.pipeline import run_stage_a
+from redflag_sim.stage_a.pipeline import run_stage_a as _run_stage_a
 
 from .fakes import ScriptedModel
 from .test_pipeline_offline import CORRECT_SQL, EXAMPLES, _card_copy
 
 FAKE = Path(__file__).with_name("fake_codex.py")
+# These fixtures' positives are not parameterized; the sweep is tested in test_sweep*.py.
+run_stage_a = partial(_run_stage_a, sweep=False)
 
 
 @pytest.fixture
