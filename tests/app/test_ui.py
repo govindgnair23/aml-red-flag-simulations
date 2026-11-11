@@ -120,6 +120,7 @@ def test_approve_button_only_when_the_state_machine_allows(ui) -> None:
     at = _app("approve")
     assert not [b for b in at.button if b.label == "Approve this red flag"]
     assert "Not ready yet" in _text(at)
+    assert any("Review examples" in link.label for link in at.get("page_link"))
 
     for s in service.scenarios(CARD):
         service.answer_scenario(session, CARD, s.id, "agree")

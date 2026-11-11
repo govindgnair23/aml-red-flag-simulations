@@ -42,6 +42,13 @@ else:
         st.warning("Not ready yet:")
         for b in blockers:
             st.write(f"- {b}")
+        st.write("Answer what is listed above, then come back here to approve.")
+        if any(b.startswith(("Example not answered", "You were not sure", "You disagreed")) for b in blockers):
+            st.page_link("pages/behavior.py", label="Go to Review examples to answer each example", icon="➡️")
+        if any(b.startswith("Edge question") for b in blockers):
+            st.page_link("pages/edge.py", label="Go to Edge questions", icon="➡️")
+        if any("check" in b for b in blockers):
+            st.page_link("pages/check.py", label="Go to Run the check", icon="➡️")
     elif st.button("Approve this red flag", type="primary"):
         if act(service().approve, session, card_id, success="Approved."):
             st.rerun()
