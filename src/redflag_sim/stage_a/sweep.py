@@ -183,9 +183,12 @@ def _threshold_variants(card: Card, d: VariationDimension, ref: str) -> list[Var
     step, at = _steps(card, ref)
     candidates = [at - step, at, at + step]
     if p.unit == "usd" and _stat(d) == "amount":
-        # With a round-amount rule, also step on its grid, so a boundary case stays round.
-        for m in _round_units(card):
+        # With a round-amount rule, also step on its grid, so a boundary case stays round, and
+        # probe the edge of a near-round tolerance (just inside and just outside it).
+        for m, tolerance in _round_units(card):
             candidates += [at - m, at + m]
+            if tolerance:
+                candidates += [at + m * tolerance, at + m * tolerance + 0.01]
     out = []
     for value in dict.fromkeys(_clean(v, p.unit) for v in candidates):
         if _valid(d, p.unit, value):
@@ -200,9 +203,9 @@ def _threshold_variants(card: Card, d: VariationDimension, ref: str) -> list[Var
     return [Variant("", {**s, **_pins(card, s)}, (ref,), purpose) for s, purpose in out]
 
 
-def _round_units(card: Card) -> list[float]:
-    """The amounts of the card's round-amount rules (``multiple_of`` in usd)."""
-    return [card.param(r).value for r in card.param_refs()
+def _round_units(card: Card) -> list[tuple[float, float]]:
+    """``(step, tolerance)`` of the card's round-amount rules (``multiple_of`` in usd)."""
+    return [(card.param(r).value, card.param(r).tolerance or 0) for r in card.param_refs()
             if card.param(r).comparison == "multiple_of" and card.param(r).unit == "usd"]
 
 

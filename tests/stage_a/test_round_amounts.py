@@ -128,3 +128,79 @@ def test_changing_the_rule_type_fixes_it_and_bumps_the_version() -> None:
     assert expected_verdict(fixed, {**BASE, **_amounts(8000.01)}).expected == "silent"
     with pytest.raises(CardError, match="comparison"):
         set_param(wrong, "c3.rounding_unit", comparison="about")
+
+
+def _near_round(tolerance: float = 0.05) -> Card:
+    """The MSB red flag: "round dollar (or near-round dollar) amounts"."""
+    data = copy.deepcopy(ROUND_WIRES)
+    data["conditions"][1]["params"]["min_amount"]["value"] = 8000
+    data["conditions"][2]["params"]["rounding_unit"]["tolerance"] = tolerance
+    return Card.from_dict(data)
+
+
+@pytest.mark.parametrize(
+    ("amounts", "expected"),
+    [
+        ((8000.01,), "fire"),     # the live case: one cent off a multiple of $100 is near round
+        ((8005,), "fire"),        # exactly at the tolerance: within $5
+        ((8095,), "fire"),        # $5 below the next multiple
+        ((8005.01,), "silent"),   # just outside the tolerance
+        ((8050,), "silent"),      # halfway between multiples
+        ((8000.01, 9100, 12345.67), "silent"),
+    ],
+)
+def test_near_round_tolerance_is_a_share_of_the_step(amounts, expected) -> None:
+    verdict = expected_verdict(_near_round(), {**BASE, **_amounts(*amounts)})
+
+    assert verdict.expected == expected
+
+
+def test_exact_round_is_still_the_default(card) -> None:
+    assert card.param("c3.rounding_unit").tolerance is None
+    assert expected_verdict(card, {**BASE, **_amounts(10000.01)}).expected == "silent"
+
+
+def test_sweep_probes_the_edge_of_the_tolerance() -> None:
+    amounts = {v.settings["wire_amount"] for v in plan_variants(_near_round())
+               if v.settings.keys() == {"wire_amount"}}
+
+    assert {8005, 8005.01} <= amounts
+
+
+@pytest.mark.parametrize("bad", [0.5, -0.01, "five"])
+def test_tolerance_must_be_a_sensible_share(bad) -> None:
+    data = copy.deepcopy(ROUND_WIRES)
+    data["conditions"][2]["params"]["rounding_unit"]["tolerance"] = bad
+
+    with pytest.raises(CardError, match="tolerance"):
+        Card.from_dict(data)
+
+
+def test_tolerance_only_on_round_rules() -> None:
+    data = copy.deepcopy(ROUND_WIRES)
+    data["conditions"][1]["params"]["min_amount"]["tolerance"] = 0.05
+
+    with pytest.raises(CardError, match="only to multiple_of"):
+        Card.from_dict(data)
+
+
+def test_tolerance_is_shown_and_editable() -> None:
+    from redflag_sim.cards import set_param
+
+    near = _near_round()
+    assert "a multiple of $100 (or within 5% of it: ±$5)" in render_text(near)
+
+    wider = set_param(near, "c3.rounding_unit", tolerance=0.1)
+
+    assert wider.param("c3.rounding_unit").tolerance == 0.1 and wider.version == near.version + 1
+    assert expected_verdict(wider, {**BASE, **_amounts(8009)}).expected == "fire"
+    exact = set_param(near, "c3.rounding_unit", comparison=">=")
+    assert exact.param("c3.rounding_unit").tolerance is None  # dropped with the rule type
+
+
+def test_round_trip_keeps_the_tolerance(tmp_path) -> None:
+    from redflag_sim.cards import dump_card, load_card
+
+    dump_card(_near_round(), tmp_path / "card.yaml")
+
+    assert load_card(tmp_path).param("c3.rounding_unit").tolerance == 0.05

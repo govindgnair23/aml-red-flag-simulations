@@ -86,9 +86,15 @@ def _amount_holds(op: str, realized: Any, value: Any) -> bool:
     return not lo <= value <= hi  # "!=": no posting equals the value
 
 
-def _multiples_hold(values: list[Any], unit: Any) -> bool:
+def _multiples_hold(values: list[Any], unit: Any, tolerance: float | None = None) -> bool:
+    """Every value is a multiple of ``unit``, or within ``tolerance`` x ``unit`` of one (near round)."""
     step = Decimal(str(unit))
-    return all(Decimal(str(v)) % step == 0 for v in values)
+    slack = step * Decimal(str(tolerance or 0))
+    for v in values:
+        rest = Decimal(str(v)) % step
+        if min(rest, step - rest) > slack:
+            return False
+    return True
 
 
 def _codes_holds(op: str, realized: Any, value: Any) -> bool:
@@ -136,7 +142,8 @@ def _check(card: Card, ref: str, d: VariationDimension, realized: Mapping[str, A
         values = realized.get(f"{d.name}_values")
         if values is None and isinstance(value, list):  # only min and max are known: cannot decide
             return ParamCheck(ref, d.name, None, reason=f"{d.name}: the individual amounts were not measured")
-        return ParamCheck(ref, d.name, _multiples_hold(values if values is not None else [value], p.value))
+        return ParamCheck(ref, d.name, _multiples_hold(values if values is not None else [value], p.value,
+                                                       p.tolerance))
     if stat == "amount" or p.unit == "usd":
         return ParamCheck(ref, d.name, _amount_holds(p.comparison, value, p.value))
     if stat == "codes" or p.unit in ("code", "state"):

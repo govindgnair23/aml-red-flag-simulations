@@ -40,6 +40,7 @@ if warnings:
 edits: dict[str, object] = {}
 semantics: dict[str, str] = {}
 comparisons: dict[str, str] = {}
+tolerances: dict[str, float] = {}
 for i, line in enumerate(render_card(card), start=1):
     st.markdown(f"**{i}.** {line.text}")
     for field in line.fields:
@@ -60,6 +61,14 @@ for i, line in enumerate(render_card(card), start=1):
                                      key=f"c_{field.ref}")
             if rule != p.comparison:
                 comparisons[field.ref] = rule
+        if p.comparison == "multiple_of" and p.unit == "usd":
+            percent = cols[0].number_input(
+                "Near-round tolerance (% of the step)", min_value=0.0, max_value=49.0, step=1.0,
+                value=float(round((p.tolerance or 0) * 100, 2)), key=f"t_{field.ref}",
+                help="0 = exactly round. 5 with a $100 step = within $5 of a multiple of $100.",
+            )
+            if round(percent / 100, 4) != round(p.tolerance or 0, 4):
+                tolerances[field.ref] = round(percent / 100, 4)
         if field.ref in warnings:
             cols[1].warning(warnings[field.ref])
         if p.unit == "days":
@@ -70,16 +79,16 @@ for i, line in enumerate(render_card(card), start=1):
             if chosen != p.semantics:
                 semantics[field.ref] = chosen
 
-if edits or semantics or comparisons:
+if edits or semantics or comparisons or tolerances:
     if st.button("Save changes"):
-        for ref in sorted(set(edits) | set(semantics) | set(comparisons)):
+        for ref in sorted(set(edits) | set(semantics) | set(comparisons) | set(tolerances)):
             act(service().edit_param, session, card_id, ref, edits.get(ref), semantics=semantics.get(ref),
-                comparison=comparisons.get(ref))
+                comparison=comparisons.get(ref), tolerance=tolerances.get(ref))
         st.rerun()
 elif state == "draft" and st.button("This is what the red flag means: confirm", type="primary"):
     act(service().confirm_meaning, session, card_id)
     st.rerun()
-if state in ("meaning_approved", "needs_attention") and not (edits or semantics or comparisons):
+if state in ("meaning_approved", "needs_attention") and not (edits or semantics or comparisons or tolerances):
     st.page_link("pages/check.py", label="Next: run the check", icon="➡️")
 if card.notes:
     st.caption(f"Left out of this card: {card.notes}")

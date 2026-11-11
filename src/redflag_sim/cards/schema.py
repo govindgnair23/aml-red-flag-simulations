@@ -17,7 +17,8 @@ _PROFILE_REF = re.compile(r"\bprofile(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
 
 #: How a realized quantity is compared with a parameter's value ("realized <comparison> value").
 #: ``multiple_of``: every realized amount (or count) is a whole multiple of the value, e.g.
-#: round-dollar amounts are ``multiple_of: 100`` (or 1000).
+#: round-dollar amounts are ``multiple_of: 100`` (or 1000); with ``tolerance`` (a share of
+#: the step) "near round" amounts count too (0.05: within $5 of a multiple of $100).
 COMPARISONS = (">=", ">", "<=", "<", "==", "!=", "multiple_of")
 #: What a parameter's value measures.
 UNITS = ("count", "usd", "days", "ratio", "code", "state")
@@ -55,6 +56,9 @@ class Param:
     semantics: str | None = None
     why: str | None = None
     confirmed: bool = False
+    #: For ``multiple_of`` only: how far from a multiple still counts as "near round", as a
+    #: share of the step (0.05 with a $100 step = within $5). 0 means exactly round.
+    tolerance: float | None = None
     range: tuple[float, float] | None = None
     default: float | None = None
 
@@ -64,7 +68,7 @@ class Param:
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
-        for key in ("value", "comparison", "unit", "semantics", "why"):
+        for key in ("value", "comparison", "unit", "semantics", "tolerance", "why"):
             if getattr(self, key) is not None:
                 out[key] = getattr(self, key)
         if self.confirmed:
@@ -276,7 +280,8 @@ class Card:
 
 
 def set_param(
-    card: Card, ref: str, value: Any = None, *, semantics: str | None = None, comparison: str | None = None
+    card: Card, ref: str, value: Any = None, *, semantics: str | None = None, comparison: str | None = None,
+    tolerance: float | None = None,
 ) -> Card:
     """A copy of ``card`` with one parameter edited and ``version`` bumped.
 
@@ -292,6 +297,10 @@ def set_param(
         new = replace(new, value=value)
     if comparison is not None and comparison != old.comparison:
         new = replace(new, comparison=comparison)
+        if comparison != "multiple_of":
+            new = replace(new, tolerance=None)
+    if tolerance is not None and tolerance != (old.tolerance or 0):
+        new = replace(new, tolerance=tolerance)
     if semantics is not None and (semantics != old.semantics or not old.confirmed):
         new = replace(new, semantics=semantics, confirmed=True)
     if new == old:
@@ -365,6 +374,14 @@ def _check_param(owner: str, p: Param) -> None:
         raise CardError(f"{owner}: value must be a number, got {p.value!r}")
     if p.comparison == "multiple_of" and (p.unit not in ("usd", "count") or p.value <= 0):
         raise CardError(f"{owner}: multiple_of needs a positive usd or count value, got {p.value!r} {p.unit}")
+    if p.tolerance is not None:
+        if p.comparison != "multiple_of":
+            raise CardError(f"{owner}: tolerance applies only to multiple_of (near-round) rules")
+        if not _is_number(p.tolerance) or not 0 <= p.tolerance < 0.5:
+            raise CardError(
+                f"{owner}: tolerance must be a share of the step from 0 up to (not including) 0.5, "
+                f"e.g. 0.05 for 5%; got {p.tolerance!r}"
+            )
 
 
 def _param(owner: str, raw: dict[str, Any]) -> Param:
@@ -379,6 +396,7 @@ def _param(owner: str, raw: dict[str, Any]) -> Param:
         semantics=raw.get("semantics"),
         why=raw.get("why"),
         confirmed=bool(raw.get("confirmed", False)),
+        tolerance=raw.get("tolerance"),
         range=_range(owner, raw["range"]) if raw.get("range") is not None else None,
         default=raw.get("default"),
     )

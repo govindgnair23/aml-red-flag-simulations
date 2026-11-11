@@ -57,6 +57,7 @@ conditions:
         comparison: ">="         # >= > <= < == != multiple_of  (realized quantity <comparison> value)
         unit: count              # count | usd | days | ratio | code | state
         semantics: calendar_days # days only: calendar_days | rolling_hours
+        # tolerance: 0.05        # multiple_of only: near-round share of the step
         why: "Short reason this threshold exists, for a non-technical reader."
     depends_on: []             # earlier condition ids this one is defined on top of
 required_fields: [transactions.code, transactions.amount]
@@ -71,7 +72,7 @@ notes: "What the card leaves out because it is not observable."
 
 Rules:
 
-- Comparisons read "realized quantity *comparison* value": `>=` at least, `>` more than, `<=` at most, `<` below, `==` exactly this one value (codes, states, or one exact amount), `!=` anything but. For **round amounts** ("round dollar", "whole thousands") use `comparison: multiple_of` with `unit: usd` and the step as the value, e.g. `value: 100` for hundred-dollar amounts. It means every amount is a whole multiple of the value; never write that as `==`.
+- Comparisons read "realized quantity *comparison* value": `>=` at least, `>` more than, `<=` at most, `<` below, `==` exactly this one value (codes, states, or one exact amount), `!=` anything but. For **round amounts** ("round dollar", "whole thousands") use `comparison: multiple_of` with `unit: usd` and the step as the value, e.g. `value: 100` for hundred-dollar amounts. It means every amount is a whole multiple of the value; never write that as `==`. For **near-round** amounts ("round or near-round", "approximately round") add `tolerance`, the share of the step that still counts, e.g. `tolerance: 0.05` with `value: 100` means within $5 of a multiple of $100. Leave `tolerance` out (exactly round) unless the source says near-round or similar.
 - In a template, do not repeat the unit after a `days` field: the app displays it ("within {window_days}" shows "within 30 calendar days").
 
 - Every threshold is a typed parameter referenced from the template. Use the source's numbers; where the source gives none, choose a conservative, commonly used value and say so in `why`.

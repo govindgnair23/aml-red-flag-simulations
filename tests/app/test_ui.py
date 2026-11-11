@@ -230,3 +230,25 @@ def test_an_update_while_running_asks_for_a_restart(ui, monkeypatch) -> None:
     text = _text(at)
     assert "updated while it was running" in text and "uv run redflag-sim app" in text
     assert "Your red flags" not in text
+
+
+def test_meaning_edits_the_near_round_tolerance_as_a_percent(ui, tmp_path) -> None:
+    import copy
+
+    import yaml
+    from stage_a.test_round_amounts import ROUND_WIRES
+
+    service, session = ui
+    source = tmp_path / "rf_round_wires"
+    source.mkdir()
+    (source / "card.yaml").write_text(yaml.safe_dump(copy.deepcopy(ROUND_WIRES), sort_keys=False))
+    service.import_card(session, source)
+
+    at = _app("meaning", card="rf_round_wires")
+    tolerance = next(n for n in at.number_input if n.key == "t_c3.rounding_unit")
+    assert tolerance.value == 0
+    tolerance.set_value(5.0).run()
+    next(b for b in at.button if b.label == "Save changes").click().run()
+
+    assert service.card("rf_round_wires").param("c3.rounding_unit").tolerance == 0.05
+    assert "±$5" in _text(_app("meaning", card="rf_round_wires"))

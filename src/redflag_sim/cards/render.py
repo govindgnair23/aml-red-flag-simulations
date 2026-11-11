@@ -46,6 +46,9 @@ def _number(value: float) -> str:
 
 def format_value(p: Param) -> str:
     """A parameter's value as the user reads it, e.g. "$10,000", "80%", "5 calendar days"."""
+    if p.unit == "usd" and p.comparison == "multiple_of" and p.tolerance:
+        slack = p.value * p.tolerance
+        return f"${_number(p.value)} (or within {_number(p.tolerance * 100)}% of it: ±${_number(slack)})"
     if p.unit == "usd":
         return f"${_number(p.value)}"
     if p.unit == "ratio":
