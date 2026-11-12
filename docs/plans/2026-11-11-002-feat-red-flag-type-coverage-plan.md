@@ -1,182 +1,198 @@
 ---
-title: "feat: Red flag type coverage — Jev routing, playbooks, normal behavior profiles (types 1A, 2A, 3A first)"
+title: "feat: Red flag type coverage — routing evaluation, playbooks, normal behavior profiles (types 1A and 2A first)"
 type: feat
 status: active
 date: 2026-11-11
+revised: 2026-11-12
 origin: docs/brainstorms/2026-11-10-red-flag-type-coverage-requirements.md
 ---
 
-# Red flag type coverage: Jev routing, playbooks and normal behavior profiles
+# Red flag type coverage: routing, playbooks and normal behavior profiles
 
 ## Overview
 
-This plan makes the system handle red flags by type, as in the user's taxonomy (types 1A–8). It starts with three types, each testing a different capability:
+This plan makes the system handle red flags by type, as in the user's taxonomy (types 1A–8). It starts with two types:
 
-- **1A, amount-based:** works today. It proves the playbook framework doesn't regress anything.
-- **2A, self-relative:** needs persona attributes and a normal behavior profile to deviate from.
-- **3A, shared attributes:** needs addresses, phones and the like, and background realism around them.
+- **1A, amount-based:** works today. It proves the playbook framework changes nothing for it.
+- **2A, self-relative:** needs persona attributes, and a normal behavior baseline to deviate from.
 
-Four things are built for them:
+Four things are built:
 
-1. Routing through TypeSafe Jev, which stays internal.
+1. A routing evaluation, with TypeSafe Jev as a candidate backend. It becomes the default only if it wins.
 2. Composable per-type playbooks: agent guidance, intake questions, timeframes and scenario displays.
 3. A library of normal behavior profiles that the user signs off and can adjust.
-4. The observable data those three types need.
+4. The observable data 2A needs.
 
-Later types (1B/1C/1D, 2B/2C, 3B/3C, 4, 5, 6, 7) are phased afterwards, and listed here only at roadmap level.
+3A (shared attributes) moves to the first later phase, once Stage B's combined dataset exists. The remaining types are phased after that.
+
+*Revised 2026-11-12 after the Fable Advisor's design review; see "Review changes" at the end.*
 
 ## Problem frame
 
 Red flags vary widely in the data needed to simulate them (see origin). Today:
 
 - One prompt per role serves every type.
-- Triage tags red flags by type (Plan 2026-11-09-001 deviation), but nothing uses the tags yet.
+- Triage tags red flags by type, but nothing uses the tags.
 - Every customer gets one retail behavior unless a script hand-tunes it.
-- The observable data has no addresses, phones or persona attributes beyond occupation.
+- The data holds no persona attributes beyond occupation and expected volume.
 
-So red flags about a customer's own profile (2A) or about shared contact details (3A) can't be expressed, approved or verified. Normal behavior also differs between institutions and segments, and the user needs to see it, adjust it and sign it off, because red flags are defined against it.
+Normal behavior also differs between institutions and segments, and the user needs to see it, adjust it and sign it off, because red flags are defined against it.
 
 ## Requirements trace
 
 All requirement numbers are from the origin document.
 
-- **R40:** cards record their taxonomy tags. Triage already produces them (Plan 2026-11-09-001); this plan stores them on the card and uses them.
-- **R41:** type-driven timeframes, as phases (baseline weeks, anomaly weeks, …).
-- **R42:** observable data as core tables plus extensions. Here: `parties` and `kyc_attributes`.
-- **R43:** optional party detail columns. Deferred to the 1B phase, except what 3A needs.
-- **R44:** isolation of every new column and table.
-- **R45:** background populations realistic for shared attributes (3A) and drawn from profiles.
-- **R50–R51:** routing is internal. Jev is the default backend, a frontier model is the fallback, and uncertain red flags get more playbooks rather than a type question.
+- **R40:** cards record their taxonomy tags.
+- **R41:** type-driven timeframes, as phases.
+- **R42:** the extension tables. Here, `kyc_attributes`; `parties` comes with 3A.
+- **R44:** isolation of every new table.
+- **R45:** profile-driven background, plugged into Stage B's provider protocol.
+- **R50–R51:** internal routing; when unsure, add playbooks rather than ask. Jev is gated on evaluation (see the key decisions).
 - **R52:** composable playbooks.
-- **R53:** type-specific intake questions (1A, 2A, 3A here).
-- **R54:** type-specific scenario displays (1A, 2A, 3A here).
-- **R55:** routing is audited and repeatable; playbook versions are recorded on cards.
+- **R53–R54:** type-specific questions and displays (1A and 2A here).
+- **R55:** routing audit; playbook versions on cards.
 - **R56:** isolation is unchanged.
-- **R57:** a library of normal behavior profiles, chosen from customer type, segment and industry.
-- **R58:** user sign-off and adjustment of profiles in the app.
-- **R59:** defaults work before sign-off, and the report states profile status.
-- **R60:** red flags act on the signed-off profile; profile-relative card parameters.
-- **R61:** profile versioning and re-checks.
+- **R57–R61:** the profile library, user sign-off, defaults before sign-off, profile-relative parameters, versioning and re-checks.
 
 Success criteria carried forward and scoped to this plan:
 
-- Routing on the hand-labelled set: primary tag correct at least 85% of the time, the tag set misses a needed type on fewer than 5% of red flags, and Jev and the frontier model are scored side by side.
-- A user reviews, adjusts and signs off the profiles a run uses in about 15 minutes, without rule names or code.
-- Episodes from one card under two different signed-off profiles both pass the detector, and their amounts follow each profile.
-- One card each for 1A, 2A and 3A passes Stage A using only observable tables, and a non-technical tester approves each without meeting taxonomy terms.
-- A leak scan over every observable table, including the new ones, finds no red flag names, roles or tags.
+- **Routing on the labelled set:** primary tag correct at least 85% of the time; the tag set misses a needed type on fewer than 5% of red flags; the frontier model and Jev are scored side by side.
+- **Profiles:** a user reviews, adjusts and signs off the profiles a run uses in about 15 minutes, without rule names or code.
+- **Relative parameters:** episodes from one 2A card under two different signed-off profiles both pass the detector, and their amounts follow each profile.
+- **Prototype cards:** one card each for 1A and 2A passes Stage A using observable tables only, and a non-technical tester approves each without meeting taxonomy terms.
+- **Leak scan:** a scan of every observable table finds no red flag names, roles or tags.
 
 ## Scope boundaries
 
-- **Types beyond 1A, 2A and 3A** get roadmap entries only (see Phased delivery). That includes events (R46), watchlists (R47–R48), relationships, cash detail, the 1B party columns and the jurisdiction list.
-- **Users never see types, tags, probabilities or the word "Jev"** (R50).
-- **Only red flag statements and their source citations go to Jev.** Institution profile values and approval answers are never sent to TypeSafe.
-- **No real-person data, and no live registry calls** (see origin).
-- **Stage B is planned separately** (2026-11-11-001). This plan adds the hooks Stage B consumes (background provider and profile status) but doesn't change the Stage B pipeline.
+- **3A and every later type** get roadmap entries only (see Phased delivery). That includes `parties`, household sharing, events, watchlists, relationships, cash detail, the 1B party columns and the jurisdiction list.
+- **Users never see** types, tags, probabilities or the word "Jev".
+- **Only red flag statements and their citations ever go to Jev.** Profile values and answers never do.
+- **No real-person data, and no live registry calls.**
+- **Stage B is a separate plan** (2026-11-11-001). It owns the background provider protocol; this plan plugs a profile-driven provider into it.
+- **Cut from v1, after review:**
+  - Jev as the default without evaluation.
+  - 3A.
+  - Seasonality and size-scale multipliers in the first profile library.
+  - The occupation synonym table and model mapping.
 
 ## Context and research
 
 ### Relevant code and patterns
 
-This plan builds on `feat/local-app-guided-approval`, which must be merged first.
+Plan 2026-11-09-001 is merged on master (`795e5e2`).
 
-- **Routing:**
-  - `src/redflag_sim/intake/routing.py` has `TAGS`, `Routing`, `Tag`, the `TriageRouter` protocol, `ModelRouter`, `parse_routing` and `plain_reason` (it scrubs type words), plus the thresholds `EXCLUDE_CONFIDENCE`, `ASK_ABOVE` and `SECONDARY_MIN`.
-  - Tags are stored on `intake_items.tags`, `cards.tags` (via `service.card_tags`) and the `drafted` audit record.
-- **Prompts:**
-  - `intake/prompts/card_author.md`
+- **Routing:** `intake/routing.py` defines:
+  - `TAGS`, `Routing`, `Tag`, the `TriageRouter` protocol and `ModelRouter`
+  - `parse_routing` and `plain_reason`, with the `_TYPE_WORDS` scrub
+  - the thresholds `EXCLUDE_CONFIDENCE`, `ASK_ABOVE` and `SECONDARY_MIN`
+
+  Tags are stored on `intake_items.tags`, `cards.tags` and the `drafted` audit.
+- **Prompts and message builders:**
+  - `intake/prompts/card_author.md`, `route.md`
   - `stage_a/prompts/example_author.md`, `detector_author.md`, `world_api.md`
-  - `stage_a/authors.py`: `example_author_message`, `detector_author_message`
-  - `intake/author.py`: `author_message`
+  - `stage_a/authors.example_author_message`, `detector_author_message`
+  - `intake/author.author_message`
 - **World:**
-  - `world/rules.py`: the `Rule` protocol (month-scoped `propose(ctx)`), `Salary`, `Rent`, `CardSpend`, `OccasionalCash`, `AtmWithdrawal`, `CashDeposits`, `Payments`, `DEFAULT_RETAIL_RULES`, `DEFAULT_SMALL_BUSINESS_RULES`.
-  - `world/core.py`: `Customer` has `type`, `segment` and `occupation_or_industry`; `apply_normal_model` defaults to the retail rules.
-  - `world/export.py`: `COLUMNS`, `DUCKDB_TYPES`, the leak refusal.
-  - `world/draws.py`: named draws and `fake()`.
-- **Cards:**
-  - `cards/schema.py`: `Param` with `comparison`, `unit`, `semantics`; `Condition.profile_refs` matches `profile.<…>` in rules; `UNITS`; `MEASURE_STATS`.
-  - `cards/render.py` renders the meaning sentence.
-  - `stage_a/oracle.py` and `world/measure.py` hold the measure stats.
-- **Background:** `stage_a/tools.background_worlds` (5 seeds; retail occupations and 3 businesses) feeds `stage_a/checks.background_check`.
+  - `world/rules.py`: the month-scoped `Rule.propose(ctx)` and the built-in rules, plus `DEFAULT_RETAIL_RULES` and `DEFAULT_SMALL_BUSINESS_RULES`
+  - `world/core.py`: `Customer.type`, `segment`, `occupation_or_industry`; `apply_normal_model` defaults to the retail rules
+  - `world/export.py`: `COLUMNS`, `DUCKDB_TYPES`, the leak refusal
+  - `world/measure.py`: `measure`, `measure_rows`
+- **Cards and oracle:**
+  - `cards/schema.py`: `Param` with `comparison`, `unit`, `semantics`; `Condition.profile_refs`; `UNITS`; `MEASURE_STATS`
+  - `cards/render.py`
+  - `stage_a/oracle.expected_verdict`, `stage_a/sweep.py`
 - **App:**
-  - `app/keys.py` has `PROVIDERS` for Keychain entries; `app/store.py` has `SCHEMA` and `ADDED_COLUMNS`.
-  - `app/service.py`, `app/state.py` (the card state machine; `needs_attention`), `app/jobs.py` (job kinds).
-  - Pages: `app/ui/pages/meaning.py`, `behavior.py`, `approve.py`, `settings.py`.
+  - `app/keys.PROVIDERS`, `app/store.py`
+  - `app/service.list_approved_cards` (the run guard)
+  - `app/state.py`, the only card-state writer
+  - `app/jobs.py`
+  - pages: `meaning.py`, `behavior.py`, `approve.py`, `settings.py`
 
 ### Institutional learnings
 
-- **`local-app-state-ownership-and-worker-recovery-2026-11-10`:** one writer per piece of state. A profile change triggers re-checks that change card states, and only `app.state` may write card state.
-- **`variant-sweep-oracle-span-and-semantics-2026-11-09`:**
-  - New measure stats need the existential vs. universal question answered.
-  - Relative parameters (R60) add a new stat family. Pin semantics explicitly.
-- **`named-draw-world-and-near-miss-edge-cases-2026-10-03`:** month-scoped rules and calendar edges. Seasonality multipliers per month must keep named draws stable.
-- **`deep-agents-openai-stage-a-gotchas-2026-10-03`:** offline `ScriptedModel` tests assert what each author receives. Playbook fragments must be checked the same way.
+- **`local-app-state-ownership-and-worker-recovery-2026-11-10`:** profile re-checks change card state only through `app.state`.
+- **`variant-sweep-oracle-span-and-semantics-2026-11-09`:** each new stat needs its existential or universal reading pinned. Relative parameters add a baseline stat.
+- **`named-draw-world-and-near-miss-edge-cases-2026-10-03`:** keep draw names stable. Any future multiplier is applied after the draw (see the key decisions).
+- **`deep-agents-openai-stage-a-gotchas-2026-10-03`:** offline `ScriptedModel` isolation tests, extended to playbook fragments.
 
 ### External references
 
-- **TypeSafe Jev** is a "System One" decision model. It takes unstructured state plus typed questions, and returns one typed answer per question with calibrated probabilities:
+- **TypeSafe Jev** is a "System One" decision model. It takes unstructured state plus typed questions and returns one typed answer per question with calibrated probabilities:
   - yes/no ("Noul")
-  - one option from a list you define ("Choice")
-  - a position on a scale you define ("Score")
+  - one option from a list ("Choice")
+  - a position on a scale ("Score")
 
   It never generates text.
-- **Access:** available through TypeSafe's API, OpenRouter and Vercel AI Gateway, with model IDs like `jev-1.13` / `jev-1.14-20261014`; sources disagree on the exact ID.
-- **Caveat:** the calibration claims are TypeSafe's own. Sources: [OpenRouter: What is Jev](https://openrouter.ai/blog/insights/what-is-jev/), [Flavio Copes: typed decisions with Jev](https://flaviocopes.com/jev/), [DataCamp: System One models](https://www.datacamp.com/blog/system-one-models-jev), [arXiv 2609.28940](https://arxiv.org/pdf/2609.28940).
+- **Access:** TypeSafe's API, OpenRouter or Vercel AI Gateway. Sources disagree on the model ID (`jev-1.13` vs. `jev-1.14-20261014`), and the calibration claims are the vendor's own.
+- **Sources:** [OpenRouter: What is Jev](https://openrouter.ai/blog/insights/what-is-jev/), [Flavio Copes: typed decisions with Jev](https://flaviocopes.com/jev/), [DataCamp: System One models](https://www.datacamp.com/blog/system-one-models-jev), [arXiv 2609.28940](https://arxiv.org/pdf/2609.28940).
 
 ## Key technical decisions
 
-- **Jev routing is asked as typed questions.**
-  - Ask one **Choice** question for the primary tag; its options are the 17 tags, each described in plain words from the taxonomy.
-  - Ask one **Noul** question per tag, e.g. "Does simulating this red flag require activity compared with similar customers?"
-  - Combine the answers into the existing `Routing` object: the primary comes from Choice; secondaries are the Noul answers with p ≥ `SECONDARY_MIN`. The `p(8)` thresholds stay unchanged.
-
-  Rationale: the multi-label requirement (R51) maps naturally onto independent yes/no questions, and Jev's calibration claims apply per question.
-- **Jev can't write the plain-language reason,** because it never generates text. The reason comes from a fixed sentence per tag set (e.g. 8: "This depends on facts that bank transaction and account data can't show"), or, when the router is unsure, from a short frontier-model call. That call only explains; it never decides.
-- **Fallback chain:** `JevRouter` → `ModelRouter`, on a missing key, HTTP error or invalid answer. The audit record stores the backend that actually answered, its model ID and the probabilities.
-- **Jev is reached directly through TypeSafe's API, with `JEV_API_KEY`.** The key is stored as a new Keychain provider in `app/keys.PROVIDERS`, and `.env` is used for development. The transport (direct API vs. OpenRouter) is confirmed at implementation (see Deferred).
-- **Playbooks are package data plus a small composer, not agents.**
-  - Each playbook lives in `src/redflag_sim/playbooks/<tag>/` and holds `playbook.yaml` and a few prompt fragments.
+- **Evaluate routing before choosing a backend.**
+  - The labelled set and harness come first, run against today's `ModelRouter`.
+  - Jev is added as an opt-in backend.
+  - Jev becomes the default only if it meets the success criteria *and* calibrates better on the same set, as the earlier requirements (R21) say.
+  - Without a Jev key, everything works on the frontier model, so a non-technical user never needs a second key.
+- **Jev is asked as typed questions:** one Choice question for the primary tag, and one Noul question per tag. The answers map onto the existing `Routing` object and thresholds.
+- **Jev doesn't write reasons, because it never generates text.**
+  - For confident routes, the reason is a fixed sentence per tag.
+  - For uncertain ones, a short frontier-model call writes it. That call explains; it never decides.
+- **Fallback chain:** `JevRouter` → `ModelRouter`, on a missing key, an error or a malformed answer. The audit records the backend that answered, its model ID and the probabilities.
+- **Playbooks are package data plus a composer.**
+  - Each lives in `src/redflag_sim/playbooks/<tag>/` with `playbook.yaml` plus role fragments.
   - `playbook.yaml` holds the needed tables and fields, timeframe phases, question templates and the display kind.
-  - The fragments are `card_author.md`, `example_author.md`, `detector_author.md` and `generator.md`.
-  - `compose(tags) -> PlaybookSet` merges them: questions deduplicated by key, the longest timeframe phases, the primary's display first, and fragments concatenated per role.
-  - The version is a content hash of the playbook directory.
-- **Each role gets only its own fragments.** The detector author gets `detector_author.md` fragments and nothing from the example or generator side (R56). This is enforced in the composer API: one accessor per role, never "all fragments".
-- **Profiles are data on top of the existing rules, not new rule classes.** A profile is YAML: the profile ID, plain-language name and sentence template, and the customer type (`individual` or `business`). It also holds:
-  - **rule specs:** which existing `Rule` classes, with their distributions
-  - **mix:** cash share
-  - **seasonality:** 12 monthly multipliers
-  - **size scale:** e.g. employees or revenue band, which scales amounts
-  - **plain controls:** which knobs the user can turn, with their ranges
+  - The role fragments are `card_author.md`, `example_author.md`, `detector_author.md` and `generator.md`.
+  - `compose(tags)` merges questions (deduplicated by key), keeps the longest phases and puts the primary display first.
+  - The version is a content hash.
+- **Each role gets only its own fragments.** One accessor per role, never "all fragments".
+- **Customers name their profile explicitly.**
+  - `add_customer(..., profile=<id>)` takes an ID from a closed list. The world API guide and the generator prompt list the valid IDs.
+  - `apply_normal_model` uses the customer's profile when it has one, and an explicit `rules=` still wins.
+  - Customers without a profile keep today's behavior exactly: the retail default for individuals, so saved scripts are unchanged.
+  - A business customer with neither a profile nor `rules=` raises `WorldInvariantError`. Today it silently gets the retail default, which is the bug R57 forbids. The existing example scripts and background generators pass rules explicitly; a test proves it.
+  - There is no synonym table or model mapping in v1.
+- **Profiles are data on top of the existing rules.** A profile is YAML with:
+  - its ID and plain name, a sentence template, and the customer type
+  - its rule specs: existing `Rule` classes with distributions
+  - its plain controls: which knobs the user may turn, with their ranges
 
-  `world/profiles.py` turns a profile into rule instances, so the world core stays the only generator.
-- **`apply_normal_model` picks the profile from the customer.** It resolves through `segment` → `occupation_or_industry` → the nearest profile, using a synonym table; an unknown occupation is mapped once by a typed decision and cached in the store. A business never resolves to an individual profile, or the reverse; that raises `WorldInvariantError`. An explicit `rules=` still wins, so the Stage A examples keep working.
-- **Seasonality multiplies counts and amounts per month, inside the rule context,** using the month's named draws. It must never change the draw names, so named draws stay stable.
+  `world/profiles.py` turns a profile into rule instances.
+- **No seasonality or size multipliers in v1.** "Small café" vs. "large restaurant" are separate profiles, or a plain amount control. When multipliers are added later, they are applied to the drawn value after the draw. For counts, a stable per-index keep decision means a changed multiplier doesn't move which days are chosen.
 - **Profile values live in the app store, versioned.**
   - The library ships the defaults.
-  - The store holds the institution's signed-off versions: profile ID, version, params JSON, signed_off_by and at, and a sha.
-  - World builds read the effective profile set; it is passed into sandboxed scripts as a JSON input file, never read from the store directly.
-  - Cards, Stage A runs and episodes record the profile versions they used.
-- **Always export `parties` and `kyc_attributes`, populated for every customer** (resolving the origin's optional-tables question for these two). Both are populated for all customers from their profiles, so the tables' presence says nothing about which red flags are in a run. Sparse tables added later (events, watchlist, relationships, cash detail) stay optional, and are decided in their phases.
-- **Background realism for 3A.** The background provider draws households (2–4 people sharing an address), apartment buildings (shared street address, different units) and businesses at a shared commercial address. A planted 3A pattern must stand out (many unrelated people sharing a phone or address and making cash transactions to one beneficiary) without ordinary sharing triggering the detector. The background check enforces this.
-- **Relative card parameters (R60) use a new `unit: ratio` with `relative_to: profile.<key>`.** The oracle and measure compute the realized ratio against the customer's own profile values: the expected monthly cash for a 2A customer, from that customer's profile. Card settings stay what the user approved; realized amounts follow the profile.
+  - The store holds the institution's draft and signed-off versions.
+  - Builds receive the effective profile set as a JSON input file in the run root, never by reading the store.
+  - The profile-set hash and the package version join the reproducibility record, in Stage B's `manifest.json` and on cards.
+- **Profile changes invalidate everything that depends on them.**
+  - Each card stores the profile-set hash it was last checked against.
+  - On a signed-off change, a `profile_recheck` job reruns the background check for every approved card. For cards with relative parameters, it also reruns the examples and the sweep.
+  - `list_approved_cards` (the run guard) refuses a card whose checked hash doesn't match the effective set, and refuses all runs while a re-check is pending.
+  - A card that fails moves to `needs_attention` through `app.state`, with a plain message.
+- **Relative parameters reference only what the detector can see.** `relative_to` may name:
+  - an exported value: a `kyc_attributes` key or `customers.expected_monthly_volume`, or
+  - a named statistic over observable history, e.g. `baseline.monthly_cash_mean`: the mean monthly cash over the card's baseline phase before the window
+
+  The oracle computes the same statistic from the exported non-evidence rows. `measure_rows` gains a baseline row set.
+
+  Scripts size interventions with a deterministic `world.baseline(customer, stat, phase)` helper, so the planted amount is ratio × observable baseline. This keeps the card simulatable under R17 (every needed field is exported), and stops the oracle and detector disagreeing near thresholds.
+- **`kyc_attributes` is always exported and populated for every customer from its profile.** Its presence says nothing about which red flags are present. The v1 vocabulary is fixed and neutral: `annual_income`, `employer_type`, `business_type`, `employee_count` and `expected_cash_share`. `parties` comes with 3A.
 
 ## Open questions
 
 ### Resolved during planning
 
-- **One agent per type or composable playbooks?** Composable playbooks (see origin).
-- **Optional vs. always-exported tables,** for `parties` and `kyc_attributes`: always exported and fully populated (see the key decisions).
-- **How Jev gives multi-label probabilities:** a Choice question for the primary and a Noul question per tag (see the key decisions).
-- **Where profile values come from in a sandboxed build:** a JSON input file copied into the run root, never read from the store.
-- **Does 1A need anything new?** No new data. Its playbook formalizes today's behavior, and it's the regression baseline for the framework.
+- **Composable playbooks or one agent per type?** Composable playbooks (see origin).
+- **How Jev gives multi-label probabilities.** A Choice question for the primary plus a Noul per tag.
+- **Optional or always-exported `kyc_attributes`.** Always exported, fully populated.
+- **Where profile values come from in a sandboxed build.** A JSON input file.
+- **The baseline for relative parameters.** Observable only, as an exported value or a named stat over exported history (see the key decisions).
 
 ### Deferred to implementation
 
-- **[Needs research] Jev API transport and schema.** Direct TypeSafe API or OpenRouter, the exact model ID, the request format for typed questions, and per-question confidence. Confirm against TypeSafe's own docs before writing `JevRouter`; third-party sources disagree on IDs. Write the HTTP client so the transport can be switched by config.
-- **Thresholds.** Whether `SECONDARY_MIN` and `ASK_ABOVE` need different values for Jev than for the frontier model. Decide from the calibration evaluation in Unit 2.
-- **The occupation synonym table's size,** and whether nearest-profile mapping needs the model often. Measure on the FinCEN advisories already used for intake.
-- **Profile control set.** Which controls are actually understandable to users; refine after the first walk-through.
-- **Jurisdiction risk list source and refresh** (origin's open question). Deferred to the 4A phase.
+- **[Needs research] Jev transport and schema.** Direct API or OpenRouter, the model ID, the request format and per-question confidence. Confirm against TypeSafe's own docs, and make the transport configurable.
+- **Thresholds.** Whether Jev needs different `SECONDARY_MIN` and `ASK_ABOVE` values. Decide from the evaluation.
+- **The first library's control set.** Refine after the first walk-through.
+- **Baseline stat names and phase alignment** with the card's timeframe phases (R41). Pin these when writing the first 2A card.
 
 ## High-level technical design
 
@@ -184,409 +200,396 @@ This plan builds on `feat/local-app-guided-approval`, which must be merged first
 
 ```mermaid
 flowchart LR
-    RF[Red flag statement] --> R{Router}
-    R -->|Jev: Choice + Noul per tag| T[Routing: primary + secondary tags, p]
-    R -.fallback.-> M[ModelRouter]
-    M -.-> T
+    RF[Red flag statement] --> R{Router: Model default; Jev if it wins evaluation}
+    R --> T[Routing: primary + secondary tags, p]
     T --> PB[compose tags → PlaybookSet]
-    PB --> CA[Card author + card_author fragments]
+    PB --> CA[Card author fragments]
     PB --> Q[Intake questions → card params / profile picks]
-    PB --> EX[Example author + example fragments]
-    PB --> DA[Detector author + detector fragments only]
-    PB --> D[Scenario display kind]
-    PB --> GB[Stage B generator + generator fragments]
-    PF[(Signed-off profiles, versioned)] --> W[World core: apply_normal_model picks profile]
-    W --> EX
-    W --> BG[Background provider: households, buildings]
-    BG --> CHK[Background silence check]
-    PF -->|change| RC[Re-check job → needs_attention via app.state]
+    PB --> EX[Example author fragments]
+    PB --> DA[Detector author fragments only]
+    PB --> D[Scenario display]
+    PB --> GB[Stage B generator fragments]
+    PF[(Signed-off profiles, versioned)] -->|JSON input file| W[World core: add_customer profile=id]
+    W --> BL[world.baseline: observable stat]
+    BL --> EX
+    PF -->|change| RC[profile_recheck: background + examples/sweep for relative cards]
+    RC --> ST[app.state → needs_attention]
+    RC --> H[card.checked_profile_hash]
+    H --> G[list_approved_cards guard]
 ```
 
 ## Implementation units
 
 ### Phase 1: Routing and playbooks
 
-- [ ] **Unit 1: Jev router with fallback**
+- [ ] **Unit 1: Routing evaluation harness and labelled set**
 
-**Goal:** Route red flags through Jev, falling back to the existing model router, behind the same `TriageRouter` protocol.
+**Goal:** Measure routing quality on a labelled set, starting with today's `ModelRouter`.
 
-**Requirements:** R50, R51, R55
+**Requirements:** R50, the routing success criteria, R21
 
-**Dependencies:** Plan 2026-11-09-001 merged
+**Dependencies:** none
 
 **Files:**
-- Create: `src/redflag_sim/intake/jev.py`, with `JevRouter`, the question builder, the answer-to-`Routing` mapping, and a transport client that can be switched by config.
-- Create: `src/redflag_sim/intake/prompts/tag_questions.yaml`, the plain-language Choice option and Noul question per tag, derived from `route.md`'s taxonomy text.
-- Modify: `src/redflag_sim/intake/routing.py`: a `FallbackRouter(primary, fallback)`, and a reason helper for answers that come without text.
-- Modify: `src/redflag_sim/app/keys.py`: add `JEV_API_KEY` to `PROVIDERS`.
-- Modify: `src/redflag_sim/app/service.py`: choose the router (Jev if a key is set, else the model) and record the backend in the `drafted` audit.
-- Modify: `src/redflag_sim/app/ui/pages/settings.py`: a "Decision service key" field, worded without "Jev" if possible; keys aren't type terms, but keep the wording neutral.
-- Modify: `.env.example`: add `JEV_API_KEY=`.
-- Test: `tests/intake/test_jev.py`, `tests/intake/test_routing_fallback.py`
+- Create: `tests/fixtures/routing/labelled_flags.yaml`: about 50 statements from FinCEN and FFIEC material, each with primary and required tags and a citation. A model drafts it and the user confirms it, as a one-off review of a table.
+- Create: `src/redflag_sim/intake/evaluate.py`: primary accuracy, the missed-type rate, Brier score, a reliability table and a per-tag confusion table.
+- Modify: `src/redflag_sim/cli.py`: `redflag-sim eval-routing [--backend model|jev|both]` (opt-in, live)
+- Test: `tests/intake/test_evaluate.py`
 
 **Approach:**
-- Build the questions from `tag_questions.yaml`. Send only the statement and its citation.
-- Map the answers into `Routing`, keeping the thresholds and the exclusion and question logic unchanged.
-- Reasons:
-  - When the route is confident, a fixed reason per primary tag, or the 8 reason.
-  - When unsure (top p < 0.6 or `p(8)` ≥ `ASK_ABOVE`), a short frontier-model reason call.
-- Every reason passes through `plain_reason`.
-- Network errors, a missing key or malformed responses fall back to `ModelRouter`, with an audit note. No retries beyond one, so intake stays fast.
-
-**Execution note:** Implement test-first against a recorded or fake transport. Live Jev calls are opt-in only.
-
-**Patterns to follow:** `intake/routing.ModelRouter`, `parse_routing`, `plain_reason`; `app/keys.py`.
+- Results are written to `runtime/eval/routing-<date>.md`.
+- The first `ModelRouter` result becomes the regression baseline.
 
 **Test scenarios:**
-- A fake Jev response with Choice=2A (0.8) and Noul 2A=0.85, 5A=0.4, 8=0.05 gives primary 2A, secondary 5A, no question and no exclusion.
-- Noul `p(8)` = 0.6 while the primary isn't 8 gives a user question with a plain reason.
-- Choice=8 with p 0.9 is excluded with the fixed 8 reason.
-- A missing key uses `ModelRouter`, and the audit says so.
-- A timeout falls back once, and the audit records the fallback reason.
-- Malformed responses (a missing question ID, a probability outside [0, 1]) fall back.
-- The request payload contains only the statement and citation: no profile values, no card parameters, no answers.
-- Reasons never contain tag codes, type words or "Jev" (reuse the `_TYPE_WORDS` scan).
+- The metrics match hand-computed values on a 6-item synthetic set.
+- Empty reliability bins are handled.
+- A missed tag is counted once per statement.
 
-**Verification:** Offline tests pass. An opt-in live call on 3 known statements returns sensible tags.
+**Verification:** The `ModelRouter` baseline is recorded. If it misses the 85% or 5% targets, the routing prompt is fixed before anything else in Phase 1.
 
-- [ ] **Unit 2: Routing evaluation harness and labelled set**
+- [ ] **Unit 2: Jev router (opt-in) with fallback**
 
-**Goal:** Measure Jev and the frontier model on the same labelled red flags, and keep it as a regression check.
+**Goal:** Jev as an alternative `TriageRouter`, evaluated on the same set; the default only if it wins.
 
-**Requirements:** R50, the success criteria (85% primary, < 5% missed types), R21 comparison
+**Requirements:** R50, R51, R55
 
 **Dependencies:** Unit 1
 
 **Files:**
-- Create: `tests/fixtures/routing/labelled_flags.yaml`: about 50 statements from FinCEN/FFIEC material, each with primary and required tags and a source citation.
-- Create: `src/redflag_sim/intake/evaluate.py`: primary accuracy, the missed-type rate, Brier score, a reliability table (bins of p vs. hit rate), and a per-tag confusion table.
-- Modify: `src/redflag_sim/cli.py`: a developer command `redflag-sim eval-routing [--backend jev|model|both]`, opt-in and live.
-- Test: `tests/intake/test_evaluate.py` (metrics on synthetic predictions)
+- Create: `src/redflag_sim/intake/jev.py`: `JevRouter`, the question builder, the answer-to-`Routing` mapping and a configurable transport.
+- Create: `src/redflag_sim/intake/prompts/tag_questions.yaml`: plain-language Choice options and Noul questions per tag, derived from `route.md`.
+- Modify: `src/redflag_sim/intake/routing.py`: `FallbackRouter(primary, fallback)`, and fixed reasons per tag.
+- Modify: `src/redflag_sim/app/keys.py`: add `JEV_API_KEY` to `PROVIDERS`.
+- Modify: `src/redflag_sim/app/service.py`:
+  - choose the router from the setting `routing_backend`: the default is `model`, and it becomes `jev` only after a recorded evaluation win
+  - audit which backend answered
+- Modify: `.env.example`: add `JEV_API_KEY=`.
+- Test: `tests/intake/test_jev.py`, `tests/intake/test_routing_fallback.py`
 
 **Approach:**
-- The labelled set is drafted by a model from the advisories and confirmed by the user. The user is the developer here, and this is a one-off review of a YAML/CSV table, not an app flow.
-- Results are written to `runtime/eval/routing-<date>.md`, and summarized in a `docs/solutions/` note after the first comparison.
+- The payload is only the statement and its citation.
+- The `Routing` thresholds and the exclusion and question logic are unchanged.
+- Uncertain routes (top p < 0.6, or `p(8)` ≥ `ASK_ABOVE`) get a model-written reason, passed through `plain_reason`.
+
+**Execution note:** Implement test-first, with a fake transport. Live calls are opt-in only.
+
+**Patterns to follow:** `intake/routing.ModelRouter`, `parse_routing`, `plain_reason`; `app/keys.py`.
 
 **Test scenarios:**
-- The metrics match hand-computed values on a 6-item synthetic set.
-- The reliability bins handle empty bins.
-- A missed required tag is counted once per statement.
+- Choice=2A (0.8) with Noul 2A=0.85, 5A=0.4 and 8=0.05: primary 2A, secondary 5A, no question.
+- Noul `p(8)` = 0.6 with a non-8 primary: a user question with a plain reason.
+- Choice=8 at 0.9: excluded, with the fixed reason.
+- A missing key, a timeout or a malformed response falls back to `ModelRouter`, and the audit says why.
+- The payload contains only the statement and citation.
+- Reasons never contain tag codes, type words or "Jev".
 
-**Verification:** The harness runs both backends on the labelled set. The thresholds in Unit 1 are confirmed or adjusted from the results, with the change recorded.
+**Verification:** `eval-routing --backend both` gives a side-by-side report. The decision to switch the default is recorded in the plan's results, with its numbers.
 
 - [ ] **Unit 3: Playbook framework and the 1A playbook**
 
-**Goal:** Composable playbooks wired into every agent role, with no behavior change for existing cards.
+**Goal:** Composable playbooks wired into every agent role, with no change for existing cards.
 
 **Requirements:** R40, R41, R52, R55, R56
 
-**Dependencies:** Unit 1 (tags), but it can start in parallel against the stored tags
+**Dependencies:** none; uses the stored tags
 
 **Files:**
-- Create: `src/redflag_sim/playbooks/__init__.py`: `load(tag)`, `compose(tags)`, `PlaybookSet` with per-role fragment accessors, `version` (a content hash), timeframe merge and question merge.
-- Create: `src/redflag_sim/playbooks/1A/playbook.yaml`, `card_author.md`, `example_author.md`, `detector_author.md`, `generator.md`. The content is today's implicit guidance for amount and threshold patterns.
+- Create: `src/redflag_sim/playbooks/__init__.py`: `load`, `compose`, `PlaybookSet` with per-role accessors, `version`, and the timeframe and question merge.
+- Create: `src/redflag_sim/playbooks/1A/` (`playbook.yaml` plus 4 fragments).
 - Modify:
-  - `src/redflag_sim/cards/schema.py`: optional `tags` (primary and secondary), `playbooks` (tag → version) and `timeframe` (phases in weeks) on `Card`, and their round-tripping.
+  - `src/redflag_sim/cards/schema.py`: optional `tags`, `playbooks` (tag → version) and `timeframe` (phases in weeks).
   - `src/redflag_sim/intake/author.py`: `author_message`.
   - `src/redflag_sim/stage_a/authors.py`: `example_author_message`, `detector_author_message`.
 
-  Each appends that role's fragments for the card's tags.
-- Modify: `src/redflag_sim/app/service.py`: write the tags and playbook versions onto the card at drafting, and run routing again when the user edits the meaning sentence (R55). If the tags change, flag the new playbook's questions as unanswered.
-- Test: `tests/playbooks/test_compose.py`, `tests/stage_a/test_author_isolation.py` (extend the existing isolation tests)
+  Each message builder appends that role's fragments.
+- Modify: `src/redflag_sim/app/service.py`:
+  - write tags and playbook versions at drafting
+  - run routing again when the meaning sentence is edited (R55); new tags flag the new questions as unanswered
+- Test: `tests/playbooks/test_compose.py`; extend `tests/stage_a/test_author_isolation.py`
 
-**Approach:**
-- The fragments are short and specific: what data the type needs, common mistakes, and realism notes.
-- Timeframe defaults per tag come from the taxonomy table (e.g. 1A: total 2 weeks, range 1–4; 2A: baseline 12 and deviation 8).
-- A card without tags (legacy prototype cards) composes an empty set and behaves exactly as today.
-
-**Patterns to follow:** `stage_a/authors.py` message builders; the `_prompt()` loader.
+**Patterns to follow:** the `stage_a/authors.py` message builders and `_prompt()`.
 
 **Test scenarios:**
-- `compose(["1A"])` gives 1A's fragments, questions and timeframe.
-- `compose(["2A", "5A"])` keeps the longest phases and deduplicates questions sharing a key.
-- The primary tag's display is first.
-- The detector author's message for tags [2A, 3A] contains the detector fragments and no example or generator fragment text (a marker-string test).
-- Changing any file in a playbook directory changes its version hash.
+- `compose(["1A"])` gives the 1A fragments, questions and timeframe.
+- `compose(["2A", "5A"])` keeps the longest phases and deduplicates questions.
+- The detector author's message for [1A, 2A] contains only detector fragments (a marker-string test).
+- Any file change in a playbook directory changes its hash.
 - A legacy card without tags produces the same messages as before (a golden comparison).
-- Editing the meaning sentence triggers re-routing. Changed tags add the new questions; unchanged tags change nothing.
+- Re-routing on a meaning edit adds only the new tags' questions.
 
-**Verification:** All existing Stage A and intake tests pass unchanged. The isolation tests are extended to fragments.
+**Verification:** The existing Stage A and intake suites pass unchanged, and the isolation tests cover the fragments.
 
 ### Phase 2: Normal behavior profiles
 
-- [ ] **Unit 4: Profile library and profile-driven normal model**
+- [ ] **Unit 4: Profile library with explicit profile selection**
 
-**Goal:** Customers get everyday activity from a profile matched to who they are.
+**Goal:** Customers get everyday activity from a named profile, with no change for scripts that don't use one.
 
-**Requirements:** R57, R60 (hook), R44
+**Requirements:** R57, R44
 
-**Dependencies:** None in this plan; touches the world core only
+**Dependencies:** none (world core only)
 
 **Files:**
-- Create: `src/redflag_sim/world/profiles.py`:
-  - the profile schema and loader
-  - `resolve(customer) -> Profile` (segment, then industry or occupation, then nearest; never across types)
-  - `rules_for(profile, params) -> tuple[Rule, ...]`
-  - seasonality and size scaling
+- Create: `src/redflag_sim/world/profiles.py`: schema, loader and `rules_for(profile, params)`.
 - Create: `src/redflag_sim/world/profiles/*.yaml`, the first library:
-  - individuals: salaried, hourly or gig worker, self-employed, retiree, student, benefits recipient
-  - businesses: cash-intensive (restaurant, convenience store, car wash), retail store, professional services, construction and trades, nonprofit, shell or holding company
+  - individuals: salaried, hourly or gig, self-employed, retiree, student, benefits recipient
+  - businesses: cash-intensive small (café), cash-intensive large (restaurant), retail store, professional services, construction and trades, nonprofit, shell or holding company
+- Modify: `src/redflag_sim/world/core.py`:
+  - `add_customer(..., profile=None)`, validated against the library and the customer type
+  - `World(..., profiles=None)` for the effective set
+  - `apply_normal_model` selection as in the key decisions
+- Modify: `src/redflag_sim/stage_a/prompts/world_api.md`: the closed list of profile IDs with their plain descriptions.
+- Test: `tests/world/test_profiles.py`
 
-  Import/export and money services businesses are deferred to the 3B/4A phases.
-- Create: `src/redflag_sim/world/profiles/synonyms.yaml`, mapping occupations and industries to profiles.
-- Modify: `src/redflag_sim/world/core.py`: `apply_normal_model` uses `resolve` when `rules` is None. It also accepts `profiles=` (the effective set) through `World` construction or an input file.
-- Modify: `src/redflag_sim/world/rules.py`: a month multiplier hook in `RuleContext` for seasonality; draw names unchanged.
-- Modify: `src/redflag_sim/stage_a/prompts/world_api.md`: document profile-driven defaults.
-- Test: `tests/world/test_profiles.py`, `tests/world/test_seasonality.py`
+**Execution note:** Write the invariants test-first.
 
-**Approach:**
-- `WorldInvariantError` if a business resolves to an individual profile, or the reverse, or nothing resolves without the model mapping.
-- Unknown occupations are resolved outside the world core. The app layer runs the typed-decision mapping and passes the result in, so the world core stays deterministic and offline.
-
-**Execution note:** Write the world invariants test-first (see AGENTS.md).
-
-**Patterns to follow:** `world/rules.py` dataclass rules and the `DEFAULT_*` tuples; `world/draws.py` distributions.
+**Patterns to follow:** the `world/rules.py` dataclass rules and the `DEFAULT_*` tuples.
 
 **Test scenarios:**
-- A business with industry "restaurant" resolves to the cash-intensive profile, and its month has card settlements plus frequent cash deposits.
-- A nurse resolves to salaried.
-- A business with no match raises; it never falls back to retail.
-- Seasonality: December multiplier 1.5 gives a higher December total than July for the same seed. Every draw outside the affected rules is unchanged (a named-draw stability test).
-- A size scale doubling scales amounts and not counts (or as the profile defines), deterministically.
-- An explicit `rules=` overrides the profile: the existing examples stay byte-identical (regression on the committed example exports).
-- The same seed gives identical output (a reproducibility test).
+- A restaurant profile's month has card settlements plus frequent cash deposits.
+- An unknown profile ID raises.
+- A business customer given an individual profile raises.
+- A business with neither a profile nor rules raises.
+- An individual with neither keeps the retail default: the committed Stage A example exports and the background worlds rebuild byte-identically.
+- An explicit `rules=` overrides the profile.
+- Same seed gives identical output.
 
-**Verification:** The world test suite plus the new profile tests pass. The committed Stage A examples rebuild identically.
+**Verification:** The world suite and the committed example regression pass.
 
-- [ ] **Unit 5: Profile store, sign-off page and re-checks**
+- [ ] **Unit 5: Profile store, sign-off page, re-checks and run guard**
 
-**Goal:** The user sees, adjusts and signs off normal behavior per profile in plain language. Changes are versioned and re-checked.
+**Goal:** The user sees, adjusts and signs off profiles in plain language. Changes are versioned, re-checked and enforced at run time.
 
-**Requirements:** R58, R59, R61, R19 (extends the institution profile)
+**Requirements:** R58, R59, R61, R19
 
-**Dependencies:** Unit 4
+**Dependencies:** Unit 4; Stage B's `background.py` protocol (Stage B Unit 5), for the profile-driven provider
 
 **Files:**
-- Modify: `src/redflag_sim/app/store.py`: a `profiles` table (id, version, params, signed_off, signed_off_by, signed_off_at, sha, created).
+- Modify: `src/redflag_sim/app/store.py`:
+  - a `profiles` table (id, version, params, state draft|signed_off, signed_off_by, signed_off_at, sha)
+  - a `cards.checked_profile_hash` column via `ADDED_COLUMNS`
 - Modify: `src/redflag_sim/app/service.py`:
-  - `profiles_in_use()`: profiles used by approved cards' examples and background, and later by Stage B runs
-  - `profile_view(id)`: the sentence, a sample month and chart data
-  - `adjust_profile(session, id, control, value)` (draft only)
-  - `sign_off_profile(session, id)`
-  - `effective_profiles()`
-- Modify: `src/redflag_sim/app/jobs.py`: a new kind `profile_recheck`, which runs `background_check` for every approved card on background worlds built from the new profile set.
-- Modify: `src/redflag_sim/app/state.py`: an event `profile_changed_fires` → `needs_attention` from `approved`, with the plain reason stored.
-- Modify: `src/redflag_sim/stage_a/tools.py`: `background_worlds` takes the effective profiles.
-- Create: `src/redflag_sim/app/ui/pages/normal_behavior.py`, with:
-  - a list of profiles in use, each with a status: "using the default" or "signed off on <date>"
-  - a profile view: a sentence, a sample month table and a few charts (amounts by channel, a year of activity)
-  - controls, a refresh button for the sample, and sign-off
-- Test: `tests/app/test_profiles_service.py`, `tests/app/test_normal_behavior_page.py` (AppTest), `tests/app/test_profile_recheck.py`
+  - `profiles_in_use`, `profile_view`, `adjust_profile`, `sign_off_profile`, `effective_profiles`, `effective_profile_hash`
+  - `list_approved_cards` also checks `checked_profile_hash` and refuses while a re-check is pending
+- Modify: `src/redflag_sim/app/jobs.py`: kind `profile_recheck`.
+- Modify: `src/redflag_sim/app/state.py`: event `profile_recheck_failed` → `needs_attention`.
+- Create: `src/redflag_sim/stage_b/background_profiles.py`: a profile-driven `BackgroundProvider`, plugged into Stage B's protocol. Until Stage B Unit 5 lands, put it next to `stage_a/tools.background_worlds`, then move it.
+- Create: `src/redflag_sim/app/ui/pages/normal_behavior.py`
+- Test: `tests/app/test_profiles_service.py`, `tests/app/test_profile_recheck.py`, `tests/app/test_normal_behavior_page.py` (AppTest)
 
 **Approach:**
-- Adjusting creates a draft version, and sign-off freezes it. A signed-off change starts a `profile_recheck` job automatically, with the estimate shown first (it's cheap: no model calls).
-- A detector that now fires on background makes the card `needs_attention`, with the message from the origin: "Your new normal for restaurants looks like this red flag…".
-- The sample month is built by the world core in-process from library code only; no model-written code runs here.
-- Defaults are usable without sign-off (R59). The Stage B report hook reads `effective_profiles()` statuses.
+- **The page:**
+  - lists the profiles in use, each marked "using the default" or "signed off on <date>"
+  - shows the profile sentence, a sample month (built in-process from library code only, so no model-written code runs) and two charts: amounts by channel, and activity over 12 months
+  - has plain controls, refresh and sign-off
+- **Sign-off** freezes the version and starts `profile_recheck` automatically (no model calls).
+- **The re-check:**
+  - reruns the background check for all approved cards
+  - for cards with relative parameters, also reruns the examples and the sweep
+  - writes `checked_profile_hash` on success, or moves the card to `needs_attention` with the plain message, e.g. "Your new normal for restaurants looks like this red flag…"
 
-**Patterns to follow:**
-- `app/service.edit_param`, `approve` for session checks and audit
-- `app/state.transition` as the only state writer
-- `app/ui/pages/meaning.py` for plain controls
-- `app/ui/pages/check.py` for job progress
+**Patterns to follow:** `app/service.edit_param`, `approve`; `app/state.transition`; the `meaning.py` controls; `check.py` job progress.
 
 **Test scenarios:**
 - Adjusting without a session is refused.
-- An adjustment creates draft version 2. Sign-off freezes it, and a further adjustment creates version 3.
-- Sign-off submits exactly one `profile_recheck` job.
-- In a planted case, a restaurant profile's cash raised to structuring-like levels makes the structuring card's background check fire. The card goes to `needs_attention` through `app.state`, with the plain message.
-- In a harmless change, approved cards stay approved.
-- The page never shows rule class names or YAML keys (AppTest text scan).
-- A profile not in use isn't listed.
-- The audit records who signed off which version, and when.
+- A draft followed by sign-off freezes; a later edit creates a new version.
+- Sign-off submits one re-check job.
+- A planted case: raising restaurant cash to structuring-like levels makes the structuring card `needs_attention`.
+- A harmless change keeps cards approved and updates their hash.
+- The run guard refuses while a re-check is pending, and refuses a card with a stale hash.
+- A relative-parameter card's re-check reruns its examples and sweep (call recorded).
+- The page shows no rule class names or YAML keys.
+- The audit records sign-offs.
 
-**Verification:** The AppTest and service tests pass. A manual walk-through takes about 15 minutes or less for 3 profiles.
+**Verification:** The service, job and AppTest suites pass. A walk-through of 3 profiles takes about 15 minutes or less.
 
-- [ ] **Unit 6: Profile-relative card parameters**
+- [ ] **Unit 6: Observable baselines and relative parameters**
 
-**Goal:** Cards can say "3–5× the customer's usual monthly cash", and the oracle and sweep evaluate that against each customer's profile.
+**Goal:** Cards can say "3–5× the customer's usual monthly cash", against a baseline the detector can see.
 
-**Requirements:** R60
+**Requirements:** R60, R17 (simulatable only with exported fields)
 
-**Dependencies:** Units 4–5
+**Dependencies:** Units 4–5; Unit 7 (`kyc_attributes`) for attribute-relative parameters
 
 **Files:**
-- Modify: `src/redflag_sim/cards/schema.py`: `Param.relative_to` (a `profile.<key>` reference) with `unit: ratio`, plus validation.
-- Modify: `src/redflag_sim/world/measure.py`: a ratio stat (realized amount over the profile's expected value for that customer and window).
-- Modify: `src/redflag_sim/stage_a/oracle.py` and `sweep.py`: evaluate ratios, and sweep ratio values instead of absolute amounts.
-- Modify: `src/redflag_sim/cards/render.py`: plain sentences such as "about 3 to 5 times their usual monthly cash".
-- Modify: `src/redflag_sim/stage_a/examples.py`: realized settings include the ratio, and the profile set is passed to example builds.
-- Test: `tests/stage_a/test_relative_params.py`, `tests/world/test_measure_ratio.py`
+- Modify: `src/redflag_sim/cards/schema.py`: `Param.relative_to`, which must be an exported column, a `kyc_attributes` key or a named baseline stat; `unit: ratio`; validation.
+- Modify: `src/redflag_sim/world/measure.py`:
+  - `measure_rows` accepts a baseline row set
+  - baseline stats: monthly sum, mean and count by code over a phase
+- Modify: `src/redflag_sim/world/core.py`: `World.baseline(customer, stat, phase)`. It is deterministic, and computed from the customer's generated non-evidence postings, exactly as the oracle will compute it from the exported rows.
+- Modify: `src/redflag_sim/stage_a/oracle.py`, `sweep.py`: evaluate ratios against the observable baseline, and sweep ratio values.
+- Modify: `src/redflag_sim/cards/render.py`: plain ratio sentences.
+- Modify: `src/redflag_sim/stage_a/prompts/world_api.md`: document `world.baseline`.
+- Test: `tests/stage_a/test_relative_params.py`, `tests/world/test_baseline.py`
 
-**Approach:**
-- The profile's expected value comes from the same profile parameters used to generate history. It's computed deterministically, not measured from the noisy history, so the oracle is exact.
-- Document the semantics as universal over the window's qualifying postings, per the sweep learning.
+**Approach:** The baseline phase comes from the card's timeframe phases (R41). Pin the semantics as universal over the phase's non-evidence rows of the named code.
 
-**Execution note:** Implement test-first, including a planted mistake: a detector that uses an absolute threshold instead of a ratio must be caught by the sweep under a second profile.
+**Execution note:** Implement test-first, including planted mistakes:
+- a detector with an absolute threshold must fail the sweep under a second profile
+- an intervention sized from hidden profile parameters (not `world.baseline`) must produce an oracle mismatch the tests catch
 
 **Test scenarios:**
-- Under two signed-off profiles (small café vs. large restaurant), the same card's positive realizes different absolute amounts, and both get the oracle verdict "fire".
-- A detector hard-coded to "> $20,000" passes under one profile and fails the sweep under the other.
-- The render produces a plain ratio sentence.
-- An invalid `relative_to` reference is a card error.
+- `world.baseline` equals the oracle's baseline computed from the exported CSVs, exactly, on a fixture.
+- Under café and restaurant profiles, the same 2A card's positive realizes different amounts, and the oracle says fire for both.
+- A `relative_to` naming a non-exported field is a card error.
+- The ratio renders as a plain sentence.
 
-**Verification:** This meets the success criterion that episodes from one card under two profiles both pass and follow each profile.
+**Verification:** This meets the two-profile success criterion. The oracle and a correct detector agree at ratio boundaries.
 
-### Phase 3: Data and types 2A and 3A
+### Phase 3: Type 2A
 
-- [ ] **Unit 7: `parties` and `kyc_attributes` tables, plus background households**
+- [ ] **Unit 7: `kyc_attributes` table**
 
-**Goal:** The observable data needed for 2A and 3A, populated for every customer, with realistic sharing in the background.
+**Goal:** Persona attributes in the observable data, for every customer.
 
-**Requirements:** R42, R44, R45
+**Requirements:** R42, R44
 
 **Dependencies:** Unit 4
 
 **Files:**
-- Modify: `src/redflag_sim/world/core.py`:
-  - a `Party` record: address line, city, state, postal code, phone, email
-  - `kyc` attributes per customer: a fixed key vocabulary, with values and effective dates
-  - `add_customer(..., party=None, kyc=None)`: the defaults are drawn from the profile and named draws
-  - an explicit `share_party(customers, fields)` helper for interventions
-- Modify: `src/redflag_sim/world/export.py`: `COLUMNS` and `DUCKDB_TYPES` for `parties` and `kyc_attributes`; the leak scan covers them; the fixed attribute vocabulary is validated at export.
-- Modify: `src/redflag_sim/cards/schema.py`: `required_fields` validation sees the new tables. No change needed beyond importing `COLUMNS`; verify.
-- Modify: `src/redflag_sim/stage_a/tools.py` / `stage_b/background.py` (whichever exists when this lands): household, apartment-building and shared-commercial-address sharing in the background.
-- Modify: `src/redflag_sim/stage_a/prompts/world_api.md`: document parties, KYC and `share_party`.
-- Test: `tests/world/test_parties.py`, `tests/world/test_export_contract.py` (extend), `tests/world/test_background_sharing.py`
+- Modify: `src/redflag_sim/world/core.py`: KYC attributes per customer (fixed vocabulary, value, effective date), defaulted from the profile with named draws, and overridable in `add_customer`.
+- Modify: `src/redflag_sim/world/export.py`: `COLUMNS` and `DUCKDB_TYPES` for `kyc_attributes`, vocabulary validation and the leak scan.
+- Modify: `src/redflag_sim/stage_a/prompts/world_api.md`
+- Test: `tests/world/test_kyc_attributes.py`; extend `tests/world/test_export_contract.py`
 
-**Approach:**
-- The KYC vocabulary for this phase is `annual_income`, `employer_type`, `business_type`, `employee_count` and `expected_cash_share`. Values come from the profile.
-- The phone and email formats are realistic but obviously synthetic (reserved ranges, example domains).
-- IDs stay opaque; party rows key on `customer_id`.
-
-**Execution note:** Write the invariants and the leak scan test-first.
+**Execution note:** Write the invariants and the leak test first.
 
 **Test scenarios:**
-- Every customer has exactly one party row and the KYC keys for its profile type.
-- A business doesn't get `annual_income`, and an individual doesn't get `employee_count`.
-- A KYC key outside the vocabulary is refused at export.
-- An evidence tag placed in a party field is refused.
-- Background: households share addresses (2–4 people), and no phone is shared by more than a household.
-- The same seed gives identical parties.
-- The column contract test is updated, and DuckDB loads the new tables with the right types.
+- Every customer has its profile type's keys.
+- Businesses have no `annual_income`, and individuals have no `employee_count`.
+- An unknown key is refused at export.
+- A tag in a value is refused.
+- Same seed gives identical rows.
+- DuckDB loads the table with the right types.
+- Customers without a profile get the minimal default keys, and their existing tables are unchanged.
 
-**Verification:** The export contract and leak tests pass. The new tables appear in a fixture world's `observable/`.
+**Verification:** The contract and leak tests pass.
 
-- [ ] **Unit 8: 2A and 3A playbooks, questions and scenario displays**
+- [ ] **Unit 8: 2A playbook, questions and before/after display; 1A questions**
 
-**Goal:** Type-specific intake questions and approval displays for 1A, 2A and 3A.
+**Goal:** Type-specific intake questions and approval displays for 1A and 2A.
 
 **Requirements:** R53, R54, R41
 
-**Dependencies:** Units 3, 5, 7
+**Dependencies:** Units 3, 5, 6, 7
 
 **Files:**
-- Create: `src/redflag_sim/playbooks/2A/…` and `src/redflag_sim/playbooks/3A/…` (playbook.yaml plus fragments).
-- Modify: `src/redflag_sim/playbooks/1A/playbook.yaml`: question templates and the display kind `table`.
-- Create: `src/redflag_sim/app/ui/displays.py`, with three renderers:
-  - `table`: today's transaction table
-  - `before_after`: the customer's baseline vs. the window, as a monthly chart plus a short sentence
-  - `shares`: a "who shares what" table, with people as rows and shared address, phone or email as columns, highlighted
-- Modify: `src/redflag_sim/stage_a/scenarios.py`: scenarios carry the display kind and the data the renderer needs, computed from the observable tables only.
-- Modify: `src/redflag_sim/app/ui/pages/meaning.py`, `behavior.py`, `approve.py`: render the playbook questions as plain inputs mapped to card parameters or profile picks, and use the display for each scenario. The primary display comes first.
-- Test: `tests/playbooks/test_questions.py`, `tests/app/test_displays.py` (AppTest), `tests/stage_a/test_scenarios.py` (extend)
+- Create: `src/redflag_sim/playbooks/2A/` (playbook plus fragments; display `before_after`).
+- Modify: `src/redflag_sim/playbooks/1A/playbook.yaml`: questions; display `table`.
+- Create: `src/redflag_sim/app/ui/displays.py`: `table` and `before_after`. `before_after` shows monthly totals with the baseline phase and the window marked, plus a sentence.
+- Modify: `src/redflag_sim/stage_a/scenarios.py`: scenarios carry the display kind and data from observable tables only.
+- Modify: `src/redflag_sim/app/ui/pages/meaning.py`, `behavior.py`, `approve.py`: render playbook questions mapped to card parameters or profile picks via `edit_param`, and render the scenario displays.
+- Test: `tests/playbooks/test_questions.py`, `tests/app/test_displays.py`; extend `tests/stage_a/test_scenarios.py`
 
 **Approach:**
-- **Questions:**
-  - **1A:** amount band, time window, channels.
-  - **2A:** who the customer is (occupation or business type and size, picked from profiles), what's normal for them (a link to that profile's sign-off), and how big the change is (a ratio, Unit 6).
-  - **3A:** what is shared (address, phone, email), and how many people.
-- Questions are about behavior and never about thresholds (R20).
-- Answers map to card parameters through the existing `edit_param` path, so versioning and audit stay as they are.
+- **1A asks:** amount band, window, channels.
+- **2A asks:**
+  - who the customer is: a profile pick, in plain words
+  - what's normal for them: a link to that profile's sign-off
+  - how big the change is: a ratio
+- Questions are about behavior, never about thresholds (R20).
 
 **Test scenarios:**
-- A 2A card's meaning page asks the three 2A questions, and the answers change the card parameters and version.
-- A card tagged [1A, 3A] shows the 1A and 3A questions without duplicates.
-- A 3A scenario renders a shares table with the shared phone highlighted.
+- A 2A card's meaning page asks the 2A questions, and the answers change its parameters and version.
+- A card tagged [1A, 2A] shows deduplicated questions.
 - A 2A scenario renders before/after, with the window marked.
-- An AppTest text scan finds no tag codes, "type" plus digits, or "Jev" on any page.
+- A page text scan finds no tag codes, "type" plus a digit, or "Jev".
 
-**Verification:** AppTests pass, and a manual walk-through by a non-technical tester covers one card per type.
+**Verification:** AppTests pass, and a non-technical walk-through covers one card each for 1A and 2A.
 
-- [ ] **Unit 9: Prototype cards for 2A and 3A through Stage A**
+- [ ] **Unit 9: 2A prototype card through Stage A; 1A card re-tagged**
 
-**Goal:** Prove the full path on real red flags: intake, routing, playbooks, profiles, Stage A and approval.
+**Goal:** Prove the full path on a real 2A red flag.
 
-**Requirements:** the success criteria for 1A, 2A and 3A; R40
+**Requirements:** the success criteria; R40
 
 **Dependencies:** Units 1–8
 
 **Files:**
-- Create: `cards/rf_activity_inconsistent_with_occupation/` (2A) and `cards/rf_shared_contact_currency/` (3A), via the app; committed after approval.
-- Modify: `cards/rf_cash_structuring/card.yaml`: add tags [1A] and playbook versions (a re-approval through the app, since this is a card edit).
-- Test: `tests/cards/test_prototype_cards.py` (static checks: required fields exist, tags present)
+- Create: `cards/rf_activity_inconsistent_with_occupation/` (via the app; committed after approval).
+- Modify: `cards/rf_cash_structuring/card.yaml`: tags [1A] and playbook versions, through a re-approval in the app.
+- Test: `tests/cards/test_prototype_cards.py` (static checks)
 
-**Approach:** These are live runs, opt-in and approved by the user. Record the results and any surprises in the plan's results section, and in `docs/solutions/` via `/ce:compound`.
+**Approach:** Live, opt-in and user-approved. Record the results here and use `/ce:compound` for surprises.
 
-**Test scenarios:**
-- Both new cards load, list only exported fields and carry tags and playbook versions.
-- Stage A passes, including the background check against profile-driven households.
+**Test scenarios:** Both cards load, list only exported fields, and carry tags, playbook versions and a checked profile hash.
 
-**Verification:** Both cards reach `approved` in the app. The 2A card also passes under two different signed-off profiles (Unit 6's criterion).
+**Verification:** The 2A card is approved, and it passes under two signed-off profiles.
 
 ## Phased delivery
 
-- **Phase 1 (Units 1–3):** routing and playbooks. Independent of Stage B; can run in parallel with Stage B Units 1–5.
-- **Phase 2 (Units 4–6):** profiles. Touches the world core and the oracle. Land Unit 4 before Stage B Unit 6 (background provider), so Stage B can use profile-driven backgrounds directly.
-- **Phase 3 (Units 7–9):** data and types 2A and 3A.
-- **Later phases (separate plans), one per group:**
-  1. **1B/1C/1D:** party detail columns on transactions (R43), `cash_detail`, instrument codes.
-  2. **2B/2C:** peer populations in Stage B's background, assumed-persona KYC attributes.
-  3. **3B/3C:** a `relationships` table, entity types, ownership display (flow diagram).
-  4. **4A/4B:** the jurisdiction list (resolve its source and refresh), activity location columns.
-  5. **5A/5B:** long histories and performance (R49), seasonality-aware detectors.
-  6. **6:** the `events` table (R46) and a timeline display.
-  7. **7:** the synthetic watchlist plus opt-in real-list matching (R47–R48).
+- **Phase 1 (Units 1–3):** independent of Stage B, so it runs in parallel with Stage B Units 1–4.
+- **Phase 2 (Units 4–6):** Unit 4 can land any time. Unit 5's profile-driven background plugs into Stage B Unit 5's protocol, so land Stage B Unit 5 first, or start the provider next to Stage A and move it.
+- **Phase 3 (Units 7–9):** type 2A.
+- **Later phases (separate plans):**
+  1. **3A**, after Stage B's combine exists:
+     - the `parties` table (always exported)
+     - household, apartment and shared-address background realism
+     - the "who shares what" display
+     - its prototype card
+
+     Its detectors are only meaningful on combined data with background.
+  2. **1B/1C/1D:** the R43 party columns, `cash_detail`, instrument codes.
+  3. **2B/2C:** peer populations (via Stage B background) and assumed-persona KYC keys.
+  4. **3B/3C:** `relationships`, entity types, a flow or ownership display.
+  5. **4A/4B:** the jurisdiction list (source and refresh), activity location columns.
+  6. **5A/5B:** long histories and performance (R49); seasonality multipliers, applied after the draw.
+  7. **6:** the `events` table (R46) and a timeline display.
+  8. **7:** the synthetic watchlist plus opt-in real-list matching (R47–R48).
 
 ## System-wide impact
 
 - **Interaction graph:**
-  - The world core now picks behavior by default, which touches every script that omits `rules=`. Stage A examples pass `rules=` explicitly, so they're unaffected; the regression test proves it.
-  - The background check now depends on the effective profiles.
-  - Card state can change from a profile change, via `app.state` only.
+  - `add_customer(profile=…)` and the business-without-rules error touch every world builder. Existing builders pass `rules=`, and the regression test proves outputs are unchanged.
+  - Profile changes flow through re-check → `app.state` → the run guard.
 - **Error propagation:**
-  - Jev failures degrade to the model router silently for the user, and are visible in the audit.
-  - Profile resolution failures are world errors, and surface in example reports.
+  - Jev failures fall back silently for the user, and are visible in the audit.
+  - Profile errors are world errors that surface in example reports.
 - **State lifecycle risks:**
-  - Profile versions and card versions must both be recorded. A run or card referencing a deleted profile version must still be reproducible, so versions are immutable rows and are never deleted while referenced.
+  - Profile versions are immutable rows, never deleted while a card or run references them.
+  - Cards store `checked_profile_hash`.
 - **API surface parity:**
-  - The developer CLI (`intake`, `stage-a`) must accept a profile set file, so it can reproduce app runs.
-  - The Stage B generator consumes the same playbook fragments and profiles.
+  - The developer CLI (`intake`, `stage-a`, `run`) accepts a profile-set file.
+  - The Stage B generator gets the closed profile list and its generator fragments.
 - **Integration coverage:**
-  - profile change → re-check job → card state
+  - profile change → re-check → card state → run guard
   - routing → playbook → questions → card parameters
 
-  Both cross several layers. Cover them with service-level tests using real SQLite and the fake models.
+  Both get service-level tests with real SQLite and fake models.
 
 ## Risks and dependencies
 
-- **Jev access and API stability.** It's early access, and the sources disagree on model IDs. Mitigations: the fallback router, a transport switchable by config, and the evaluation harness as the gate before relying on its probabilities for exclusion.
-- **Third-party data egress.** Only public red flag text is sent to Jev. The tests assert the payload contents.
-- **Profile realism.** Default profiles are generic until users adjust them. The R59 report status makes this visible; the profile walk-through validates the controls.
-- **World core changes ripple.** Profile defaults and the new tables affect Stage A, Stage B and the exports. Mitigations: the regression test on committed example exports, the export contract test, and landing Unit 4 before Stage B's background unit.
-- **Plan ordering with Stage B.** Both touch `world/export.py` and the background provider. Coordinate by landing the type coverage Unit 4 and Unit 7 data model changes through small PRs, with the contract test as the guard.
+- **Jev early access and disputed IDs.** It's gated behind the evaluation and fallback, and isn't needed for any user.
+- **Third-party egress.** Only public red flag text is sent; the tests assert the payload.
+- **Profile realism before sign-off.** The R59 report status keeps uncalibrated defaults visible.
+- **Shared files with Stage B.** `world/export.py` (Unit 7) and the background provider overlap. Stage B owns the provider protocol; the export contract test guards `COLUMNS`. Land them as small PRs.
 
 ## Documentation and operational notes
 
 - `docs/architecture.md`:
-  - the routing section (Jev, fallback, typed questions)
+  - routing evaluation and backend choice
   - playbooks
-  - profiles and sign-off
-  - the observable contract (`parties`, `kyc_attributes`)
-  - isolation rules for fragments
-- `docs/user_guide.md`: "Normal behavior" (what the page is for and why sign-off matters), the new questions on the meaning page.
-- `.env.example`: `JEV_API_KEY`.
-- `/ce:compound` after the first routing evaluation, and after the first profile re-check that flags a card.
+  - profiles, sign-off and re-checks
+  - observable baselines and relative parameters
+  - `kyc_attributes`
+  - fragment isolation
+  - the reproducibility record
+- `docs/user_guide.md`: the Normal behavior page; the new questions.
+- `.env.example`: `JEV_API_KEY`, optional.
+- `/ce:compound` after the routing evaluation and after the first re-check that flags a card.
+
+## Review changes (2026-11-12, Fable Advisor)
+
+All 12 of the advisor's findings on the two plans were judged material; the type coverage ones are incorporated here:
+
+- **Finding 9:** relative parameters now reference only observable baselines, using `world.baseline` and baseline-aware `measure_rows`.
+- **Finding 10:** profile changes also rerun the examples and sweep for relative cards; cards store the checked profile hash; the run guard enforces it and blocks while a re-check is pending.
+- **Finding 11:** an explicit, closed `profile=`; no synonym or model mapping; legacy defaults unchanged; reproducibility includes the package version and profile-set hash; future multipliers are applied after the draw, with stable count selection.
+- **Finding 12:**
+  - The evaluation comes before Jev, and Jev becomes the default only if it wins.
+  - 3A moves to the first later phase, after Stage B's combine.
+  - Seasonality and size multipliers and the synonym mapping are cut from v1.
+  - Stage B owns the background provider protocol.
 
 ## Sources and references
 
@@ -594,4 +597,4 @@ flowchart LR
 - **Taxonomy:** the user's research vault, `Red_flag_types.md`; summarized in the origin and in `intake/prompts/route.md`
 - **Predecessor plan:** [docs/plans/2026-11-09-001-feat-guided-card-approval-local-app-plan.md](2026-11-09-001-feat-guided-card-approval-local-app-plan.md)
 - **Companion plan:** [docs/plans/2026-11-11-001-feat-stage-b-episode-generator-plan.md](2026-11-11-001-feat-stage-b-episode-generator-plan.md)
-- **External docs:** [OpenRouter: What is Jev](https://openrouter.ai/blog/insights/what-is-jev/), [Flavio Copes: typed decisions with Jev](https://flaviocopes.com/jev/), [DataCamp: System One models](https://www.datacamp.com/blog/system-one-models-jev), [arXiv 2609.28940](https://arxiv.org/pdf/2609.28940)
+- **External:** [OpenRouter: What is Jev](https://openrouter.ai/blog/insights/what-is-jev/), [Flavio Copes: typed decisions with Jev](https://flaviocopes.com/jev/), [DataCamp: System One models](https://www.datacamp.com/blog/system-one-models-jev), [arXiv 2609.28940](https://arxiv.org/pdf/2609.28940)

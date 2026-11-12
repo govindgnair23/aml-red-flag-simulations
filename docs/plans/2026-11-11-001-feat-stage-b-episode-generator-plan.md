@@ -3,6 +3,7 @@ title: "feat: Stage B episode generator, run bundle and scoring"
 type: feat
 status: active
 date: 2026-11-11
+revised: 2026-11-12
 origin: docs/brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md
 ---
 
@@ -10,20 +11,22 @@ origin: docs/brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md
 
 ## Overview
 
-Stage A produces approved red flag cards with frozen detectors. Stage B turns them into the actual test data. For a run such as "10 episodes covering these 4 red flags", it does the following:
+Stage A produces approved red flag cards with frozen detectors. Stage B turns them into the actual test data. For a run such as "10 episodes covering these 4 red flags", it:
 
-1. Plans which red flags, combinations and variation settings each episode gets.
+1. Plans the slots: which red flags, which variation settings and which dates in the run period each episode gets. Every setting vector is checked as feasible first.
 2. Has a generator agent write one episode script per slot against the world core.
-3. Runs every approved detector on every episode, and repairs or quarantines failures.
-4. Merges the accepted episodes into one dataset for the transaction monitoring system (TMS), plus per-episode folders for AI investigators.
+3. Runs every approved detector on every episode after the agent's turn ends, then repairs, quarantines or masks.
+4. Combines the accepted episodes and background customers into one dataset for the transaction monitoring system (TMS), plus per-episode folders for AI investigators.
 5. Writes the answer key and a coverage report.
 6. Scores TMS alerts or investigator answers against the key.
 
 All of this is driven from the local app, as a background job.
 
+*Revised 2026-11-12 after the Fable Advisor's design review; see "Review changes" at the end.*
+
 ## Problem frame
 
-The system's purpose is labeled episodes that verifiably contain known red flags (see origin). Stage A only produces small, clear-cut examples whose job is to pin down a card's meaning and validate its detector. Nothing yet produces realistic, varied, multi-flag episodes with prior history, which is what an institution loads into its TMS and what an investigator is scored on.
+The system's purpose is labeled episodes that verifiably contain known red flags (see origin). Stage A only produces small, clear-cut examples that pin down a card's meaning and validate its detector. Nothing yet produces realistic, varied, multi-flag episodes with prior history, which is what an institution loads into its TMS and what an investigator is scored on.
 
 ## Requirements trace
 
@@ -31,135 +34,148 @@ From the origin doc:
 
 - **R6:** approved cards plus N episodes give N varied episodes, with 1–3 targeted red flags each, across several customers and accounts.
 - **R7:** a generator agent writes one script per episode: customers, accounts and opening balances, prior history, red flag activity.
-- **R8:** the world core's invariants hold. They are already enforced.
+- **R8:** world core invariants, already enforced.
 - **R9:** every approved detector runs on every episode. Intended detectors fire on the tagged evidence; unintended ones stay silent. Failures get bounded repair.
-- **R10:** episodes are spread across each card's variation dimensions.
-- **R11:** each episode is reproducible from its script plus its seed.
+- **R10:** spread across variation dimensions.
+- **R11:** reproducibility. Restated here as script + seed + package version + profile-set hash (see the key decisions).
 - **R12–R13:** observable CSVs without labels; a separate answer key.
-- **R14:** TMS scoring gives recall per red flag and per variation dimension.
-- **R15:** investigator scoring gives precision, recall and F1 per episode, plus evidence overlap.
-- **R22:** compatible pairs and triples are proposed with a rationale and a probability.
+- **R14:** TMS recall per red flag and per variation dimension.
+- **R15:** investigator precision, recall and F1, plus evidence overlap.
 - **R23:** a deterministic coverage allocator, with relaxations reported.
-- **R25:** interventions are combined, and conflicts are caught before generation.
+- **R25:** combined interventions, with conflicts caught.
 - **R26:** named draws.
 - **R27, R35:** runs are started from the app, with an estimate first.
+- **R22, compatibility proposals:** deferred (see Scope boundaries).
 
 Success criteria carried forward:
 
 - A run of 10 episodes across 4 red flags gives only accepted episodes.
-- Every label in the answer key is backed by a detector hit on tagged evidence, and there are no unintended hits.
-- The coverage plan meets its constraints when that's possible: each flag at least k times, at least 2 multi-flag episodes. Otherwise it names the constraint it relaxed.
-- An institution can load the CSVs without seeing labels and get recall per flag back.
+- Every label in the answer key is backed by a detector hit that covers the tagged evidence, and there are no unintended hits.
+- The coverage plan meets its constraints (each flag at least k times, at least 2 multi-flag episodes) or names what it relaxed.
+- The CSVs load without labels, and per-flag recall comes back.
 
 From `docs/brainstorms/2026-11-10-red-flag-type-coverage-requirements.md`:
 
-- **R45:** background population. This plan adds the hook and a simple default; profile-driven backgrounds come with the type coverage plan.
-- **R59:** the run report states which normal behavior profiles were used and whether each was signed off.
+- **R45:** this plan owns the background provider protocol (see the key decisions). Profile-driven populations plug in from the type coverage plan.
+- **R59:** the run report states profile status.
 
 ## Scope boundaries
 
-- **No TMS false-positive measurement.** Background customers exist to make the data realistic and to check that detectors stay silent; they don't measure TMS precision (see origin).
+- **No TMS false-positive measurement.** Background customers make the data realistic and check detector silence; they don't measure precision.
 - **Not adversarial.** The generator never sees the institution's TMS output.
-- **The extra tables come from the type coverage plan** (2026-11-11-002): no parties, relationships, events or watchlists here. Stage B exports whatever the world core supports at the time; the bundle and the data dictionary are generated from `export.COLUMNS`, not hard-coded.
-- **No documents or artifacts (R38).** Training-use variants (R39) are out of scope too. The bundle has a manifest version, so a later format change is additive. *Assumption:* the origin's "brainstorm R38/R39 before Stage B fixes its output format" is satisfied by keeping the format versioned and extensible, not by blocking on those brainstorms.
-- **SQL detectors only,** as in Stage A (see `docs/solutions/security-issues/sandbox-import-guard-not-a-boundary-2026-10-03.md`).
-- **No Jev in this plan.** Compatibility uses the same swappable typed-decision pattern as triage. Jev arrives with the type coverage plan.
+- **The extra tables come from the type coverage plan** (2026-11-11-002). The bundle and data dictionary are generated from `export.COLUMNS`, not hard-coded.
+- **No documents (R38) and no training variants (R39).** The bundle carries a format version, so later additions are additive. *Assumption:* the origin's "brainstorm R38/R39 before Stage B fixes its output format" is satisfied by that versioning, not by blocking.
+- **SQL detectors only,** as in Stage A.
+- **Cut from v1, after review:**
+  - **The model-written compatibility proposer (R22).** With 2–4 approved cards, the allocator pairs everything that passes `check_conflicts`. Add the proposer when there are enough cards for selection to matter.
+  - **Incidental labels.** These are replaced by masking (see the key decisions).
+  - **ID remapping and week-shifting at merge.** Dates are allocated up front instead.
+  - **Automatic re-planning of failed slots.** The run is reported short.
+  - **`report.html`.** Markdown only.
+  - **TMS scenario-column mapping.**
 
 ## Context and research
 
 ### Relevant code and patterns
 
-This plan builds on branch `feat/local-app-guided-approval` (Plan 2026-11-09-001), which must be merged first.
+Plan 2026-11-09-001 is merged on master (`795e5e2`).
 
 - **World core** (`src/redflag_sim/world/`):
   - `World.add_customer`, `open_account`, `apply_normal_model`, `intervene(..., evidence=<flag_id>)` and `transfer`
   - `interventions.check_conflicts`
-  - `export.export`, which writes `observable/` and `answer/evidence.csv`, and refuses to write tags into observable values
+  - `export.export`: `observable/` plus `answer/evidence.csv`, refusing tags in observable values
   - named draws in `world/draws.py`
-- **Example scripts:**
-  - `cards/*/examples/*.py` define `build(settings=None) -> World` with `SEED`. Episode scripts use the same shape.
-  - `stage_a/examples.py` runs them through `run_example` in the sandbox. `realized_settings`, `settings_mismatches` and `world/measure.py` compute variation settings from a flag's evidence rows.
-- **Card oracle and sweep:**
-  - `stage_a/oracle.expected_verdict(card, realized)` gives the expected verdict from approved card parameters. It is the third party in acceptance (see the key decisions below).
-  - `stage_a/sweep.py` shows how verdicts are compared.
-- **Detectors and checks:**
-  - `detect/runner.run_detector` loads `observable/` only and returns `DetectorResult` with `Hit`s carrying `txn_ids`, `account_ids` and `customer_ids`.
-  - `stage_a/checks.py` has `background_check` and `overcitation_check`. `stage_a/tools.background_worlds` builds simple retail and small-business background worlds.
+  - branches are drawn per world today, so this plan adds a run-level branch seed
+- **Examples:**
+  - `cards/*/examples/*.py` use `build(settings=None) -> World` plus `SEED`. Episode scripts use the same shape.
+  - `stage_a/examples.run_example` runs them sandboxed.
+  - `realized_settings`, `settings_mismatches` and `world/measure.py` (`measure`, `measure_rows`) measure them.
+- **Oracle:**
+  - `stage_a/oracle.expected_verdict(card, realized)` gives a `Verdict` with `failing`, `undefined`, `ambiguous` and `indeterminate`.
+  - It only checks parameters linked to a measured dimension. Conditions without parameters (structuring c1, funnel c1 "out of area", "same customer" grouping) are not checked. That limit shapes the acceptance rule below.
+- **Checks:** `stage_a/checks.overcitation_check` and `likely_mishandled`. Stage A requires a detector's hits to cover every evidence transaction, and Stage B adopts the same coverage rule.
+- **Detectors:** `detect/runner.run_detector` loads `observable/` only and returns `Hit`s with `txn_ids`, `account_ids` and `customer_ids`.
+- **Background:** `stage_a/tools.background_worlds`. After this plan it becomes a caller of `stage_b/background.py`.
 - **Agent harness:**
-  - `stage_a/backends.py` (`AuthorBackend`, `make_backend`, `DeepAgentsBackend`, `CodexBackend`) and `stage_a/authors.py`, which handles workspace preparation, feedback messages, tool commands and `_remove_stray_files`.
-  - Prompts live in `stage_a/prompts/*.md`.
-- **Typed decision pattern:** `intake/routing.py` (`TriageRouter` protocol, `ModelRouter` with JSON validation and one retry, `Routing` with probabilities).
+  - `stage_a/backends.py`: `AuthorBackend`, `DeepAgentsBackend` and `CodexBackend`. Codex tools are shell commands the agent runs inside its own sandbox, so anything a tool can read, the agent can read.
+  - `stage_a/authors.py`: workspace preparation, feedback, `_remove_stray_files`.
 - **App:**
-  - `app/service.py`: `Service`, `Session` checks, and `list_approved_cards()` as the run guard (approved version plus detector hash).
-  - `app/jobs.py`: kinds, worker, `progress`, `finish` with usage.
-  - `app/store.py`: SQLite schema with `ADDED_COLUMNS` for upgrades.
-  - `app/estimate.py`, `app/ui/pages/*`.
-  - The architecture doc's Local app section.
+  - `app/service.list_approved_cards()`: the run guard (approved version plus detector hash)
+  - `app/jobs.py`, `app/store.py` (`SCHEMA`, `ADDED_COLUMNS`), `app/estimate.py`
+  - the pages in `app/ui/pages/`
 
 ### Institutional learnings
 
-- **`local-app-state-ownership-and-worker-recovery-2026-11-10`:** each piece of state has exactly one writer, which writes it last. Test crash paths with real processes. Run the suite once under `REDFLAG_SIM_SANDBOX=guard`. A run's status, its files and its DB rows need a declared owner.
+- **`local-app-state-ownership-and-worker-recovery-2026-11-10`:** one writer per piece of state, written last. Test crash paths with real processes.
 - **`deep-agents-openai-stage-a-gotchas-2026-10-03`:**
-  - Deep Agents' `write_file` doesn't overwrite, and there is no delete, so artifact hygiene needs `_remove_stray_files`.
-  - Offline agent tests use a `ScriptedModel` and assert what the agent *receives*.
-- **`named-draw-world-and-near-miss-edge-cases-2026-10-03`:**
-  - Mutation-test the core filters.
-  - Assert that sets are non-empty.
-  - Test calendar edges.
+  - no-overwrite `write_file`, and no delete
+  - offline `ScriptedModel` tests asserting what the agent receives
+- **`named-draw-world-and-near-miss-edge-cases-2026-10-03`:** calendar edges, and non-empty set assertions.
 - **`variant-sweep-oracle-span-and-semantics-2026-11-09`:**
-  - Span measures vs. qualifying subsets, and calendar vs. rolling windows.
-  - The funnel card's c4 counts *all* debits, so ordinary debits can push a boundary episode over. Expect this in acceptance and route it to quarantine, not to repair.
-- **`sandbox-import-guard-not-a-boundary-2026-10-03`:** detectors run in a root that holds only `inputs/` copies, and an episode's answer key is never in a path a sandboxed process can read.
+  - existential vs. universal measures
+  - the funnel c4 "all debits" caveat
+- **`sandbox-import-guard-not-a-boundary-2026-10-03`:** detectors run in a root with only `inputs/` copies, and answer keys stay unreadable to sandboxed code.
 
 ## Key technical decisions
 
-- **Three-party acceptance: the card's oracle, the detector and the generator's tags must agree.** For each targeted flag in an episode:
-  - The realized settings, measured on that flag's evidence rows, must make `expected_verdict` say "fire".
-  - The detector must have a hit whose cited transactions overlap the flag's tagged evidence.
-  - The realized settings must match the slot's requested settings, within the existing tolerances.
+- **The generator never queries detectors.** Its one tool, `run_episode`, does build, invariants, per-flag measurement and the card oracle. On every backend it has no access to any `detector.*` file. Detectors run in the pipeline only after the agent's turn ends. Their outcome arrives as the next attempt's message, in fixed card-language wording. So detector feedback is at most 3 coarse signals per slot, which avoids hill-climbing on the detector and closes the Codex read path.
+- **Acceptance requires agreement on evidence, not just a trigger.** For each targeted flag in an episode:
+  1. **Tags are complete:** the slot's flags are all tagged, and no other flag is.
+  2. **The settings match:** realized settings, measured on the tagged rows, match the requested ones within the existing tolerances.
+  3. **The settings are clean:** for count, amount and span measures with a code filter, re-measuring over *all* rows on the evidence accounts inside the window gives the same value as the tag-based measure. Untagged activity of the same kind inside the window would otherwise mislabel the stratum. The funnel all-debits ratio is exempt, because the card itself counts ordinary debits; both values are recorded.
+  4. **The oracle agrees twice:** `expected_verdict` says fire on the tagged rows *and* on the detector-cited rows.
+  5. **The detector covers the evidence:** the intended detector's hits cover every tagged evidence transaction, as in Stage A, within the existing over-citation limit.
+  6. **No other detector fires,** including on history and background.
 
-  Rationale: the generator can't see detector code, so its feedback has to come from the card.
-- **Repair only what the generator can fix; quarantine disagreements.**
-  - *Generator problems* go back to it as feedback, at most 3 attempts per slot: a world invariant error, a settings mismatch, a card condition the oracle says isn't met, or an unintended detector firing.
-  - *Oracle–detector disagreements* (the oracle says fire, the detector is silent, or the reverse) quarantine the episode. The card gets a plain-language "needs review" flag in the run report. Generator feedback can't resolve these, and repeating them would push the generator toward the detector's blind spots.
-- **Unintended firing that is genuinely present becomes an incidental label, not a failure.** Some combinations naturally contain another approved red flag, e.g. structured deposits into a funnel account. This is accepted only if:
-  - the repair attempts couldn't remove it, and
-  - the other card's oracle confirms its conditions on that detector's cited transactions.
+  The answer key stores Jaccard(tagged, cited) per label.
+- **Undefined verdicts are the generator's to fix.** When `Verdict.expected` is None (undefined, indeterminate or ambiguous), the feedback is "make this setting unambiguous", naming the card condition.
+- **Repair first, quarantine only when a disagreement persists.**
+  - The first time the oracle says fire but the detector is silent, the slot gets one repair attempt. Its feedback is neutral and in card language: it lists the card's conditions that have no numbers, such as "deposits by the same customer" or "branches outside the home area", for the generator to recheck.
+  - If the disagreement persists, the slot is quarantined.
+  - A card is flagged "needs review" in the report only when two or more slots quarantine on it.
+  - The reverse case (the oracle says don't fire, the detector fires) is repaired as an unintended or off-target hit.
+- **Mask, don't label, a co-occurrence that can't be repaired away.** Sometimes another approved detector fires on an episode and repairs can't remove it. The pair (episode, flag) is then recorded as an "unverified co-occurrence": it isn't added as truth and doesn't count toward coverage. For investigator scoring, that flag is excluded for that episode (no reward, no penalty). It is listed in the report.
+- **Slots get their dates up front, so nothing is shifted at merge.**
+  - The allocator places each slot's red flag window and history start inside the run period, and the slot spec carries them.
+  - Opaque IDs come from per-slot seeds. The merge checks for ID collisions and fails loudly; the ID length must make collisions negligible, verified in tests.
+  - Every world in a run uses one run-level branch seed, so they share one branch table by construction.
+- **Reproducibility = script + seed + package version + profile-set hash,** all recorded in `manifest.json`.
+- **The final check re-asserts every label.** It runs on the combined dataset and on each investigator cut, and checks two things:
+  - every accepted label still fires with its evidence covered, and
+  - no new unexplained hit appears.
 
-  The answer key then records the flag with `label_source=incidental` and the detector's cited transactions as evidence. It counts as truth for investigator scoring, so an investigator isn't penalized for being right. It doesn't count toward targeted coverage. Otherwise the slot fails.
-- **Episodes are built separately, then merged into one dataset.** Each slot builds its own world, so repair and reproducibility stay per episode. Merging:
-  - remaps IDs deterministically into one opaque run-wide ID space
-  - shares one branch table
-  - aligns all episodes to a common run period
-  - runs every detector once more on the merged dataset, to catch interference across episodes (e.g. aggregation by counterparty name)
-
-  The TMS gets the merged dataset. Investigators get per-episode folders cut from it, using the same IDs.
-- **Background customers are a pluggable provider.** v1 reuses `stage_a/tools.background_worlds`-style retail and small-business customers. The default is 20 per run, and the user can change it. Every detector must stay silent on them. The type coverage plan swaps in profile-driven populations (R45) behind the same interface.
+  It doesn't only look for new hits.
+- **Investigator cuts include background customers.** Each cut has its episode's customers plus a deterministic sample of 5–10 background customers, so investigator precision and evidence localization mean something.
+- **Per-flag recall is reported twice:** on single-flag episodes only (the headline, unambiguous) and on all episodes (an upper bound, where an alert on a shared account credits each flag on it).
+- **Feasibility probe before issuing a slot.** Stratified settings are sampled independently per dimension, so a combination can be infeasible (e.g. funnel `n_states=5` with `n_deposits=4`). Each sampled vector is first run through the card's own frozen positive example, `build(settings)` in the sandbox, then `settings_mismatches` and the oracle. On failure it is resampled, up to a bound; then the dimension stratum is relaxed and reported. No model calls are needed.
+- **`stage_b/background.py` owns the background provider protocol.** v1's default provider wraps today's retail and small-business generators, and Stage A's `background_worlds` becomes a caller of it. The type coverage plan plugs profile-driven populations in behind the same protocol.
 - **The coverage allocator is deterministic and greedy.**
   1. Place each targeted flag k times; k defaults to `max(1, floor(N·max_flags / targets))`, capped at 3.
-  2. Place proposed compatible pairs and triples at least once, highest probability first, where N allows.
-  3. Spread variation settings with stratified sampling across each dimension's range, per flag, seeded.
+  2. Pair or triple flags that pass `check_conflicts`, so that at least 2 slots are multi-flag where N allows.
+  3. Stratify settings per dimension, then run the feasibility probe.
+  4. Allocate dates.
 
-  Relaxations are reported by name.
-- **Compatibility uses the typed-decision pattern.** A `CompatibilityProposer` protocol has a `ModelProposer` implementation (frontier-model JSON, validated, one retry), mirroring `intake/routing.py`. It proposes pairs and triples with a rationale and a probability. Proposals below 0.5 are dropped. Jev can be plugged in later.
-- **The generator works through a tool, like the Stage A authors.** Its workspace holds the slot spec, the card YAML for its flags (never detectors), a world API reference and earlier feedback. Its one tool, `run_episode`, runs the script in the sandbox. It reports invariant errors, realized vs. requested settings, and per-flag pass/fail with the card conditions the oracle says fail. It never reports SQL, detector text or hit internals beyond "fired on your evidence / didn't / fired elsewhere".
-- **The run has one owner for its state.** The job worker writes the run's DB row last; the run directory is written before the row is marked complete. Run directories live under `<home>/runs/<run_id>/`, which the sandbox already denies to model code.
+  Relaxations are named.
+- **The run has one owner for its state.** The worker writes the run's DB row last. Run directories live under `<home>/runs/<run_id>/`, which the sandbox denies to model code.
 
 ## Open questions
 
 ### Resolved during planning
 
-- **One dataset or per-episode CSVs?** Both: merged for the TMS, per-episode cuts for investigators (see the decisions above).
-- **What counts as "fired on the tagged evidence"?** At least one hit whose `txn_ids` intersect the flag's evidence, and over-citation within the card's existing over-citation check thresholds. Hits that cite only non-evidence transactions count as unintended.
-- **TMS alert attribution.** An alert matches an episode flag when its customer or account belongs to that flag's evidence accounts or customers, and its date falls in `[window_start, window_end + grace]`, with a default grace of 30 days. When two flags share an account, an alert credits both. The report shows "episode detected" next to "flag detected", so the ambiguity is visible. An optional alert column naming the TMS scenario can be mapped to cards by the user to break ties.
-- **Prior history.** Every episode customer has at least 6 months of normal-model history before the earliest red flag window. Detectors must be silent on it; this is already part of R9.
+- **TMS dataset vs. investigator folders.** One combined `observable/` for the TMS, and per-episode cuts (with background sample) for investigators. They share the same IDs.
+- **What counts as "fired on the tagged evidence".** The hits cover every tagged evidence transaction, within the over-citation limit (adopted from Stage A).
+- **TMS alert attribution.**
+  - An alert matches an episode flag if its customer or account is in that flag's evidence set, and its date falls in `[window_start, window_end + 30 days]`.
+  - Recall is reported twice (see the key decisions).
+  - Alerts on background customers are listed as unmatched.
+- **Prior history.** Every episode customer has at least 6 months before the earliest window. Detectors must be silent on it.
 
 ### Deferred to implementation
 
-- **Overlap and over-citation thresholds** for acceptance. Start from `overcitation_check`'s current thresholds and tune them on the first live run.
-- **Whether a failed slot is re-planned automatically.** The allocator would swap in different settings for the same flags; or the run is reported short. Decide after seeing failure rates. The default is re-plan once, then report short.
-- **Exact `run_episode` report wording.** Iterate on it with the live generator.
-- **Generator prompt size for 3-flag episodes.** Whether it fits comfortably with full card YAML, or needs card summaries.
+- **The over-citation limit for multi-customer episodes.** Start from `overcitation_check`'s values and tune on the first live run.
+- **Exact feedback wording** for each failure kind. Iterate with the live generator, inside the fixed vocabulary.
+- **Generator prompt size for 3-flag episodes:** full card YAML vs. card summaries.
+- **The feasibility probe's resample bound** (start at 5 per slot).
 
 ## High-level technical design
 
@@ -167,284 +183,260 @@ This plan builds on branch `feat/local-app-guided-approval` (Plan 2026-11-09-001
 
 ```mermaid
 flowchart TD
-    A[Run spec: targeted cards, N, k, background size, run period] --> G[Run guard: list_approved_cards]
-    G --> C[Compatibility proposer: pairs/triples + p]
-    C --> L[Coverage allocator: N slots with flags, settings, seeds]
-    L --> S{For each slot}
-    S --> Gen[Generator agent writes episode.py]
-    Gen --> R[run_episode tool: sandboxed build + export]
-    R --> Chk[Acceptance: oracle x detector x tags, all detectors]
-    Chk -->|generator-fixable| Gen
-    Chk -->|oracle/detector disagree| Q[Quarantine + card needs review]
+    A[Run spec: targeted cards, N, k, background size, run period, seed] --> G[Run guard: list_approved_cards + profile-set check]
+    G --> L[Allocator: flags, settings, dates per slot]
+    L --> P[Feasibility probe: card's positive example build settings + oracle]
+    P -->|infeasible| L
+    P --> S{For each slot}
+    S --> Gen[Generator agent turn: writes episode.py, calls run_episode<br/>build + invariants + measure + oracle only]
+    Gen --> D[Pipeline: run ALL detectors after the turn]
+    D --> Chk[Acceptance: tags, settings, clean window, oracle x2, coverage, silence]
+    Chk -->|fixable, attempts left| Gen
+    Chk -->|oracle/detector disagree twice| Q[Quarantine; card flagged if 2+ slots]
+    Chk -->|unremovable co-occurrence| Mk[Accept with masked flag]
     Chk -->|accepted| E[Episode store]
-    E --> M[Merge: ID remap, run period, background]
-    M --> F[Final all-detector check on merged data]
-    F --> B[Bundle: observable/, investigator/, answer/, report]
-    B --> Sc[Scoring: TMS alerts or investigator answers]
+    Mk --> E
+    E --> M[Combine: shared branches, collision check, background]
+    M --> F[Final check: every label still fires on evidence, in combined data and each cut; no new hits]
+    F --> B[Bundle]
+    B --> Sc[Scoring]
 ```
 
 The bundle layout:
 
 - `observable/`: customers, accounts, transactions and branches CSVs, plus `data_dictionary.md`. Only this folder goes to the TMS.
-- `investigator/<episode_id>/`: the same tables cut to one episode, plus `candidates.md`, which describes the targeted and distractor cards in plain language.
+- `investigator/<episode_id>/`: the same tables cut to the episode plus its background sample, and `candidates.md` (plain meanings of the targeted and distractor cards).
 - `answer/`:
-  - `answer_key.csv`: episode_id, flag_id, label_source, card_version, detector_sha256, evidence_txn_ids, account_ids, customer_ids, window_start, window_end, variation_settings
+  - `answer_key.csv`: episode_id, flag_id, card_version, detector_sha256, evidence_txn_ids, account_ids, customer_ids, window_start, window_end, variation_settings, evidence_jaccard
+  - `masked.csv`: episode_id, flag_id, reason
   - `episodes.csv`
   - `evidence.csv`
 - `scripts/`: one script per episode, plus its seed.
-- `manifest.json`: format version, run spec, card versions and hashes, model, profile status.
-- `report.md` and `report.html`: coverage, relaxations, quarantines, incidental labels, background summary.
+- `manifest.json`: format version, run spec, card versions and hashes, package version, profile-set hash and status, model, backend.
+- `report.md`: coverage, relaxations, quarantines, masked flags, failed slots, background summary, profile status.
 
 ## Implementation units
 
-- [ ] **Unit 1: Run spec and coverage allocator**
+- [ ] **Unit 1: Run spec, allocator and feasibility probe**
 
-**Goal:** Turn a run request into N reproducible episode slots.
+**Goal:** Turn a run request into N reproducible, feasible slots with dates.
 
-**Requirements:** R6, R10, R23, R11
+**Requirements:** R6, R10, R23, R25, R11
 
-**Dependencies:** Plan 2026-11-09-001 merged (the `list_approved_cards` run guard)
+**Dependencies:** none (Plan 2026-11-09-001 is merged)
 
 **Files:**
 - Create: `src/redflag_sim/stage_b/__init__.py`
 - Create: `src/redflag_sim/stage_b/spec.py`: `RunSpec` and `Slot`, as frozen dataclasses with JSON round-tripping.
-- Create: `src/redflag_sim/stage_b/allocate.py`
-- Test: `tests/stage_b/test_allocate.py`, `tests/stage_b/test_spec.py`
+- Create: `src/redflag_sim/stage_b/allocate.py`: flag placement, conflict-aware pairing, stratified settings and date allocation.
+- Create: `src/redflag_sim/stage_b/feasibility.py`: runs the card's frozen positive example with the slot's settings in the sandbox, then `settings_mismatches` and the oracle.
+- Test: `tests/stage_b/test_allocate.py`, `tests/stage_b/test_spec.py`, `tests/stage_b/test_feasibility.py`
 
 **Approach:**
-- `RunSpec` holds: targeted card IDs, distractors (all other approved cards), N, max flags per episode (3), k, background size, run period, run seed.
-- A `Slot` holds: an opaque episode ID derived with `seeding.derive_effective_seed`, flags, requested settings per flag (by dimension name), and seed.
-- The allocator takes the proposals from Unit 2 as input; it is a pure function.
-- Stratified settings: split each dimension's range into as many strata as the flag has slots, and draw one point per stratum with named draws. Categorical `values` cycle through.
-- Report the relaxations: k lowered, a pair dropped, max flags reduced.
+- The allocator is a pure function; the feasibility probe is the only part that does I/O.
+- Pairing uses `check_conflicts` on the cards' intervention kinds, which needs a cheap way to know what a card's interventions replace. Derive it from the positive example's built world.
+- Dates: windows are spread across the run period, and history starts at least 6 months before each window.
 
-**Execution note:** Implement test-first. The allocator is pure and constraint-heavy.
+**Execution note:** Implement test-first.
 
-**Patterns to follow:** `seeding.py`; `world/draws.py` for named draws; `stage_a/sweep.py` for how dimensions and parameters link (`VariationDimension.param`).
+**Patterns to follow:** `seeding.py`, `world/draws.py`, `stage_a/sweep.py` (dimension–parameter links), `stage_a/examples.run_example`.
 
 **Test scenarios:**
-- 10 episodes, 4 flags, k=2: each flag appears at least twice, and at least 2 slots have 2 or more flags.
-- N smaller than the number of targeted flags: k relaxes to "some flags appear once, some not at all". The report names the flags left out.
-- Each dimension's realized strata cover the whole range: the minimum stratum is near the low end and the maximum near the high end.
-- The same spec and seed give identical slots. A different run seed gives different settings but the same flag counts.
-- A pair proposed with probability ≥ 0.5 appears together at least once when N allows; one with probability < 0.5 is never forced.
-- No slot pairs two flags whose interventions are known to conflict (see Unit 2).
+- 10 episodes, 4 flags, k=2: each flag at least twice, and at least 2 multi-flag slots.
+- N smaller than the number of targets: the relaxation names the flags left out.
+- The strata cover each dimension's range.
+- Same spec and seed give identical slots.
+- Conflicting interventions are never paired.
+- An infeasible vector (funnel `n_states=5`, `n_deposits=4`) is resampled. After the bound, the relaxation is reported.
+- Every slot's window lies inside the run period, with at least 6 months of history before it.
 
-**Verification:** The allocator meets the success-criteria constraints, or names its relaxation, on a matrix of N, flag count and k.
+**Verification:** A constraint matrix passes, and the probe rejects planted infeasible vectors without model calls.
 
-- [ ] **Unit 2: Compatibility proposer**
+- [ ] **Unit 2: Episode script contract and the `run_episode` tool (no detectors)**
 
-**Goal:** Propose which targeted flags make a coherent story together.
+**Goal:** A sandboxed build-and-measure tool that never touches detectors.
 
-**Requirements:** R22, R25
-
-**Dependencies:** Unit 1 (the slot model)
-
-**Files:**
-- Create: `src/redflag_sim/stage_b/compatibility.py`
-- Create: `src/redflag_sim/stage_b/prompts/compatibility.md`
-- Test: `tests/stage_b/test_compatibility.py`
-
-**Approach:**
-- A `CompatibilityProposer` protocol and a `ModelProposer`. Its input is the plain-language meaning of each targeted card and its source citation, never detectors.
-- The output is pairs and triples with a rationale, a probability and a suggested shared-actor pattern, e.g. "same customer" or "the funnel account receives the structured deposits".
-- Validation: unknown card IDs are dropped, and probabilities are clamped. If the reply is invalid after one retry, the result is "no proposals"; the run continues with single-flag and allocator-chosen pairs.
-- Also returns pairs it judges incompatible, which the allocator avoids.
-
-**Patterns to follow:** `intake/routing.py` (`TriageRouter`, `ModelRouter`, `parse_routing`, retries, untrusted-input wording).
-
-**Test scenarios:**
-- A scripted model reply with valid pairs is parsed. An unknown card ID is dropped; a probability above 1 is clamped.
-- Two bad replies give empty proposals, and the run still proceeds.
-- Isolation: the message the proposer receives contains no detector SQL and no example code.
-
-**Verification:** Offline tests pass. A dry run on the two prototype cards proposes "structuring into a funnel account" as compatible.
-
-- [ ] **Unit 3: Episode script contract and the `run_episode` tool**
-
-**Goal:** A sandboxed way to build an episode script and get a generator-safe report back.
-
-**Requirements:** R7, R8, R11, R26, R25
+**Requirements:** R7, R8, R11, R26
 
 **Dependencies:** Unit 1
 
 **Files:**
-- Create: `src/redflag_sim/stage_b/episode.py`, which runs a script via `sandbox.run_script` (reusing the example driver approach) and measures realized settings per flag.
-- Create: `src/redflag_sim/stage_b/_episode_driver.py`, unless the Stage A example driver can be reused as is.
-- Create: `src/redflag_sim/stage_b/tools.py`, the CLI entry for the `run_episode` tool, as in `stage_a/tools.py`.
-- Test: `tests/stage_b/test_episode.py`
+- Create: `src/redflag_sim/stage_b/episode.py`: run the script via `sandbox.run_script` and measure per flag (on tagged rows, and on all same-kind rows in the window).
+- Create: `src/redflag_sim/stage_b/tools.py`: the `run_episode` entry, as in `stage_a/tools.py`.
+- Modify: `src/redflag_sim/world/core.py`: `World(seed, branch_seed=None)`, so all worlds in a run share one branch table.
+- Test: `tests/stage_b/test_episode.py`, `tests/stage_b/test_tool_isolation.py`
 
 **Approach:**
-- The script contract is the same as examples: `build(settings=None) -> World` and `SEED`. It must use `evidence=<flag_id>` for each flag's interventions, and give every episode customer at least 6 months of history before the first window.
-- `measure` and `realized_settings` run per flag on that flag's evidence rows only.
-- The report includes:
+- The contract matches the examples: `build(settings=None) -> World` and `SEED`. Scripts use `evidence=<flag_id>`, the slot's dates, and the run's branch seed, which the slot spec passes in.
+- The report lists:
   - invariant errors
-  - missing evidence tags for a slot flag
-  - tags for flags not in the slot
-  - realized vs. requested settings for each flag
-  - oracle failures per flag, as condition text, from `expected_verdict`
-  - history-length violations
-- Detector results are added in Unit 4. This unit stops at the build-and-measure half.
+  - missing or extra flag tags
+  - realized vs. requested settings
+  - mismatches between the clean-window measure and the tag-based measure
+  - oracle failures and undefined verdicts, as condition text
+  - history-length or date-window violations
+- The tool's run root holds only the script and the slot spec, never card detectors. The tool command has no path to the cards directory.
 
-**Patterns to follow:** `stage_a/examples.run_example`, `realized_settings`, `settings_mismatches`; `stage_a/tools.run_example_report`; `world/measure.py`.
+**Patterns to follow:** `stage_a/examples.run_example`, `realized_settings`, `settings_mismatches`; `stage_a/tools.run_example_report`; `world/measure.measure_rows`.
 
 **Test scenarios:**
-- A hand-written two-flag episode, structuring plus funnel on the same customer, builds. The settings for each flag are measured from that flag's tags only.
-- A script that tags evidence with a flag not in the slot is reported.
-- A missing flag tag is reported.
-- An intervention conflict surfaces as a world error, not a crash.
-- Less than 6 months of history before the first window is reported.
-- The same script and seed run twice give byte-identical exports.
-- The sandbox is enforced: a script reading `$HOME` fails under seatbelt mode.
+- A two-flag fixture episode (structuring plus funnel on one customer) gives settings per flag from that flag's tags.
+- A normal cash deposit inside the structuring window gives a clean-window mismatch.
+- The funnel all-debits ratio records both values without failing.
+- Missing or extra flag tags are reported.
+- A conflict surfaces as a world error.
+- Short history or an out-of-window date is reported.
+- Same script and seed give byte-identical exports.
+- Isolation, on both backends' tool invocation paths:
+  - the tool process can't open any `detector.*` (a planted file with a sentinel under the cards directory fails to open under seatbelt)
+  - the tool's output never contains the sentinel
+- Two worlds built with the same `branch_seed` give identical `branches.csv`.
 
-**Verification:** Fixture episodes produce correct per-flag measurements, and error cases come back as readable report lines.
+**Verification:** Fixture episodes measure correctly, and the isolation tests pass under `REDFLAG_SIM_SANDBOX=seatbelt` and `guard`.
 
-- [ ] **Unit 4: Acceptance checker (all detectors, three-party agreement)**
+- [ ] **Unit 3: Acceptance checker**
 
-**Goal:** Decide accepted, repairable, quarantined or incidental for an episode.
+**Goal:** Classify an episode as accepted, repairable, masked or quarantined, using the six-part rule.
 
 **Requirements:** R9, R13
 
-**Dependencies:** Unit 3
+**Dependencies:** Unit 2
 
 **Files:**
 - Create: `src/redflag_sim/stage_b/accept.py`
 - Test: `tests/stage_b/test_accept.py`
 
 **Approach:**
-- Run every card from `list_approved_cards` with `run_detector`, on a copy holding only `observable/`.
-- Classify each hit:
-  - **on-target:** an intended flag whose hit overlaps that flag's evidence
-  - **off-target intended:** it cites only non-evidence transactions, e.g. prior history
-  - **unintended:** a non-slot flag
-- Apply the three-party rule from the key decisions:
-  - generator-fixable failures produce feedback
-  - oracle–detector disagreements produce a quarantine with a plain reason
-  - for an unintended detector, run the other card's oracle over its cited transactions to decide whether an incidental label is possible
+- Run every card from `list_approved_cards` with `run_detector` on an `observable/`-only copy.
+- Apply the six-part rule.
+- Evaluate the oracle on both the tagged rows and the detector-cited rows. Measuring the cited rows reuses `measure_rows`.
+- Track how many disagreements a slot has already had, for the "repair once, then quarantine" rule.
 - The result object carries:
-  - the generator-safe feedback, from a fixed vocabulary with no detector text
-  - a fuller internal record for the report and audit
+  - generator-safe feedback, from a fixed vocabulary with no detector text, file names or hashes
+  - an internal record for the report and audit
 
-**Execution note:** Implement test-first, with planted cases for each outcome.
+**Execution note:** Implement test-first, with a planted case per outcome.
 
-**Patterns to follow:** `stage_a/checks.overcitation_check`, `likely_mishandled`; `stage_a/sweep.py`, which compares verdicts.
+**Patterns to follow:** `stage_a/checks.overcitation_check`, `likely_mishandled`; the Stage A coverage rule in `stage_a/pipeline.py`.
 
 **Test scenarios:**
-- A clean single-flag episode is accepted.
-- The intended detector is silent and the oracle says the conditions aren't met (e.g. a deposit is over the threshold): repair feedback names the condition in card language.
-- The oracle says fire but the detector is silent: quarantine, with the card flagged. The feedback to the generator doesn't mention the detector.
-- The detector fires only on prior-history transactions: an off-target failure, reported as "the red flag appears outside the tagged activity".
-- A structuring detector fires on a funnel episode's cash deposits, and the structuring oracle confirms it on the cited transactions: the incidental label is recorded only after the repair attempts are exhausted (the attempt count is passed in).
-- An unintended detector fires and the other card's oracle doesn't confirm: repair feedback.
-- The generator-safe feedback never contains SQL keywords, the detector file name or the hash. Assert with a scan.
+- A clean single-flag episode is accepted, with Jaccard recorded.
+- Hits that cover only part of the evidence fail with "some of the tagged activity isn't part of the pattern" feedback.
+- First oracle-fire/detector-silent: repairable, and the feedback lists the card's conditions without numbers. Second time: quarantined. Two quarantined slots flag the card; one doesn't.
+- Deposits tagged across two customers for a same-customer card: repair feedback, not quarantine. The oracle on the cited rows disagrees, or the detector is silent, and on the first time it's repairable.
+- The oracle is undefined: "make this setting unambiguous" feedback.
+- The detector fires only on history: off-target feedback.
+- An unremovable unintended detector, once attempts are exhausted: masked, and not in the answer key.
+- A feedback scan finds no SQL keywords, `detector`, `.sql` or hash-like strings.
+- Mutations (dropping the cited-rows oracle check; weakening coverage to "intersects") each fail a test.
 
-**Verification:** Every outcome branch is covered. A mutation (dropping the oracle check) fails at least one test.
+**Verification:** Every branch is covered, and the mutation tests fail as intended.
 
-- [ ] **Unit 5: Generator agent and repair loop**
+- [ ] **Unit 4: Generator agent and repair loop**
 
-**Goal:** Turn a slot into an accepted episode script, or a recorded failure.
+**Goal:** Turn a slot into an accepted episode, a masked acceptance or a recorded failure, in at most 3 attempts.
 
 **Requirements:** R7, R9
 
-**Dependencies:** Units 3–4
+**Dependencies:** Units 2–3
 
 **Files:**
-- Create: `src/redflag_sim/stage_b/generator.py`: workspace preparation, the message, and a loop of up to 3 attempts.
-- Create: `src/redflag_sim/stage_b/prompts/generator.md`: the world API reference, the script contract, history and realism rules, and the isolation note.
+- Create: `src/redflag_sim/stage_b/generator.py`
+- Create: `src/redflag_sim/stage_b/prompts/generator.md`: the world API reference, the script contract, dates and branch seed, the history rules, realism (varied names and businesses, distinct counterparties across episodes), and the isolation note.
 - Test: `tests/stage_b/test_generator.py`
 
 **Approach:**
-- The workspace holds the slot spec, the card YAML for the slot flags and a short world API guide (adapted from the example author prompt), plus feedback from earlier attempts.
-- The tool is `run_episode`, with acceptance feedback appended.
-- Each attempt starts by clearing stray files.
-- Realism guidance: varied names, occupations and businesses; amounts consistent with the customer; red flag customers among ordinary activity; shared actors as proposed.
-- Isolation: no detector files in the workspace and none on readable paths. The tool's output is the generator-safe feedback from Unit 4.
+- Each attempt is one agent turn. The agent can call `run_episode` freely, since it reveals nothing about detectors.
+- When the turn ends, the pipeline runs acceptance (Unit 3). Its generator-safe feedback becomes part of the next attempt's message.
+- Stray files are cleared before each attempt.
+- The workspace holds the slot spec, the card YAML for the slot flags and earlier feedback.
 
-**Patterns to follow:** `stage_a/authors.author_examples`, `author_detector`, `_remove_stray_files`, `example_author_message`; `stage_a/backends.make_backend`.
+**Patterns to follow:** `stage_a/authors.author_examples`, `_remove_stray_files`, `example_author_message`; `stage_a/backends.make_backend`.
 
 **Test scenarios:**
-- With a `ScriptedModel` that writes a fixture script on the first attempt, the result is accepted with 1 attempt recorded.
-- A scripted model that fails twice and then succeeds is accepted on attempt 3. The feedback for each attempt appears in the next message.
-- 3 failures give a failed slot with the reasons.
-- Isolation: across all attempts, the messages received contain no detector SQL. The workspace listing contains no `detector.*`.
-- Stray `detector.py` or extra files written by the model are removed before the next attempt.
+- A `ScriptedModel` that succeeds first time: accepted, 1 attempt.
+- Fail, fail, succeed: accepted on attempt 3. Each attempt's message contains the previous acceptance feedback.
+- 3 failures: a failed slot with reasons.
+- Isolation:
+  - across all attempts, the received messages contain no detector SQL
+  - the workspace listing has no `detector.*`
+  - the number of detector runs equals the number of attempts, not the number of tool calls
+- Stray files are cleared.
 
-**Verification:** The offline tests pass. One opt-in live run (not in the default pytest) produces an accepted two-flag episode for the prototype cards.
+**Verification:** The offline tests pass. One opt-in live two-flag episode is accepted.
 
-- [ ] **Unit 6: Background provider, merge and final check**
+- [ ] **Unit 5: Background provider, combine and final check**
 
-**Goal:** One run dataset: episodes plus background, with consistent IDs, verified as a whole.
+**Goal:** One verified run dataset, plus investigator cuts.
 
-**Requirements:** R9, R12, R13, R45 (hook), R11
+**Requirements:** R9, R12, R13, R45 (protocol), R11
 
-**Dependencies:** Unit 4
+**Dependencies:** Unit 3
 
 **Files:**
-- Create: `src/redflag_sim/stage_b/background.py`: a `BackgroundProvider` protocol, plus a default built on the `stage_a/tools.background_worlds` generators.
-- Create: `src/redflag_sim/stage_b/merge.py`: ID remap, run-period alignment, branch table union, per-episode cuts.
-- Modify: `src/redflag_sim/world/export.py`, if a shared helper is needed to write merged tables with the same column contract and tag-leak check.
-- Test: `tests/stage_b/test_merge.py`, `tests/stage_b/test_background.py`
+- Create: `src/redflag_sim/stage_b/background.py`: the `BackgroundProvider` protocol, plus a default provider wrapping today's retail and small-business generators.
+- Modify: `src/redflag_sim/stage_a/tools.py`: `background_worlds` calls the provider.
+- Create: `src/redflag_sim/stage_b/combine.py`: table union with the shared branch table, an ID collision check, the investigator cuts with a background sample, and the leak scan.
+- Test: `tests/stage_b/test_combine.py`, `tests/stage_b/test_background.py`
 
 **Approach:**
-- **ID remapping** is deterministic, from the run seed plus the episode ID plus the original ID. It is applied to every ID column, including `counterparty_account` for internal transfers.
-- **Run-period alignment** shifts each episode by whole weeks, so weekdays and month positions stay meaningful. Shifting by months risks calendar edge cases (see the named-draw learning).
-- **Answer key rows** are remapped the same way.
-- **The final check** runs every detector on the merged `observable/`. Any new hit not explained by an accepted or incidental label fails the run with a report; it doesn't silently drop episodes.
-- **The tag-leak scan** runs on every merged table.
+- No ID remapping and no date shifting.
+- The final check reruns every detector on the combined data and on each cut. Every accepted label must still fire with its evidence covered, and any new or lost hit fails the run with a report.
+- The background sample per cut is deterministic, from the run seed.
 
 **Patterns to follow:** `world/export.py` (`COLUMNS`, leak refusal); `stage_a/tools.background_worlds`.
 
 **Test scenarios:**
-- Merging two fixture episodes plus background gives unique IDs across all tables, and every foreign key still resolves.
-- Evidence txn IDs in the answer key point to rows that exist in the merged transactions.
-- Week-shifting keeps each transaction's weekday.
-- The same run gives byte-identical merged CSVs.
-- A planted interference case: two episodes reuse a counterparty name that a detector aggregates on. The final check reports it.
-- A planted evidence tag in a memo makes the merge refuse.
-- A per-episode cut contains only that episode's customers, accounts and transactions.
+- Combining two fixture episodes plus background: IDs are unique, every foreign key resolves, and `branches.csv` appears once.
+- A planted ID collision: the combine fails loudly.
+- A planted interference (two episodes reuse a counterparty that a detector aggregates on) is reported.
+- A planted lost hit (a label that stops firing in a cut) is reported.
+- A cut contains its episode plus 5–10 background customers, and the same run gives the same sample.
+- A planted tag in a memo makes the combine refuse.
+- Same run gives byte-identical combined CSVs.
 
-**Verification:** The merged bundle passes all invariants and the final check on a fixture run.
+**Verification:** A fixture run passes the final check, and the planted failures are caught.
 
-- [ ] **Unit 7: Run pipeline, bundle and report**
+- [ ] **Unit 6: Run pipeline, bundle and report**
 
-**Goal:** `run_stage_b(spec)` takes a spec all the way to a finished bundle, resumable per slot.
+**Goal:** `run_stage_b(spec)` takes a spec to a finished bundle, resumable per slot.
 
-**Requirements:** R6, R13, R59 (profile status line), R11
+**Requirements:** R6, R11, R13, R59
 
-**Dependencies:** Units 1–6
+**Dependencies:** Units 1–5
 
 **Files:**
 - Create: `src/redflag_sim/stage_b/pipeline.py`
-- Create: `src/redflag_sim/stage_b/report.py`: `report.md` and `report.html`, the coverage table, relaxations, quarantines, incidental labels and failed slots.
-- Create: `src/redflag_sim/stage_b/bundle.py`: the layout from the technical design, `manifest.json`, `data_dictionary.md` generated from `COLUMNS`, and `candidates.md`.
-- Modify: `src/redflag_sim/cli.py`: a developer command `redflag-sim run` (cards, episodes, seed, out) for opt-in live runs.
+- Create: `src/redflag_sim/stage_b/bundle.py`: the layout, `manifest.json`, `data_dictionary.md` from `COLUMNS`, and `candidates.md`.
+- Create: `src/redflag_sim/stage_b/report.py`: `report.md`.
+- Modify: `src/redflag_sim/cli.py`: a developer command `redflag-sim run` for opt-in live runs.
 - Test: `tests/stage_b/test_pipeline.py`, `tests/stage_b/test_bundle.py`
 
 **Approach:**
-- The order is: guard → proposals → allocation → slots (sequential; each slot's result is persisted as soon as it finishes, so a crash resumes) → merge → final check → bundle.
-- Re-check the approved card hashes at the end. A card that changed mid-run fails the run.
-- `candidates.md` lists the targeted and distractor cards by their plain meaning sentence; no IDs that appear in the answer key.
-- The manifest records card versions and hashes, model, backend, seeds, and the format version `1`.
+- The order is: guard → allocate and probe → slots (sequential, each persisted on completion) → combine → final check → bundle.
+- Re-check the card hashes at the end.
+- Failed slots leave the run short; the report says by how many and why.
+- `candidates.md` uses plain meaning sentences, with no IDs from the answer key.
 
-**Patterns to follow:** `stage_a/pipeline.run_stage_a` (result object, `app_managed` style flags); `app/evidence_pack.py` for zipping.
+**Patterns to follow:** `stage_a/pipeline.run_stage_a`; `app/evidence_pack.py`.
 
 **Test scenarios:**
-- A fake generator returning fixture scripts runs a 4-slot, 2-card spec end to end, and the bundle matches the layout.
+- A fake generator with fixture scripts runs 4 slots and 2 cards end to end, and the layout matches.
 - `observable/` has no answer files.
-- Kill the process after slot 2, rerun: slots 1–2 aren't regenerated.
-- A card hash changed mid-run fails the run with a clear message.
-- The report lists one relaxation, one quarantine and one incidental label from planted cases.
-- `candidates.md` contains no flag IDs; the answer key does.
+- Kill after slot 2, rerun: slots 1–2 aren't regenerated.
+- A card hash changed mid-run fails the run.
+- The report shows a relaxation, a quarantine, a masked flag and a short run from planted cases.
+- The manifest has the package version and the profile-set hash.
 
-**Verification:** A fixture run produces a complete bundle. The opt-in live CLI run (10 episodes × 2 prototype cards) completes, and its report shows the coverage met.
+**Verification:** A fixture bundle is complete. An opt-in live run (10 episodes, 2 prototype cards) meets its coverage, or reports exactly what it relaxed.
 
-- [ ] **Unit 8: Scoring (TMS and investigator)**
+- [ ] **Unit 7: Scoring (TMS and investigator)**
 
-**Goal:** Turn TMS alerts or investigator answers into recall, precision and F1 reports.
+**Goal:** Recall, precision and F1 reports from alerts or investigator answers.
 
 **Requirements:** R14, R15
 
-**Dependencies:** Unit 7
+**Dependencies:** Unit 6
 
 **Files:**
 - Create: `src/redflag_sim/stage_b/score.py`
@@ -452,92 +444,107 @@ The bundle layout:
 - Test: `tests/stage_b/test_score.py`
 
 **Approach:**
-- **TMS alert CSV:** a customer_id and/or account_id column, plus alert_date, plus an optional scenario column. Attribution follows the rule under "Resolved during planning".
-- **TMS output:** recall per flag, recall per variation stratum of each dimension, episode-level detection, and unmatched alerts. Unmatched alerts are listed but don't count against anything.
-- **Investigator answers:** JSON/CSV of `episode_id → [flag (by candidate name or ID), evidence_txn_ids]`.
-- **Investigator output:** precision, recall and F1 per episode and macro-averaged, plus evidence overlap (Jaccard against the evidence for that flag).
-- **Incidental labels** count as truth for the investigator. For the TMS they're reported separately and not added to targeted recall.
+- **TMS:** an alert CSV with customer_id and/or account_id plus alert_date. The output has:
+  - single-flag recall per flag (the headline)
+  - all-episode recall per flag (an upper bound)
+  - recall per variation stratum
+  - episode-level detection
+  - unmatched alerts
+- **Investigator:** JSON/CSV of episode_id → flags (by candidate name or ID) plus evidence txn IDs. The output has precision, recall and F1 per episode and macro-averaged, and evidence Jaccard. Masked flags are excluded for their episode.
 
-**Execution note:** Implement test-first, with hand-computed expected numbers.
+**Execution note:** Implement test-first, against hand-computed numbers.
 
 **Test scenarios:**
-- An alert on the evidence account inside the window credits the flag. An alert 40 days after the window doesn't (grace 30).
+- An alert inside the window plus grace credits the flag; 40 days after the window doesn't.
 - An alert on a background customer is unmatched.
-- An alert on an account shared by two flags credits both. The episode counts once in episode-level detection.
-- An investigator who claims every candidate gets recall 1 and low precision.
-- Evidence overlap is computed per flag.
-- Malformed input files give readable errors, not tracebacks.
+- An alert on a shared account counts in the all-episode recall but not the single-flag recall.
+- Claiming every candidate gives high recall and low precision.
+- A masked flag claimed by the investigator is neither rewarded nor penalized.
+- Malformed files give readable errors.
 
-**Verification:** The scores on hand-built fixtures match the expected numbers exactly.
+**Verification:** Scores on hand-built fixtures match exactly.
 
-- [ ] **Unit 9: App integration (runs and results pages)**
+- [ ] **Unit 8: App integration (runs and results pages)**
 
-**Goal:** A non-technical user can start a run, watch progress, download the right files and score results, entirely in the app.
+**Goal:** Start a run, watch progress, download the right files and score, all in the app.
 
 **Requirements:** R27, R35, R14, R15
 
-**Dependencies:** Units 7–8; the app from Plan 2026-11-09-001
+**Dependencies:** Units 6–7
 
 **Files:**
-- Modify: `src/redflag_sim/app/jobs.py`: a new kind `stage_b`, with progress per slot.
-- Modify: `src/redflag_sim/app/store.py`: a `runs` table (id, spec, state, created, finished, summary) via the `SCHEMA` and `ADDED_COLUMNS` upgrade path.
+- Modify: `src/redflag_sim/app/jobs.py`: kind `stage_b`, with progress per slot.
+- Modify: `src/redflag_sim/app/store.py`: a `runs` table via `SCHEMA` and `ADDED_COLUMNS`.
 - Modify: `src/redflag_sim/app/service.py`: `estimate_run`, `start_run(session, spec)`, `runs()`, `run_summary`, `run_download(kind)`, `score_run(session, run_id, kind, file)`.
-- Modify: `src/redflag_sim/app/estimate.py`: a per-slot estimate × N × the expected attempts.
-- Create: `src/redflag_sim/app/ui/pages/runs.py`: choose red flags (approved only, by meaning sentence), number of episodes and background size; see the estimate; start.
-- Create: `src/redflag_sim/app/ui/pages/results.py`: progress, the report, downloads, score uploads.
+- Modify: `src/redflag_sim/app/estimate.py`: per slot × N × expected attempts.
+- Create: `src/redflag_sim/app/ui/pages/runs.py`, `src/redflag_sim/app/ui/pages/results.py`
 - Test: `tests/app/test_runs_service.py`, `tests/app/test_runs_pages.py` (AppTest)
 
 **Approach:**
-- **Two separate downloads:**
-  - **"Data for your monitoring system"**, which is `observable/` only.
-  - **"Answer key — keep private"**, behind a confirmation that explains why it must not be loaded into the TMS.
+- **Three downloads:**
+  - "Data for your monitoring system": `observable/` only
+  - "Investigator test pack"
+  - "Answer key — keep private", behind a confirmation explaining why it must never go into the TMS
+- All state-changing calls take a `Session`.
+- Starting a run is refused if a targeted card isn't in `list_approved_cards`. Once the type coverage plan adds profile checks, it is also refused while a profile re-check is pending, or when a card's checked profile set doesn't match.
+- Quarantines and short runs are explained in plain language. A card flagged for review links to its page.
+- The audit records run start and finish.
+- v1 caps a run at 25 episodes.
 
-  The investigator pack is a third download.
-- All state-changing calls take a `Session`, as existing service calls do. Starting a run is refused while any targeted card isn't in `list_approved_cards`.
-- Errors and quarantines are shown in plain language. "Needs review" links to that card's page.
-- The audit trail records run start and finish, with card versions, hashes and model.
-
-**Patterns to follow:** `app/service.start_stage_a`, `run_stage_a_job`, `estimate_stage_a`; `app/ui/pages/check.py` for job progress with `st.fragment(run_every=…)`; the AppTest page tests.
+**Patterns to follow:** `app/service.start_stage_a`, `run_stage_a_job`, `estimate_stage_a`; `app/ui/pages/check.py` with `st.fragment(run_every=…)`.
 
 **Test scenarios:**
-- Starting a run without a session is refused.
-- Starting a run with a card whose detector hash changed is refused, with a plain message.
-- An estimate is shown before start.
-- Progress updates as slots finish (fake pipeline).
-- The observable download zip contains no `answer/` path.
-- The answer key download requires the confirmation.
-- Uploading a malformed alerts file shows a readable error.
-- A worker crash mid-run gets the standard crash message, and a restart resumes.
+- A run without a session is refused.
+- A run with a card whose detector hash changed is refused, with a plain message.
+- The estimate is shown before start.
+- Progress updates as slots finish.
+- The observable zip has no `answer/` path.
+- The answer key needs the confirmation.
+- A malformed alerts file gives a readable error.
+- A worker crash leads to the crash message, and a restart resumes.
 
-**Verification:** AppTest suites pass. A manual walk-through on the prototype cards (opt-in live) goes from start to downloaded bundle to scored dummy alerts.
+**Verification:** AppTests pass. A manual opt-in walk-through goes from start to bundle to scored dummy alerts.
 
 ## System-wide impact
 
-- **Interaction graph:** Stage B reads the approved cards through `list_approved_cards`. A card edit after approval removes it from the guard, and runs refuse it. Card deletion during a run fails the run at the final hash check.
+- **Interaction graph:**
+  - Runs read cards only through `list_approved_cards`.
+  - The background provider protocol is shared with Stage A's background check (Unit 5 makes Stage A a caller).
+  - `World(branch_seed=…)` is a new optional argument, and existing scripts are unaffected.
 - **Error propagation:**
-  - Slot failures are contained and reported.
-  - Run-level failures (guard, final check, hash change) stop the run with a plain message, and keep the per-slot artifacts for diagnosis.
-- **State lifecycle risks:**
-  - Run rows and directories have one writer (the worker), written last.
-  - Partially generated runs are resumable.
-  - Delete-run removes the directory and rows together, and writes an audit row.
-- **API surface parity:** the developer CLI (`run`, `score`) and the app service share `pipeline.run_stage_b` and `score.py`, with no separate logic.
-- **Integration coverage:** the merged-data final check, crash-resume and the download separation can't be proven by unit tests alone. Cover them with the fixture end-to-end test and the opt-in live run.
+  - Slot failures are contained.
+  - Run-level failures (guard, final check, hash change) stop the run with a plain message, keeping the slot artifacts.
+- **State lifecycle risks:** one writer per run row and directory; resumable runs; delete-run removes both and writes an audit row.
+- **API surface parity:** the CLI and the app share `pipeline.run_stage_b` and `score.py`.
+- **Integration coverage:** the final check, crash-resume, the tool isolation under seatbelt and the download separation need the fixture end-to-end test and the opt-in live run.
 
 ## Risks and dependencies
 
-- **Plan 2026-11-09-001 must merge first.** Stage B depends on the run guard, the jobs and the oracle from that branch.
-- **Generator cost and latency.** 10 episodes × up to 3 attempts × an agent loop is the most expensive job in the app. Mitigations: estimate first, sequential slots with resume, per-slot persistence, and a cap on the number of episodes per run in v1 (default 25).
-- **Quarantines on boundary settings.** The stratified sampler places some settings near card thresholds, where card semantics are subtlest (see the funnel c4 learning). This is by design, since it is where TMS misses happen. Quarantines must be explained well in the report, and flagged cards fed back into Stage A review.
-- **Interference only visible after merging.** Mitigated by the final check, and by the generator prompt's guidance on distinct counterparties.
-- **Incidental labels could hide generator sloppiness.** Mitigated: they're only allowed after the repair attempts are exhausted and with oracle confirmation, and they're counted and shown in the report.
+- **Generator cost.** Mitigations: the estimate first, the 25-episode cap, sequential resumable slots, and the feasibility probe, which removes wasted attempts.
+- **Boundary settings produce disagreements.** This is by design, since thresholds are where TMS misses happen. Repair-once plus the two-slot threshold keeps healthy cards from being flagged by generator mistakes.
+- **Clean-window rule strictness.** Normal activity of the same kind near the window will often need repair. The generator prompt says so explicitly, and the funnel all-debits case is exempt.
+- **Interference only visible after combining.** Covered by the final check and the prompt guidance on distinct counterparties.
 
 ## Documentation and operational notes
 
-- Update `docs/architecture.md`: the Stage B flow, the bundle layout, the acceptance rule, incidental labels and the scoring contract.
-- Update `docs/user_guide.md`: running a test, which file goes to the TMS, keeping the answer key private, uploading alerts.
-- Update the answer key section of `docs/architecture.md` to match `answer_key.csv`, including the new columns.
-- Run `/ce:compound` after the first live run, especially on generator behavior and quarantine causes.
+- `docs/architecture.md`: the Stage B flow, the acceptance rule, masking, the bundle, scoring, the background provider ownership, and the reproducibility tuple.
+- `docs/user_guide.md`: running a test, which file goes where, keeping the answer key private, uploading alerts.
+- `/ce:compound` after the first live run: generator behavior, quarantine causes, the clean-window repair rate.
+
+## Review changes (2026-11-12, Fable Advisor)
+
+All 12 of the advisor's findings on the two plans were judged material; the Stage B ones are incorporated here:
+
+1. Detectors no longer run inside the generator's tool.
+2. Acceptance now requires coverage plus the oracle on both row sets, with repair-once-then-quarantine and undefined verdicts handled.
+3. Incidental labels are replaced by masking.
+4. No remap or shift: dates are allocated up front, there's a shared branch seed, and the final check re-asserts every label.
+5. The clean-window re-measure.
+6. The feasibility probe.
+7. Background customers in investigator cuts.
+8. Recall reported on single-flag episodes and on all episodes.
+
+From finding 12, the model compatibility proposer, re-planning, `report.html` and scenario mapping are cut from v1, and `stage_b/background.py` owns the provider protocol.
 
 ## Sources and references
 
