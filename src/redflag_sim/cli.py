@@ -77,14 +77,25 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if result.passed else 1
 
 
-ROUTER_CHOICES = ("model",)
+ROUTER_CHOICES = ("model", "jev", "both")
 
 
 def _routers(choice: str, backend: str | None) -> list:
+    """Routers to score. Jev is scored on its own (no fallback), so its failures count as errors."""
     from redflag_sim.intake.routing import ModelRouter
-    from redflag_sim.stage_a.backends import make_backend
+    from redflag_sim.stage_a.backends import make_backend, router_model_spec
 
-    return [ModelRouter(make_backend(backend))]
+    routers = []
+    if choice in ("model", "both"):
+        routers.append(ModelRouter(make_backend(backend, spec=router_model_spec())))
+    if choice in ("jev", "both"):
+        from redflag_sim.intake.jev import KEY_ENV, JevRouter
+
+        jev = JevRouter.from_env()
+        if not jev.api_key:
+            raise SystemExit(f"eval-routing --router {choice}: {KEY_ENV} is not set")
+        routers.append(jev)
+    return routers
 
 
 def _eval_routing(args: argparse.Namespace) -> int:
@@ -115,7 +126,7 @@ def _intake(args: argparse.Namespace) -> int:
     from redflag_sim.intake import author_cards, pdf_pages, split_statements
     from redflag_sim.intake.extract import document_text
     from redflag_sim.intake.routing import ModelRouter
-    from redflag_sim.stage_a.backends import make_backend
+    from redflag_sim.stage_a.backends import make_backend, router_model_spec
 
     source: Path = args.source
     if source.suffix.lower() == ".pdf":
@@ -126,7 +137,7 @@ def _intake(args: argparse.Namespace) -> int:
     out: Path = args.out
     statements = split_statements(document, backend, out / "split")
     items = author_cards(statements, backend, out / "authors", document=args.document or source.name,
-                         router=ModelRouter(backend))
+                         router=ModelRouter(make_backend(args.backend, spec=router_model_spec())))
     for item in items:
         # Developer CLI: the internal tags are printed here; the app never shows them.
         tags = " ".join(f"{t.code}:{t.probability:.2f}" for t in item.routing.tags) if item.routing else "-"

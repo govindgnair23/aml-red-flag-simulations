@@ -138,3 +138,14 @@ def test_failed_routing_still_drafts(tmp_path: Path) -> None:
     item = author_card(STATEMENT, model, tmp_path / "w", document="Doc", router=Broken())
 
     assert item.status == "draft" and item.routing is None
+
+
+def test_router_model_defaults_to_light_model_and_can_be_overridden(monkeypatch) -> None:
+    from redflag_sim.stage_a.backends import ROUTER_MODEL_ENV, router_model_spec
+
+    monkeypatch.delenv(ROUTER_MODEL_ENV, raising=False)
+    assert router_model_spec() == "openai:gpt-6-luna"
+    monkeypatch.setenv(ROUTER_MODEL_ENV, "anthropic:some-model")
+    assert router_model_spec() == "anthropic:some-model"
+    monkeypatch.setenv(ROUTER_MODEL_ENV, "gpt-x")
+    assert router_model_spec() == "openai:gpt-x"

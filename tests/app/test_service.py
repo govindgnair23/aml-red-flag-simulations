@@ -571,3 +571,37 @@ def test_an_older_home_gets_the_tags_columns(tmp_path: Path) -> None:
 
     assert "tags" in {r["name"] for r in store.all("PRAGMA table_info(cards)")}
     assert "tags" in {r["name"] for r in store.all("PRAGMA table_info(intake_items)")}
+
+
+def test_routing_backend_defaults_to_the_model(tmp_path: Path) -> None:
+    from redflag_sim.intake.routing import ModelRouter
+
+    service = make_service(tmp_path / "home", ScriptedModel(replies=[]))
+    assert isinstance(service._router(service._author()), ModelRouter)
+
+
+def test_jev_backend_without_a_key_falls_back_and_the_audit_says_why(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("JEV_API_KEY", raising=False)
+    service = make_service(tmp_path / "home", ScriptedModel(replies=intake_replies()))
+    service.store.set_setting("routing_backend", "jev")
+    session = service.open_session(TOKEN, HEADERS)
+
+    service.submit_text(session, "Customers may make several cash deposits just under $10,000.")
+    jobs.run_pending(service)
+
+    [item] = service.intake_items()
+    tags = service.card_tags(item["card_id"])
+    assert tags["router"].startswith("model:") and tags["primary"]["tag"] == "1A"
+    assert tags["fallback"] == {"from": "jev", "reason": "no key (JEV_API_KEY is not set)"}
+    [drafted] = [e for e in service.audit(item["card_id"]) if e["event"] == "drafted"]
+    assert drafted["record"]["tags"]["fallback"]["from"] == "jev"
+
+
+def test_settings_never_list_the_internal_routing_key(tmp_path: Path, memory_keyring) -> None:
+    service = make_service(tmp_path / "home")
+    session = service.open_session(TOKEN, HEADERS)
+    service.set_api_key(session, "jev", "jk-test")
+
+    view = service.settings_view()
+    assert "jev" not in json.dumps(view).lower()
+    assert memory_keyring.store[("redflag-sim", "JEV_API_KEY")] == "jk-test"
