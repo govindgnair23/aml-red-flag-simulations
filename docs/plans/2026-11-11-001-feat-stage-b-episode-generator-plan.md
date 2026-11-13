@@ -230,7 +230,7 @@ The bundle layout:
 
 ## Implementation units
 
-- [ ] **Unit 1: Run spec, allocator and feasibility probe**
+- [x] **Unit 1: Run spec, allocator and feasibility probe**
 
 **Goal:** Turn a run request into N reproducible, feasible slots with dates.
 

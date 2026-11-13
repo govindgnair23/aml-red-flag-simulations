@@ -1,0 +1,42 @@
+"""Runs inside the sandbox: build an episode (or a card's positive) world, export it, record facts.
+
+The script is copied in as ``episode.py``. ``settings.json`` (optional, next to this
+driver) is passed to ``build(settings)``; without it ``build()`` is called. The meta
+file records what the parent needs and cannot read from the CSVs: the world's seeds
+and each intervention's name, replaced rule, evidence tag, owner and window.
+"""
+
+import json
+from pathlib import Path
+
+import episode
+
+from redflag_sim.world.export import export
+
+settings_file = Path("settings.json")
+settings = json.loads(settings_file.read_text()) if settings_file.is_file() else None
+accepts = episode.build.__code__.co_argcount > 0  # no inspect: the driver runs under the import guard
+world = episode.build(settings) if accepts and settings is not None else episode.build()
+export(world, "out/world")
+declared = {}
+interventions = []
+for iv in world.interventions:
+    declared.update(iv.settings)
+    interventions.append({
+        "name": iv.name,
+        "replace": iv.replace,
+        "evidence": iv.evidence,
+        "customer_id": iv.customer.customer_id,
+        "account_id": iv.account.account_id,
+        "window": [iv.window[0].isoformat(), iv.window[1].isoformat()],
+        "settings": iv.settings,
+    })
+meta = {
+    "seed": world.seed,
+    "branch_seed": getattr(world, "branch_seed", None),
+    "script_seed": getattr(episode, "SEED", None),
+    "accepts_settings": accepts,
+    "declared": declared,
+    "interventions": interventions,
+}
+Path("out/meta.json").write_text(json.dumps(meta, default=str))
