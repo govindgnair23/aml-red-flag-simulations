@@ -248,6 +248,11 @@ flowchart LR
 
 **Verification:** The `ModelRouter` baseline is recorded. If it misses the 85% or 5% targets, the routing prompt is fixed before anything else in Phase 1.
 
+**Progress (2026-11-12):**
+- Landed: `intake/evaluate.py` (metrics, report), `redflag-sim eval-routing [--router model]` (opt-in, live), and a model-drafted labelled set of 55 statements (`status: draft`). `--router` is used instead of `--backend`, which already names the author harness (`deepagents|codex`).
+- Labels carry `acceptable` tags besides `required`: plausible extras that count as neither a miss nor a false positive, and are left out of the Brier score.
+- Pending: the user's confirmation of the labels, then the first live `ModelRouter` run as the baseline.
+
 - [ ] **Unit 2: Jev router (opt-in) with fallback**
 
 **Goal:** Jev as an alternative `TriageRouter`, evaluated on the same set; the default only if it wins.
