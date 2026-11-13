@@ -1,4 +1,4 @@
-"""Command line: ``redflag-sim app``, ``redflag-sim stage-a cards/<flag_id>``, ``redflag-sim intake <file>``."""
+"""Command line: ``redflag-sim app``, ``stage-a cards/<flag_id>``, ``intake <file>``, ``eval-routing``."""
 
 from __future__ import annotations
 
@@ -39,6 +39,13 @@ def main(argv: list[str] | None = None) -> int:
     intake.add_argument("--document", default=None, help="document name for citations (default: file name)")
     intake.add_argument("--out", type=Path, default=Path("runtime") / "intake", help="where to write drafts")
     intake.add_argument("--backend", choices=BACKENDS, default=None)
+    evaluation = commands.add_parser(
+        "eval-routing", help="score triage routing on the labelled set (live model calls; developer only)")
+    evaluation.add_argument("--router", choices=ROUTER_CHOICES, default="model",
+                            help="which routing backend to score")
+    evaluation.add_argument("--backend", choices=BACKENDS, default=None, help="author backend for the model router")
+    evaluation.add_argument("--set", dest="labelled", type=Path, default=None, help="labelled set (YAML)")
+    evaluation.add_argument("--out", type=Path, default=Path("runtime") / "eval", help="where to write the report")
     app = commands.add_parser("app", help="start the local app and open it in the browser")
     app.add_argument("--no-browser", action="store_true", help="do not open a browser window")
     args = parser.parse_args(argv)
@@ -50,6 +57,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "intake":
         return _intake(args)
+    if args.command == "eval-routing":
+        return _eval_routing(args)
 
     result = run_stage_a(
         args.card_dir,
@@ -67,6 +76,38 @@ def main(argv: list[str] | None = None) -> int:
     )
     return 0 if result.passed else 1
 
+
+ROUTER_CHOICES = ("model",)
+
+
+def _routers(choice: str, backend: str | None) -> list:
+    from redflag_sim.intake.routing import ModelRouter
+    from redflag_sim.stage_a.backends import make_backend
+
+    return [ModelRouter(make_backend(backend))]
+
+
+def _eval_routing(args: argparse.Namespace) -> int:
+    from datetime import datetime
+
+    from redflag_sim.intake.evaluate import LABELLED_SET, load_labelled, report, run
+
+    labelled = load_labelled(args.labelled or LABELLED_SET)
+    if labelled.status != "confirmed":
+        print("warning: the labelled set is not confirmed yet; the result is not a baseline", file=sys.stderr)
+    out: Path = args.out
+    today = datetime.now().astimezone().date().isoformat()
+    results = [run(labelled.flags, router, out / f"work-{today}" / str(i),
+                   progress=lambda m: print(m, file=sys.stderr))
+               for i, router in enumerate(_routers(args.router, args.backend))]
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"routing-{today}.md"
+    path.write_text(report(results, labelled, today), encoding="utf-8")
+    for r in results:
+        print(f"{r.backend}: primary {r.primary_accuracy:.1%}, missed {r.missed_rate:.1%}, "
+              f"Brier {r.brier:.4f}, errors {len(r.errors)}")
+    print(f"report: {path}")
+    return 0
 
 
 def _intake(args: argparse.Namespace) -> int:

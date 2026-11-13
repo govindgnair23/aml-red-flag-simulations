@@ -1,0 +1,405 @@
+# Labelled routing set (plan 2026-11-11-002, Unit 1).
+#
+# Red flag statements paraphrased from public FFIEC and FinCEN material, each with:
+#   primary:    the type that best describes it
+#   required:   every type whose playbook the red flag needs (always includes primary);
+#               a router that leaves one out has "missed a type"
+#   acceptable: plausible extra types, neither needed nor wrong (ignored by the metrics)
+#
+# Drafted by a model (2026-11-12). Status stays "draft" until a person confirms the labels;
+# only a confirmed set is used as the routing baseline. Taxonomy: intake/prompts/route.md.
+status: draft
+flags:
+  # ------------------------------------------------------------------ 1A amount-based
+  - id: f01
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Customers who provide insufficient or suspicious information; cash transactions
+    text: A customer makes several cash deposits on consecutive days, each just under $10,000, apparently to avoid currency transaction reporting.
+    primary: 1A
+    required: [1A]
+    acceptable: [1D]
+  - id: f02
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Efforts to avoid reporting or recordkeeping requirement
+    text: A customer repeatedly withdraws cash in amounts slightly below the reporting threshold.
+    primary: 1A
+    required: [1A]
+    acceptable: [1D]
+  - id: f03
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Funds transfers
+    text: Funds transfers are sent or received in large, round dollar amounts with no apparent business purpose.
+    primary: 1A
+    required: [1A]
+    acceptable: [1D]
+  - id: f04
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Efforts to avoid reporting or recordkeeping requirement
+    text: A customer buys several money orders or cashier's checks with cash, each just under $3,000, on the same day.
+    primary: 1A
+    required: [1A, 1D]
+  - id: f05
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Cash transactions
+    text: A customer makes frequent cash deposits at many branches on the same day that together add up to a large amount.
+    primary: 1A
+    required: [1A]
+    acceptable: [1D, 4B]
+  - id: f06
+    document: FinCEN Advisory FIN-2014-A005, funnel accounts and trade-based money laundering
+    citation: Red flags, funnel account activity
+    text: Cash deposits into one account are made in amounts below the reporting threshold in several different states.
+    primary: 1A
+    required: [1A, 4B]
+    acceptable: [3B, 1D]
+  # ------------------------------------------------------------------ 1B data completeness
+  - id: f07
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Funds transfers
+    text: Incoming wire transfers lack originator information, or the originator details are incomplete.
+    primary: 1B
+    required: [1B]
+    acceptable: [1D]
+  - id: f08
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Funds transfers
+    text: Funds transfers carry only vague payment descriptions such as "services" or "consulting" with no detail about what was bought.
+    primary: 1B
+    required: [1B]
+  - id: f09
+    document: FinCEN Advisory FIN-2020-A008, human trafficking
+    citation: Financial red flags
+    text: Payments into the account use different names or inconsistent beneficiary details for what appears to be the same person.
+    primary: 1B
+    required: [1B]
+    acceptable: [3A]
+  # ------------------------------------------------------------------ 1C denomination
+  - id: f10
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Cash transactions
+    text: A customer deposits large amounts of cash made up mostly of small bills such as $5, $10 and $20 notes.
+    primary: 1C
+    required: [1C]
+    acceptable: [1A]
+  - id: f11
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Cash transactions
+    text: A customer frequently exchanges small-denomination bills for $100 bills in significant amounts.
+    primary: 1C
+    required: [1C]
+    acceptable: [1A, 1D]
+  # ------------------------------------------------------------------ 1D channel / instrument
+  - id: f12
+    document: FinCEN Advisory FIN-2014-A005, funnel accounts and trade-based money laundering
+    citation: Red flags
+    text: Cash is deposited into the account and then promptly sent out by wire transfer, so the account is used only as a pass-through.
+    primary: 1D
+    required: [1D]
+    acceptable: [3B, 5A]
+  - id: f13
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Prepaid access
+    text: A customer buys large quantities of prepaid cards with cash.
+    primary: 1D
+    required: [1D]
+    acceptable: [1A]
+  - id: f14
+    document: FinCEN Advisory FIN-2019-A003, convertible virtual currency
+    citation: Red flags
+    text: Funds received from many different senders are quickly transferred to a virtual currency exchange.
+    primary: 1D
+    required: [1D, 3B]
+    acceptable: [5A]
+  - id: f15
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Monetary instruments
+    text: A customer pays for large purchases with sequentially numbered money orders or traveler's checks.
+    primary: 1D
+    required: [1D]
+    acceptable: [1A, 1B]
+  # ------------------------------------------------------------------ 2A self-relative
+  - id: f16
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Activity inconsistent with the customer's business
+    text: Transaction activity is inconsistent with the customer's stated occupation, for example a student receiving large wire transfers.
+    primary: 2A
+    required: [2A]
+    acceptable: [2C]
+  - id: f17
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Activity inconsistent with the customer's business
+    text: A business account receives cash deposits far larger than its stated business type and size would explain.
+    primary: 2A
+    required: [2A]
+    acceptable: [1A, 2B]
+  - id: f18
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Activity inconsistent with the customer's business
+    text: Monthly account activity is much larger than the expected volume the customer declared when opening the account.
+    primary: 2A
+    required: [2A]
+    acceptable: [5A]
+  - id: f19
+    document: FinCEN Advisory FIN-2020-A008, human trafficking
+    citation: Financial red flags
+    text: The account shows frequent spending on hotels, transport and online advertising that does not fit the customer's profile.
+    primary: 2A
+    required: [2A]
+    acceptable: [1D, 2C]
+  # ------------------------------------------------------------------ 2B peer-relative
+  - id: f20
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Activity inconsistent with the customer's business
+    text: A business deposits far more cash than other businesses of the same kind and size in its area.
+    primary: 2B
+    required: [2B]
+    acceptable: [2A, 1A]
+  - id: f21
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Activity inconsistent with the customer's business
+    text: A customer's wire transfer volume is unusually high compared with similar customers in the same line of business.
+    primary: 2B
+    required: [2B]
+    acceptable: [2A]
+  # ------------------------------------------------------------------ 2C assumed persona
+  - id: f22
+    document: FinCEN advisory material on benefits fraud
+    citation: Red flags
+    text: A customer who receives government benefits also receives large incoming wires and makes large cash deposits.
+    primary: 2C
+    required: [2C]
+    acceptable: [2A]
+  - id: f23
+    document: FinCEN Advisory FIN-2022-A002, elder financial exploitation
+    citation: Behavioral and financial red flags
+    text: An elderly customer's account suddenly shows large withdrawals and wire transfers that break from their established pattern.
+    primary: 5A
+    required: [5A, 2C]
+    acceptable: [2A]
+  - id: f24
+    document: FinCEN Advisory FIN-2022-A002, elder financial exploitation
+    citation: Financial red flags
+    text: A retiree on a fixed income starts sending repeated payments to an online acquaintance overseas.
+    primary: 2C
+    required: [2C]
+    acceptable: [2A, 5B, 4A]
+  # ------------------------------------------------------------------ 3A shared attributes
+  - id: f25
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Customers who provide insufficient or suspicious information
+    text: Several unrelated customers list the same address, phone number or email address.
+    primary: 3A
+    required: [3A]
+  - id: f26
+    document: FinCEN Advisory FIN-2020-A008, human trafficking
+    citation: Financial red flags
+    text: Many accounts are opened for different people with the same person acting as their contact or agent.
+    primary: 3A
+    required: [3A]
+    acceptable: [3B]
+  # ------------------------------------------------------------------ 3B network topology
+  - id: f27
+    document: FinCEN Advisory FIN-2014-A005, funnel accounts and trade-based money laundering
+    citation: Funnel account red flags
+    text: Funds from many accounts are funneled into one account and then wired out.
+    primary: 3B
+    required: [3B]
+    acceptable: [1D, 4A, 4B]
+  - id: f28
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Funds transfers
+    text: Funds are sent through several accounts and come back to the account they started from.
+    primary: 3B
+    required: [3B]
+  - id: f29
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Funds transfers
+    text: Funds move rapidly in and out of the account, leaving little balance, with no clear business purpose.
+    primary: 3B
+    required: [3B]
+    acceptable: [1D, 5A]
+  - id: f30
+    document: FinCEN Advisory FIN-2020-A008, human trafficking
+    citation: Financial red flags
+    text: Payroll deposits for several workers go into one account controlled by a third party.
+    primary: 3B
+    required: [3B]
+    acceptable: [3A]
+  - id: f31
+    document: FinCEN Advisory FIN-2014-A005, funnel accounts and trade-based money laundering
+    citation: Trade-based money laundering red flags
+    text: Payments for imported goods come from third parties unrelated to the buyer, often in other countries.
+    primary: 3B
+    required: [3B]
+    acceptable: [4A, 8]
+  - id: f32
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Funds transfers
+    text: Funds received from several foreign senders are pooled and then used for one large payment to a real estate escrow company.
+    primary: 3B
+    required: [3B]
+    acceptable: [1A, 4A]
+  # ------------------------------------------------------------------ 3C ownership
+  - id: f33
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Shell company activity
+    text: A company with no apparent business operations sends and receives large wire transfers.
+    primary: 3C
+    required: [3C]
+    acceptable: [3B, 2A]
+  - id: f34
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Shell company activity
+    text: Several layers of legal entities hide who ultimately owns or controls the account.
+    primary: 3C
+    required: [3C]
+    acceptable: [8]
+  # ------------------------------------------------------------------ 4A high-risk jurisdiction
+  - id: f35
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Funds transfers
+    text: Funds transfers go to or come from jurisdictions identified as high risk or non-cooperative.
+    primary: 4A
+    required: [4A]
+    acceptable: [1D]
+  - id: f36
+    document: FinCEN Alert FIN-2022-Alert003, Russian export control evasion
+    citation: Red flags
+    text: Payments go to companies in countries known as transshipment points for goods that are subject to export controls.
+    primary: 4A
+    required: [4A]
+    acceptable: [7, 8]
+  - id: f37
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Activity inconsistent with the customer's business
+    text: A nonprofit sends funds to high-risk countries with no clear link to its stated mission.
+    primary: 4A
+    required: [4A, 2C]
+    acceptable: [2A]
+  - id: f38
+    document: FinCEN Supplemental Advisory FIN-2024-A002, fentanyl precursor chemicals
+    citation: Red flags
+    text: A customer with no apparent need pays chemical suppliers abroad and receives funds from a different foreign country.
+    primary: 4A
+    required: [4A, 2A]
+    acceptable: [3B]
+  # ------------------------------------------------------------------ 4B geographic mismatch
+  - id: f39
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Customers who provide insufficient or suspicious information
+    text: A customer regularly transacts at branches far from where they live or do business.
+    primary: 4B
+    required: [4B]
+    acceptable: [1D]
+  - id: f40
+    document: FinCEN advisory material on human smuggling
+    citation: Red flags
+    text: Cash deposited in one region is withdrawn soon after at ATMs in a distant border area.
+    primary: 4B
+    required: [4B, 1D]
+    acceptable: [3B, 4A]
+  # ------------------------------------------------------------------ 5A volume / frequency change
+  - id: f41
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Activity inconsistent with the customer's business
+    text: A dormant account suddenly becomes active with large deposits and withdrawals.
+    primary: 5A
+    required: [5A]
+  - id: f42
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Customers who provide insufficient or suspicious information
+    text: A newly opened account receives heavy activity within its first weeks.
+    primary: 5A
+    required: [5A]
+    acceptable: [1A]
+  - id: f43
+    document: FinCEN Alert FIN-2023-Alert003, mail theft-related check fraud
+    citation: Red flags
+    text: Checks are deposited into a newly opened account and the funds are withdrawn rapidly.
+    primary: 5A
+    required: [5A, 1D]
+    acceptable: [3B]
+  # ------------------------------------------------------------------ 5B unjustified pattern change
+  - id: f44
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Activity inconsistent with the customer's business
+    text: A business's cash deposits rise sharply while its card and check receipts stay flat.
+    primary: 5B
+    required: [5B]
+    acceptable: [2A, 1D]
+  - id: f45
+    document: FinCEN Advisory FIN-2021-A004, ransomware
+    citation: Financial red flags
+    text: A customer with no history of virtual currency activity suddenly makes a large payment to a virtual currency exchange.
+    primary: 5B
+    required: [5B, 1D]
+    acceptable: [5A]
+  # ------------------------------------------------------------------ 6 event-triggered
+  - id: f46
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Other unusual or suspicious customer activity
+    text: Account activity spikes right before or after news reports of the customer's arrest or indictment.
+    primary: 6
+    required: [6]
+    acceptable: [5A]
+  - id: f47
+    document: FinCEN Alert FIN-2022-Alert001, Russian sanctions evasion
+    citation: Red flags
+    text: Funds are moved out of accounts shortly after the owner or a related party is designated for sanctions.
+    primary: 6
+    required: [6]
+    acceptable: [7, 3C]
+  # ------------------------------------------------------------------ 7 real-world grounded
+  - id: f48
+    document: FFIEC BSA/AML Examination Manual, Office of Foreign Assets Control
+    citation: Screening
+    text: Transactions involve an individual or entity on the OFAC Specially Designated Nationals list.
+    primary: 7
+    required: [7]
+  - id: f49
+    document: FFIEC BSA/AML Examination Manual, Politically exposed persons
+    citation: Risk factors
+    text: A politically exposed person or a close associate moves large sums that their known income cannot explain.
+    primary: 7
+    required: [7]
+    acceptable: [2A]
+  - id: f50
+    document: FinCEN advisory material on offshore entities
+    citation: Red flags
+    text: The customer is a company named in leaked offshore incorporation records.
+    primary: 7
+    required: [7]
+    acceptable: [3C]
+  # ------------------------------------------------------------------ 8 not observable
+  - id: f51
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Customers who provide insufficient or suspicious information
+    text: The customer provides identification documents that appear forged or altered.
+    primary: 8
+    required: [8]
+  - id: f52
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Customers who provide insufficient or suspicious information
+    text: The customer is reluctant to explain the purpose of a transaction and refuses to provide information.
+    primary: 8
+    required: [8]
+  - id: f53
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Bank employees
+    text: A bank employee lives a lavish lifestyle that their salary cannot support.
+    primary: 8
+    required: [8]
+  - id: f54
+    document: FinCEN Advisory FIN-2014-A005, funnel accounts and trade-based money laundering
+    citation: Trade-based money laundering red flags
+    text: Invoices show goods priced well above their market value.
+    primary: 8
+    required: [8]
+    acceptable: [4A, 1D]
+  - id: f55
+    document: FFIEC BSA/AML Examination Manual, Appendix F
+    citation: Other unusual or suspicious customer activity
+    text: Negative news reports link the customer to criminal activity.
+    primary: 8
+    required: [8]
+    acceptable: [6]
