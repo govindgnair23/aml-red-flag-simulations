@@ -359,7 +359,7 @@ The bundle layout:
 
 **Verification:** Every branch is covered, and the mutation tests fail as intended.
 
-- [ ] **Unit 4: Generator agent and repair loop**
+- [x] **Unit 4: Generator agent and repair loop**
 
 **Goal:** Turn a slot into an accepted episode, a masked acceptance or a recorded failure, in at most 3 attempts.
 
@@ -390,7 +390,7 @@ The bundle layout:
   - the number of detector runs equals the number of attempts, not the number of tool calls
 - Stray files are cleared.
 
-**Verification:** The offline tests pass. One opt-in live two-flag episode is accepted.
+**Verification:** The offline tests pass. One opt-in live two-flag episode is accepted. *(2026-11-12: the offline tests pass; the opt-in live episode has not been run yet.)*
 
 - [ ] **Unit 5: Background provider, combine and final check**
 
