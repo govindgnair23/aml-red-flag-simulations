@@ -66,6 +66,7 @@ From `docs/brainstorms/2026-11-10-red-flag-type-coverage-requirements.md`:
 - **The extra tables come from the type coverage plan** (2026-11-11-002). The bundle and data dictionary are generated from `export.COLUMNS`, not hard-coded.
 - **No documents (R38) and no training variants (R39).** The bundle carries a format version, so later additions are additive. *Assumption:* the origin's "brainstorm R38/R39 before Stage B fixes its output format" is satisfied by that versioning, not by blocking.
 - **SQL detectors only,** as in Stage A.
+- **Transaction-only evidence in format version 1.** The type coverage plan's Phase 4 (Unit 10) generalizes evidence to rows of any observable table. When it lands, `evidence_txn_ids` becomes `evidence_refs`, acceptance and scoring work over references, investigator cuts include the referenced non-transaction rows, and the bundle format goes to version 2. Keep evidence handling behind one helper in `accept.py` and `score.py`, so that change is local.
 - **Cut from v1, after review:**
   - **The model-written compatibility proposer (R22).** With 2–4 approved cards, the allocator pairs everything that passes `check_conflicts`. Add the proposer when there are enough cards for selection to matter.
   - **Incidental labels.** These are replaced by masking (see the key decisions).
