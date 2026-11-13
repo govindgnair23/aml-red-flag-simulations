@@ -6,9 +6,9 @@
 #               a router that leaves one out has "missed a type"
 #   acceptable: plausible extra types, neither needed nor wrong (ignored by the metrics)
 #
-# Drafted by a model (2026-11-12). Status stays "draft" until a person confirms the labels;
+# Drafted by a model and confirmed by the user (2026-11-12). Status "draft" until a person confirms;
 # only a confirmed set is used as the routing baseline. Taxonomy: intake/prompts/route.md.
-status: draft
+status: confirmed
 flags:
   # ------------------------------------------------------------------ 1A amount-based
   - id: f01
