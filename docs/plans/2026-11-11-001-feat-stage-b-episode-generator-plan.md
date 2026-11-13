@@ -270,7 +270,7 @@ The bundle layout:
 
 **Verification:** A constraint matrix passes, and the probe rejects planted infeasible vectors without model calls.
 
-- [ ] **Unit 2: Episode script contract and the `run_episode` tool (no detectors)**
+- [x] **Unit 2: Episode script contract and the `run_episode` tool (no detectors)**
 
 **Goal:** A sandboxed build-and-measure tool that never touches detectors.
 

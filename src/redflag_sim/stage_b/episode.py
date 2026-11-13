@@ -20,11 +20,19 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import date, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
+from redflag_sim.cards import Card
 from redflag_sim.sandbox import SCRIPT_IMPORTS, run_script
+from redflag_sim.stage_a.examples import settings_mismatches
+from redflag_sim.stage_a.oracle import expected_verdict
+from redflag_sim.stage_b.spec import Slot, SlotFlag
+from redflag_sim.world.measure import branch_states, measure, measure_rows, read_csv
 
 _DRIVER = Path(__file__).with_name("_episode_driver.py")
 BUILD_TIMEOUT = 120.0
@@ -77,3 +85,302 @@ def run_build(
         return BuildRun(script, ok=False, error="the script exited before build() finished (no world was exported)")
     meta = json.loads(result.outputs["meta.json"].read_text())
     return BuildRun(script, ok=True, world_dir=result.workdir / "out" / "world", meta=meta)
+
+
+# --------------------------------------------------------------------------- checking
+#: Stats re-measured over *all* rows of the same kind in the window (the clean-window rule).
+CLEAN_STATS = frozenset({"count", "amount", "span_days"})
+#: Stats recorded both ways but never failed: the funnel card counts ordinary debits itself.
+EXEMPT_STATS = frozenset({"debit_credit_ratio"})
+#: A customer's first posting may come this many days after the slot's history start.
+HISTORY_SLACK_DAYS = 31
+
+
+@dataclass(frozen=True)
+class FlagReport:
+    """One targeted flag, measured on the rows tagged with its id."""
+
+    flag_id: str
+    tagged_txn_ids: tuple[str, ...]
+    account_ids: tuple[str, ...]
+    customer_ids: tuple[str, ...]
+    first_day: date | None
+    last_day: date | None
+    requested: dict[str, Any]
+    #: Measured on the tagged rows.
+    realized: dict[str, Any]
+    #: Re-measured on every row of the same kind on the evidence accounts inside the window.
+    window: dict[str, Any]
+    #: Dimensions recorded both ways but not checked: ``{dim: {"tagged": x, "window": y}}``.
+    exempt: dict[str, dict[str, Any]]
+    mismatches: tuple[str, ...]
+    clean_mismatches: tuple[str, ...]
+    verdict: str | None
+    failing: tuple[str, ...]
+    undefined: tuple[str, ...]
+    problems: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        out = {k: getattr(self, k) for k in self.__dataclass_fields__}
+        for key in ("first_day", "last_day"):
+            out[key] = out[key].isoformat() if out[key] else None
+        return out
+
+
+@dataclass(frozen=True)
+class EpisodeReport:
+    """What ``run_episode`` found. ``problems`` is generator-facing text; nothing about detectors."""
+
+    slot: Slot
+    built: bool
+    error: str = ""
+    world_dir: Path | None = None
+    flags: tuple[FlagReport, ...] = ()
+    issues: tuple[str, ...] = ()
+    meta: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def error_problem(self) -> str:
+        return f"The script failed to build its world: {self.error}"
+
+    @property
+    def problems(self) -> list[str]:
+        return [self.error_problem] if not self.built else list(self.issues)
+
+    @property
+    def ok(self) -> bool:
+        return self.built and not self.issues
+
+    def flag(self, flag_id: str) -> FlagReport:
+        for f in self.flags:
+            if f.flag_id == flag_id:
+                return f
+        raise KeyError(flag_id)
+
+    def format(self) -> str:
+        """The report as the generator sees it."""
+        if not self.built:
+            return f"ERROR: {self.error_problem}"
+        lines = ["OK: the episode built and every check passed." if self.ok else
+                 f"The episode built, with {len(self.issues)} problem(s) to fix."]
+        for f in self.flags:
+            lines.append(f"\nFlag {f.flag_id}: {len(f.tagged_txn_ids)} tagged transaction(s), "
+                         f"{f.first_day or '-'} to {f.last_day or '-'}; card verdict: {f.verdict or 'undecided'}")
+            for key, wanted in sorted(f.requested.items()):
+                lines.append(f"  {key}: asked {wanted!r}, built {f.realized.get(key)!r}")
+        if self.issues:
+            lines.append("\nProblems:")
+            lines += [f"- {p}" for p in self.issues]
+        return "\n".join(lines)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "slot": self.slot.to_dict(),
+            "built": self.built,
+            "error": self.error,
+            "flags": [f.to_dict() for f in self.flags],
+            "problems": self.problems,
+        }
+
+
+def _day(row: dict[str, str]) -> date:
+    return date.fromisoformat(row["ts"][:10])
+
+
+def _condition_phrase(card: Card, ref: str) -> str:
+    cid = ref.partition(".")[0]
+    return f"{cid} ({card.condition(cid).text.strip()})"
+
+
+def _measured(card: Card) -> list[tuple[str, dict[str, Any]]]:
+    return [(d.name, d.measure) for d in card.variation_dimensions if d.measure]
+
+
+def check_flag(
+    card: Card, flag: SlotFlag, rows: list[dict[str, str]], tags: dict[str, str],
+    owners: dict[str, str], states: dict[str, str],
+) -> FlagReport:
+    tagged = [r for r in rows if tags.get(r["txn_id"]) == flag.flag_id]
+    accounts = sorted({r["account_id"] for r in tagged})
+    customers = sorted({owners[a] for a in accounts})
+    realized = measure_rows(_measured(card), tagged, states)
+    in_window = [
+        r for r in rows
+        if r["account_id"] in accounts and flag.window_start <= _day(r) <= flag.window_end
+    ]
+    window: dict[str, Any] = {}
+    exempt: dict[str, dict[str, Any]] = {}
+    clean: list[str] = []
+    for d in card.variation_dimensions:
+        stat = (d.measure or {}).get("stat")
+        if not d.measure or not tagged:
+            continue
+        if stat in EXEMPT_STATS:
+            exempt[d.name] = {"tagged": realized.get(d.name),
+                              "window": measure(d.name, d.measure, in_window, states)[d.name]}
+        elif stat in CLEAN_STATS and d.measure.get("code"):
+            again = measure(d.name, d.measure, in_window, states)[d.name]
+            window[d.name] = again
+            if again != realized.get(d.name):
+                clean.append(
+                    f"{d.name}: the tagged activity gives {realized.get(d.name)!r}, but all "
+                    f"{d.measure['code']} activity on the same accounts in the window gives {again!r}"
+                )
+    mismatches = settings_mismatches(card, flag.settings, realized) if tagged else []
+    verdict = expected_verdict(card, realized) if tagged else None
+    problems: list[str] = []
+    fid = flag.flag_id
+    problems += [f"Flag {fid} settings: {m}" for m in mismatches]
+    problems += [
+        f"Flag {fid}: untagged activity of the same kind inside its window ({flag.window_start}..{flag.window_end}) "
+        f"changes what the red flag looks like; keep it out or tag it. {c}" for c in clean
+    ]
+    if verdict is not None and verdict.expected != "fire":
+        for phrase in dict.fromkeys(_condition_phrase(card, r) for r in verdict.failing):
+            problems.append(f"Flag {fid}: the tagged activity does not meet {phrase}")
+        undecided = [*verdict.undefined, *(c.ref for c in verdict.checks if c.indeterminate)]
+        for phrase in dict.fromkeys(_condition_phrase(card, r) for r in undecided):
+            problems.append(f"Flag {fid}: make this setting unambiguous: {phrase}")
+    outside = [r for r in tagged if not flag.window_start <= _day(r) <= flag.window_end]
+    if outside:
+        problems.append(
+            f"Flag {fid}: {len(outside)} tagged transaction(s) fall outside its window "
+            f"{flag.window_start}..{flag.window_end}"
+        )
+    days = sorted(_day(r) for r in tagged)
+    return FlagReport(
+        flag_id=fid,
+        tagged_txn_ids=tuple(r["txn_id"] for r in tagged),
+        account_ids=tuple(accounts),
+        customer_ids=tuple(customers),
+        first_day=days[0] if days else None,
+        last_day=days[-1] if days else None,
+        requested=dict(flag.settings),
+        realized=realized,
+        window=window,
+        exempt=exempt,
+        mismatches=tuple(mismatches),
+        clean_mismatches=tuple(clean),
+        verdict=verdict.expected if verdict else None,
+        failing=verdict.failing if verdict else (),
+        undefined=verdict.undefined if verdict else (),
+        problems=tuple(problems),
+    )
+
+
+def _components(rows: list[dict[str, str]], owners: dict[str, str]) -> dict[str, str]:
+    """Customer -> component representative, joining customers that move money between them."""
+    parent = {c: c for c in owners.values()}
+
+    def find(c: str) -> str:
+        while parent[c] != c:
+            parent[c] = parent[parent[c]]
+            c = parent[c]
+        return c
+
+    for r in rows:
+        other = r.get("counterparty_account") or ""
+        if other in owners:
+            a, b = find(owners[r["account_id"]]), find(owners[other])
+            parent[a] = b
+    return {c: find(c) for c in parent}
+
+
+def _arrangement_problems(slot: Slot, reports: list[FlagReport], rows, owners) -> list[str]:
+    carried = [r for r in reports if r.customer_ids]
+    customers = sorted({c for r in carried for c in r.customer_ids})
+    if slot.arrangement == "same_customer" and len(customers) > 1:
+        return [(f"The slot is same_customer: every flag's tagged activity must be on one customer's accounts; "
+                 f"it is on {len(customers)} customers.")]
+    if slot.arrangement == "linked":
+        if len(customers) == 1:
+            return [("The slot is linked: the flags must be carried by different customers, connected by "
+                     "money the episode moves between them; they are all on one customer.")]
+        component = _components(rows, owners)
+        if len({component[c] for c in customers}) > 1:
+            return [("The slot is linked, but no transfer connects the customers carrying its flags; add "
+                     "transfers between their accounts (world.transfer) that are part of the story.")]
+    return []
+
+
+def _timing_problems(slot: Slot, reports: list[FlagReport]) -> list[str]:
+    spans = sorted((r.first_day, r.last_day, r.flag_id) for r in reports if r.first_day and r.last_day)
+    out = []
+    if slot.timing == "sequential":
+        for (a0, a1, a), (b0, b1, b) in pairwise(spans):
+            if b0 <= a1:
+                out.append(f"The slot is sequential, but the activity of {a} ({a0}..{a1}) and {b} ({b0}..{b1}) "
+                           "overlap.")
+            elif (b0 - a1).days - 1 < slot.min_gap_days:
+                out.append(f"The slot is sequential: only {(b0 - a1).days - 1} day(s) separate {a} and {b}; "
+                           f"this slot needs at least {slot.min_gap_days}.")
+    elif slot.timing == "concurrent":
+        for i, (a0, a1, a) in enumerate(spans):
+            for b0, b1, b in spans[i + 1:]:
+                if not (a0 <= b1 and b0 <= a1):
+                    out.append(f"The slot is concurrent, but the activity of {a} ({a0}..{a1}) and {b} "
+                               f"({b0}..{b1}) do not overlap.")
+    return out
+
+
+def _history_problems(slot: Slot, rows, owners, customers: list[dict[str, str]]) -> list[str]:
+    out = []
+    latest_first = slot.history_start + timedelta(days=HISTORY_SLACK_DAYS)
+    by_customer: dict[str, list[date]] = {}
+    for r in rows:
+        by_customer.setdefault(owners[r["account_id"]], []).append(_day(r))
+    for c in customers:
+        days = by_customer.get(c["customer_id"])
+        who = f"{c['name']} ({c['customer_id']})"
+        if not days:
+            out.append(f"Customer {who} has no history; give every customer ordinary activity from "
+                       f"{slot.history_start}.")
+        elif min(days) > latest_first:
+            out.append(f"Customer {who}'s history starts {min(days)}; it must start by {slot.history_start} "
+                       f"(at least 6 months before the first red flag window).")
+    early = [r for r in rows if _day(r) < slot.history_start]
+    if early:
+        out.append(f"{len(early)} transaction(s) fall before the slot's history start {slot.history_start}.")
+    if slot.period_end is not None:
+        late = [r for r in rows if _day(r) > slot.period_end]
+        if late:
+            out.append(f"{len(late)} transaction(s) fall after the run period ends ({slot.period_end}).")
+    return out
+
+
+def check_episode(slot: Slot, cards: Mapping[str, Card], run: BuildRun) -> EpisodeReport:
+    """Measure a built episode against its slot. Reads only the exported CSVs and the build meta."""
+    if not run.ok or run.world_dir is None:
+        return EpisodeReport(slot, built=False, error=run.error)
+    world_dir = run.world_dir
+    rows = read_csv(world_dir / "observable" / "transactions.csv")
+    customers = read_csv(world_dir / "observable" / "customers.csv")
+    owners = {a["account_id"]: a["customer_id"] for a in read_csv(world_dir / "observable" / "accounts.csv")}
+    tags = {e["txn_id"]: e["tag"] for e in read_csv(world_dir / "answer" / "evidence.csv")}
+    states = branch_states(world_dir)
+    issues: list[str] = []
+    if run.meta.get("seed") != slot.seed:
+        issues.append(f"Build the world with World(seed=SEED, ...) where SEED = {slot.seed} (the slot's seed); "
+                      f"it used {run.meta.get('seed')}.")
+    if run.meta.get("branch_seed") != slot.branch_seed:
+        issues.append(f"Build the world with World(..., branch_seed=BRANCH_SEED) where BRANCH_SEED = "
+                      f"{slot.branch_seed} (the run's branch seed); it used {run.meta.get('branch_seed')}.")
+    present = set(tags.values())
+    for flag_id in slot.flag_ids:
+        if flag_id not in present:
+            issues.append(f"Flag {flag_id}: no transactions are tagged for it (use evidence=\"{flag_id}\").")
+    for tag in sorted(present - set(slot.flag_ids)):
+        issues.append(f"Tag {tag!r} is not one of this slot's flags ({', '.join(slot.flag_ids)}); tag each "
+                      "flag's activity with evidence=\"<flag id>\" and nothing else.")
+    reports = [check_flag(cards[f.flag_id], f, rows, tags, owners, states) for f in slot.flags]
+    for r in reports:
+        issues.extend(r.problems)
+    issues += _arrangement_problems(slot, reports, rows, owners)
+    issues += _timing_problems(slot, reports)
+    issues += _history_problems(slot, rows, owners, customers)
+    return EpisodeReport(slot, True, world_dir=world_dir, flags=tuple(reports), issues=tuple(issues), meta=run.meta)
+
+
+def run_episode(script: Path, slot: Slot, cards: Mapping[str, Card], out_dir: Path) -> EpisodeReport:
+    """Build ``script`` in the sandbox and check it against ``slot``. Never runs a detector."""
+    return check_episode(slot, cards, run_build(script, out_dir))
