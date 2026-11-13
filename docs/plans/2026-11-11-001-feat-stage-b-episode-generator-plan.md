@@ -135,6 +135,18 @@ Plan 2026-11-09-001 is merged on master (`795e5e2`).
   - A card is flagged "needs review" in the report only when two or more slots quarantine on it.
   - The reverse case (the oracle says don't fire, the detector fires) is repaired as an unintended or off-target hit.
 - **Mask, don't label, a co-occurrence that can't be repaired away.** Sometimes another approved detector fires on an episode and repairs can't remove it. The pair (episode, flag) is then recorded as an "unverified co-occurrence": it isn't added as truth and doesn't count toward coverage. For investigator scoring, that flag is excluded for that episode (no reward, no penalty). It is listed in the report.
+- **Every multi-flag slot has an explicit arrangement and timing, chosen by the allocator.** Without this, a "two-flag" episode could be two unrelated customers stuck together.
+  - **Arrangement** (who carries the red flags):
+    - `same_customer`: every red flag is on one customer's accounts.
+    - `linked`: different customers, connected by money flow the episode creates. For example, several depositors structure cash into one account that funnels it onward.
+    - Unrelated customers are never allowed in a multi-flag slot.
+  - **Timing** (when they happen):
+    - `sequential`: non-overlapping windows, separated by a gap at least as long as the longer card's window. One customer can show one red flag in spring and another in autumn.
+    - `concurrent`: overlapping windows. Allowed only when the flags don't interfere, which means both of these hold:
+      1. `check_conflicts` passes (they don't replace the same activity), and
+      2. the activity the cards measure doesn't overlap: no shared transaction code between the cards' measured dimensions on the same accounts. Otherwise one flag's transactions would change the other's measured settings, and the clean-window check would reject it anyway.
+    - When concurrent isn't allowed, the allocator falls back to sequential.
+  - The allocator mixes arrangements and timings across a run, so both appear when N allows. The slot spec carries them, and acceptance verifies them (see Unit 3).
 - **Slots get their dates up front, so nothing is shifted at merge.**
   - The allocator places each slot's red flag window and history start inside the run period, and the slot spec carries them.
   - Opaque IDs come from per-slot seeds. The merge checks for ID collisions and fails loudly; the ID length must make collisions negligible, verified in tests.
@@ -209,7 +221,7 @@ The bundle layout:
 - `answer/`:
   - `answer_key.csv`: episode_id, flag_id, card_version, detector_sha256, evidence_txn_ids, account_ids, customer_ids, window_start, window_end, variation_settings, evidence_jaccard
   - `masked.csv`: episode_id, flag_id, reason
-  - `episodes.csv`
+  - `episodes.csv`: episode_id, customer_ids, arrangement (`single`, `same_customer`, `linked`), timing (`single`, `sequential`, `concurrent`), script, seed. The report breaks recall down by arrangement and timing too.
   - `evidence.csv`
 - `scripts/`: one script per episode, plus its seed.
 - `manifest.json`: format version, run spec, card versions and hashes, package version, profile-set hash and status, model, backend.
@@ -236,6 +248,7 @@ The bundle layout:
 - The allocator is a pure function; the feasibility probe is the only part that does I/O.
 - Pairing uses `check_conflicts` on the cards' intervention kinds, which needs a cheap way to know what a card's interventions replace. Derive it from the positive example's built world.
 - Dates: windows are spread across the run period, and history starts at least 6 months before each window.
+- Multi-flag slots get an arrangement (`same_customer` or `linked`) and a timing (`sequential` or `concurrent`), with one window per flag. `concurrent` is chosen only when the non-interference test in the key decisions passes. Otherwise the slot falls back to `sequential`, with the required gap.
 
 **Execution note:** Implement test-first.
 
@@ -249,6 +262,10 @@ The bundle layout:
 - Conflicting interventions are never paired.
 - An infeasible vector (funnel `n_states=5`, `n_deposits=4`) is resampled. After the bound, the relaxation is reported.
 - Every slot's window lies inside the run period, with at least 6 months of history before it.
+- Structuring and funnel share the cash deposit code, so a structuring-plus-funnel slot is never `concurrent` on the same accounts. It gets `sequential` windows separated by at least the longer card's window.
+- Two cards with disjoint measured codes and no conflict can be `concurrent`.
+- A run with N ≥ 6 and at least 3 multi-flag slots contains both arrangements and both timings.
+- No multi-flag slot is "unrelated customers".
 
 **Verification:** A constraint matrix passes, and the probe rejects planted infeasible vectors without model calls.
 
@@ -275,6 +292,11 @@ The bundle layout:
   - mismatches between the clean-window measure and the tag-based measure
   - oracle failures and undefined verdicts, as condition text
   - history-length or date-window violations
+  - arrangement and timing violations:
+    - `same_customer`: every flag's evidence is on one customer.
+    - `linked`: there are transfers that connect the flags' customers.
+    - `sequential`: the windows don't overlap and the gap holds.
+    - `concurrent`: the windows overlap.
 - The tool's run root holds only the script and the slot spec, never card detectors. The tool command has no path to the cards directory.
 
 **Patterns to follow:** `stage_a/examples.run_example`, `realized_settings`, `settings_mismatches`; `stage_a/tools.run_example_report`; `world/measure.measure_rows`.
@@ -284,6 +306,10 @@ The bundle layout:
 - A normal cash deposit inside the structuring window gives a clean-window mismatch.
 - The funnel all-debits ratio records both values without failing.
 - Missing or extra flag tags are reported.
+- Arrangement and timing violations are reported:
+  - a `same_customer` slot whose evidence spans two customers
+  - a `linked` slot with no connecting transfer
+  - `sequential` windows that overlap
 - A conflict surfaces as a world error.
 - Short history or an out-of-window date is reported.
 - Same script and seed give byte-identical exports.
