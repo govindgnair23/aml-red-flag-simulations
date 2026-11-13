@@ -321,7 +321,7 @@ The bundle layout:
 
 **Verification:** Fixture episodes measure correctly, and the isolation tests pass under `REDFLAG_SIM_SANDBOX=seatbelt` and `guard`.
 
-- [ ] **Unit 3: Acceptance checker**
+- [x] **Unit 3: Acceptance checker**
 
 **Goal:** Classify an episode as accepted, repairable, masked or quarantined, using the six-part rule.
 
