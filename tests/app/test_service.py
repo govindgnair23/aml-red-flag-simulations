@@ -605,3 +605,38 @@ def test_settings_never_list_the_internal_routing_key(tmp_path: Path, memory_key
     view = service.settings_view()
     assert "jev" not in json.dumps(view).lower()
     assert memory_keyring.store[("redflag-sim", "JEV_API_KEY")] == "jk-test"
+
+
+def test_rerouting_a_changed_meaning_asks_only_the_new_questions(tmp_path: Path, monkeypatch) -> None:
+    import yaml
+
+    from redflag_sim import playbooks
+
+    from .conftest import routing_reply
+
+    root = tmp_path / "playbooks"
+    for tag, keys in {"1A": ["amount_band"], "2A": ["who", "amount_band"], "5A": ["change"]}.items():
+        (root / tag).mkdir(parents=True)
+        (root / tag / "playbook.yaml").write_text(yaml.safe_dump(
+            {"tag": tag, "questions": [{"key": k, "text": f"Question {k}?"} for k in keys]}), encoding="utf-8")
+    monkeypatch.setattr(playbooks, "ROOT", root)
+    model = ScriptedModel(replies=[*intake_replies(), routing_reply("2A", 0.9, '[{"tag": "1A", "p": 0.7}]')])
+    service = make_service(tmp_path / "home", model)
+    session = service.open_session(TOKEN, HEADERS)
+    service.submit_text(session, "Customers may make several cash deposits just under $10,000.")
+    jobs.run_pending(service)
+    [item] = service.intake_items()
+    card_id = item["card_id"]
+    assert service.card(card_id).tags == ("1A", "5A") and service.unanswered_questions(card_id) == []
+    version = service.card(card_id).version
+
+    service.reroute(session, card_id, "Cash deposits far above what this customer's job would explain.")
+    jobs.run_pending(service)
+
+    card = service.card(card_id)
+    assert card.tags == ("2A", "1A") and set(card.playbooks) == {"2A", "1A"} and card.version == version + 1
+    assert service.unanswered_questions(card_id) == ["who"]
+    [rerouted] = [e for e in service.audit(card_id) if e["event"] == "rerouted"]
+    assert rerouted["record"]["tags"]["primary"]["tag"] == "2A" and set(rerouted["record"]["playbooks"]) == {"2A", "1A"}
+    with pytest.raises(NotAllowed):
+        service.reroute(None, card_id, "x")

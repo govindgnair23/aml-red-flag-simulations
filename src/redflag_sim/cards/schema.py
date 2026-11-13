@@ -145,6 +145,39 @@ class Source:
     text: str
 
 
+#: Internal taxonomy tags (``intake.routing.TAGS``), never shown to the user (R40).
+_TAG = re.compile(r"^(?:[1-5][A-D]|[678])$")
+
+
+@dataclass(frozen=True)
+class Phase:
+    """One timeframe phase of a card, e.g. a baseline before the window (R41)."""
+
+    name: str
+    weeks: int
+
+
+def _card_extras(card_id: str, data: dict[str, Any]) -> dict[str, Any]:
+    """The optional routing fields (tags, playbook versions, timeframe); absent on legacy cards."""
+    tags = data.get("tags") or []
+    playbooks = data.get("playbooks") or {}
+    phases = data.get("timeframe") or []
+    if not isinstance(tags, list) or not all(isinstance(t, str) and _TAG.match(t) for t in tags):
+        raise CardError(f"{card_id}: tags must be a list of taxonomy tags")
+    if not isinstance(playbooks, dict) or not all(isinstance(v, str) and v for v in playbooks.values()):
+        raise CardError(f"{card_id}: playbooks must map a tag to a version")
+    if not isinstance(phases, list):
+        raise CardError(f"{card_id}: timeframe must be a list of phases")
+    timeframe = []
+    for phase in phases:
+        weeks = phase.get("weeks") if isinstance(phase, dict) else None
+        if not isinstance(weeks, int) or isinstance(weeks, bool) or weeks < 1 or not phase.get("phase"):
+            raise CardError(f"{card_id}: each timeframe phase needs a name (phase) and whole weeks >= 1")
+        timeframe.append(Phase(str(phase["phase"]), weeks))
+    return {"tags": tuple(tags), "playbooks": {str(k): str(v) for k, v in playbooks.items()},
+            "timeframe": tuple(timeframe)}
+
+
 @dataclass(frozen=True)
 class Card:
     id: str
@@ -156,6 +189,11 @@ class Card:
     variation_dimensions: tuple[VariationDimension, ...]
     detector_version: int | None = None
     notes: str | None = None
+    #: Routing (optional; legacy cards have none): primary tag first, the playbook version per
+    #: tag the card was built with (R55), and the composed timeframe phases (R41).
+    tags: tuple[str, ...] = ()
+    playbooks: dict[str, str] = field(default_factory=dict)
+    timeframe: tuple[Phase, ...] = ()
 
     def condition(self, condition_id: str) -> Condition:
         for c in self.conditions:
@@ -256,6 +294,7 @@ class Card:
             variation_dimensions=dimensions,
             detector_version=data.get("detector_version"),
             notes=data.get("notes"),
+            **_card_extras(card_id, data),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -276,6 +315,12 @@ class Card:
         out["variation_dimensions"] = [d.to_dict() for d in self.variation_dimensions]
         if self.notes is not None:
             out["notes"] = self.notes
+        if self.tags:
+            out["tags"] = list(self.tags)
+        if self.playbooks:
+            out["playbooks"] = dict(self.playbooks)
+        if self.timeframe:
+            out["timeframe"] = [{"phase": p.name, "weeks": p.weeks} for p in self.timeframe]
         return out
 
 
