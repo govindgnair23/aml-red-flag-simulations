@@ -1,7 +1,7 @@
 ---
 title: "feat: Approval refinements (condition scope, threshold margins, answer order, durations in days)"
 type: feat
-status: active
+status: completed
 date: 2026-11-14
 origin: docs/brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md
 ---
@@ -98,7 +98,7 @@ The first live approvals in the local app found four problems. This plan fixes t
 
 ## Implementation units
 
-- [ ] **Unit 1: Scope and precision on the card (schema, migration)**
+- [x] **Unit 1: Scope and precision on the card (schema, migration)**
   - Files: `src/redflag_sim/cards/schema.py`, `src/redflag_sim/cards/scope.py` (new: code labels, `scope_codes`), `src/redflag_sim/cards/__init__.py`, `cards/rf_funnel_account/card.yaml`, `cards/rf_cash_structuring/card.yaml`.
   - `Scope` dataclass; `Condition.scope`, `Condition.aggregate`; `Param.precision`, `margin`, `precision_why`; validation (known codes of the stated direction; `same_as` in `depends_on`; approximate needs a positive margin; precision only on numeric, non-`multiple_of` thresholds).
   - `Card.scope_for(ref)` (follows `same_as`), `Card.measure_for(dimension)` (measure plus scope), `Card.margins()`.
@@ -106,34 +106,34 @@ The first live approvals in the local app found four problems. This plan fixes t
   - Repo cards get scopes (funnel c4: wires, cash withdrawals, ATM, person-to-person) and precisions (funnel 80% approximate ±5 points; everything else firm; the $10,000 CTR amount firm).
   - Tests: `tests/cards/test_scope_and_precision.py`: round-trip, validation errors, `unanswered` on a card without the fields (it still loads), `set_scope` / `set_param(precision=)` bump the version.
 
-- [ ] **Unit 2: Oracle, measures and sweep use scope and margins**
+- [x] **Unit 2: Oracle, measures and sweep use scope and margins**
   - Files: `src/redflag_sim/world/measure.py` (`select_rows` honours `scope`), `stage_a/examples.py`, `stage_a/checks.py`, `stage_a/questions.py`, `stage_a/scenarios.py` (all via `card.measure_for`), `stage_a/oracle.py` (`within_margin`, `either`, `margin_hits`), `stage_a/sweep.py` (outside-margin boundaries, `within_margin` status, summary count).
   - Over-citation feedback names out-of-scope kinds.
   - Tests: unit tests in `tests/stage_a/test_oracle.py` and `test_sweep.py` additions for margins; measure scope test in `tests/world/test_realized_settings.py`.
 
-- [ ] **Unit 3: Prompts**
+- [x] **Unit 3: Prompts**
   - Files: `intake/prompts/card_author.md` (propose a scope per aggregate condition with a plain question; propose firm/approximate with a reason; regulatory amounts firm; no blanket margin), `stage_a/prompts/detector_author.md` (count only scoped codes; `same_as`; implement the threshold as written, margins are for judging only), `stage_a/prompts/example_author.md` (scope, and keep in-scope ordinary activity out of the evidence window; approximate thresholds: choose defaults clearly outside the margin).
   - Intake: strip nothing new (scope and precision are proposals the user confirms on Meaning).
   - Tests: an offline test asserts the detector author's message contains the scope and the precision.
 
-- [ ] **Unit 4: Durations in days (R66)**
+- [x] **Unit 4: Durations in days (R66)**
   - Files: `cards/render.py` (`format_duration`, `format_days`, `SEMANTICS_WORDS`; `format_value` uses them), `stage_a/questions.py` (edge text), `app/ui/pages/meaning.py` (radio words), `stage_a/scenarios.py` (day settings shown in days).
   - Tests: `tests/cards/test_durations.py` (168 h → "7 days", 135 h → "5 days and 15 hours", 18 h → "18 hours", 24 h → "1 day"); `tests/app/test_ui.py` AppTest scan of Meaning (both cards) finds no hour count of 24 or more; the edge question text test in `tests/stage_a/test_questions.py`.
 
-- [ ] **Unit 5: Meaning page asks for scope and precision**
+- [x] **Unit 5: Meaning page asks for scope and precision**
   - Files: `app/service.py` (`set_scope`, `edit_param(precision=, margin=)`, `unanswered`, gates in `confirm_meaning`, `start_stage_a`, `approval_blockers`), `app/ui/pages/meaning.py` (checklist per aggregate condition, "the same transactions as condition N" option, "Is 80% a firm line, or roughly 80%?" and "How close is close enough?" with a suggested default; confirm disabled while anything is unanswered), `app/ui/pages/check.py` (points back to Meaning when unanswered).
   - No codes, tags or YAML shown: codes appear only as plain labels.
   - Tests: service tests for the gates and the edits (version bump, state via the state machine); AppTest: a card without scopes shows the checklist and cannot be confirmed until answered.
 
-- [ ] **Unit 6: Edge questions first, change warning, carry-over (R65)**
+- [x] **Unit 6: Edge questions first, change warning, carry-over (R65)**
   - Files: `app/ui/Home.py` (Edge questions before Review examples), `app/ui/common.py` (`NEXT_PAGE` for `behavior_review` is Edge questions when any are unresolved; `next_page(card_id)`), `pages/edge.py` (warning plus confirm), `pages/behavior.py` (points to edge questions first; the disagree form shows the warning), `app/service.py` (`ChangeNeedsConfirmation`, `answer_changes_card`, `confirm_change=`, `_carry_over` in `run_stage_a_job`).
   - Tests: service: an edge answer that changes the card is refused without `confirm_change`; after a re-check, agreed scenarios with unchanged settings and expected result are carried over and a changed one is not; AppTest: the edge page shows the warning before saving.
 
-- [ ] **Unit 7: Funnel regression fixture**
+- [x] **Unit 7: Funnel regression fixture**
   - Files: `tests/stage_a/fixtures/funnel_positive.py` (parameterized positive: `n_deposits`, `outflow_ratio`, ordinary rent and card spend in the window), `tests/stage_a/fixtures/funnel_all_debits.sql` (the committed detector: every debit), `tests/stage_a/fixtures/funnel_outflows.sql` (scoped, existing), `tests/stage_a/fixtures/funnel_gt_deposits.sql` (planted `> 4` instead of `>= 4`), `tests/stage_a/test_funnel_regression.py`.
   - Asserts: the all-debits detector over-cites on the positive and the scoped one does not, and the feedback names card purchases and bill payments; at `outflow_ratio = 0.79` the all-debits detector is a detector failure under a firm 80% and `within_margin` under "about 80% ±5 points"; the planted firm `>` mistake is caught at `n_deposits = 4` with c4 approximate.
 
-- [ ] **Unit 8: Docs**
+- [x] **Unit 8: Docs**
   - `docs/architecture.md` (card contract: `scope`, `precision`, `margin`; oracle `either`; sweep boundaries; Local app: gates, warning, carry-over, page order; answer-key `margins`; Stage B rule), `docs/user_guide.md` (Meaning checklist and firm/approximate; edge questions first; durations), the variant sweep solution note (funnel caveat resolved).
 
 ## System-wide impact
@@ -153,3 +153,15 @@ The first live approvals in the local app found four problems. This plan fixes t
 - Requirements R62–R66: `docs/brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md` ("Approval refinements", 2026-11-14).
 - `docs/solutions/logic-errors/variant-sweep-oracle-span-and-semantics-2026-11-09.md`
 - `docs/solutions/integration-issues/local-app-state-ownership-and-worker-recovery-2026-11-10.md`
+
+## Implementation status (2026-11-14)
+
+All units landed on `feat/approval-refinements`, offline only (fake and scripted models). `uv run pytest` (484 passed) and `uv run ruff check .` pass.
+
+Deviations and notes:
+
+- The committed `cards/rf_funnel_account/detector.sql` and `review.md` are unchanged (the historical prototype that sums every debit). It is kept as the regression fixture `tests/stage_a/fixtures/funnel_all_debits.sql`. The card now carries the scope, so the next Stage A run in the app writes a scoped detector.
+- Answering an edge question with the semantics the card already had ("no" on structuring) still confirms it and bumps the version, as before. It now asks first, and the agreed scenarios carry over, so the re-check costs no answers.
+- The deterministic "in-scope ordinary activity inside the evidence window" example check is deferred (see Open questions); the example author prompt covers it.
+
+Not verified here (needs live model calls, opt-in): re-running the funnel and structuring cards in the app with a real author model.
