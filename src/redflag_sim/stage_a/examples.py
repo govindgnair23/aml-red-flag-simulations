@@ -133,7 +133,7 @@ def realized_settings(card: Card, run: ExampleRun) -> dict[str, Any]:
     if run.world_dir is None:
         return {}
     measured = measure_world(
-        ((d.name, d.measure) for d in card.variation_dimensions if d.measure), run.world_dir
+        ((d.name, card.measure_for(d)) for d in card.variation_dimensions if d.measure), run.world_dir
     )
     out = {d.name: run.declared.get(d.name) for d in card.variation_dimensions if not d.measure}
     out.update(measured)

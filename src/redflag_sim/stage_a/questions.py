@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from redflag_sim.cards import Card, CardError, set_param
+from redflag_sim.cards.render import format_days, format_duration
 from redflag_sim.cards.schema import SEMANTICS
 from redflag_sim.world.measure import evidence_rows, select_rows
 
@@ -76,7 +77,7 @@ def _other(semantics: str) -> str:
 
 
 def _first_last(o: VariantOutcome, dimension: str, card: Card) -> tuple[datetime, datetime] | None:
-    spec = card.dimension(dimension).measure or {}
+    spec = card.measure_for(card.dimension(dimension)) or {}
     rows = select_rows(evidence_rows(o.vrun.run.world_dir), spec)
     if not rows:
         return None
@@ -102,12 +103,12 @@ def _question(card: Card, o: VariantOutcome, ref: str) -> EdgeQuestion | None:
         hours = (last - first).total_seconds() / 3600
         situation = (
             f"The first is on {first:%A} at {first:%H:%M} and the last on {last:%A} at {last:%H:%M}: "
-            f"that is {days} calendar days, but only {hours:g} hours apart."
+            f"that is {days} calendar days, but only {format_duration(hours)} apart."
         )
     else:
         situation = f"{noun.rstrip('.')}: {o.variant.settings.get(check.dimension)}."
     text = (
-        f"{situation} Should this still count as within {p.value} days?"
+        f"{situation} Should this still count as within {format_days(p.value)}?"
         + (f" (Why the limit exists: {p.why})" if p.why else "")
     )
     return EdgeQuestion(

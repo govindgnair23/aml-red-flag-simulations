@@ -6,10 +6,13 @@ from redflag_sim.cards.schema import (
     CardError,
     Condition,
     Param,
+    Scope,
     Source,
     VariationDimension,
     rule_warnings,
     set_param,
+    set_scope,
+    unanswered,
 )
 
 __all__ = [
@@ -17,6 +20,7 @@ __all__ = [
     "CardError",
     "Condition",
     "Param",
+    "Scope",
     "Source",
     "VariationDimension",
     "dump_card",
@@ -24,5 +28,7 @@ __all__ = [
     "load_card",
     "rule_warnings",
     "set_param",
+    "set_scope",
     "set_status",
+    "unanswered",
 ]

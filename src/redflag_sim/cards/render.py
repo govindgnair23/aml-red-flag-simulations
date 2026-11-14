@@ -44,6 +44,55 @@ def _number(value: float) -> str:
     return f"{value:,.2f}"
 
 
+def _plural(n: float, word: str) -> str:
+    return f"{_amount(n)} {word}{'' if n == 1 else 's'}"
+
+
+def _amount(n: float) -> str:
+    n = round(n, 2)
+    return f"{int(n):,}" if float(n).is_integer() else f"{n:,.2f}".rstrip("0").rstrip(".")
+
+
+def format_duration(hours: float) -> str:
+    """A duration as a person reads it (R66): days from 24 hours up, hours only below a day.
+
+    168 → "7 days", 135 → "5 days and 15 hours", 18 → "18 hours", 24 → "1 day".
+    Every page, sentence, scenario, edge question and check message uses this.
+    """
+    hours = round(float(hours), 2)
+    if abs(hours) < 24:
+        return _plural(hours, "hour")
+    days, rest = divmod(hours, 24)
+    rest = round(rest, 2)
+    if rest == 0:
+        return _plural(days, "day")
+    return f"{_plural(days, 'day')} and {_plural(rest, 'hour')}"
+
+
+def format_days(days: float) -> str:
+    """A number of days (fractions allowed) through the same rule, e.g. 1.5 → "1 day and 12 hours"."""
+    return format_duration(float(days) * 24)
+
+
+#: How days are counted, in plain words (R66). Shown wherever the choice is made or explained.
+SEMANTICS_WORDS = {
+    "calendar_days": "counted by calendar date (Monday to Sunday is 7 days)",
+    "rolling_hours": "counted from the exact time (Monday 5 pm to the next Monday 5 pm)",
+}
+
+
+def format_margin(p: Param) -> str:
+    """An approximate threshold's margin in plain words, e.g. "give or take 5 points"."""
+    m = p.margin or 0
+    if p.unit == "ratio":
+        return f"give or take {_amount(m * 100)} points"
+    if p.unit == "usd":
+        return f"give or take ${_number(m)}"
+    if p.unit == "days":
+        return f"give or take {format_days(m)}"
+    return f"give or take {_amount(m)}"
+
+
 def format_value(p: Param) -> str:
     """A parameter's value as the user reads it, e.g. "$10,000", "80%", "5 calendar days"."""
     if p.unit == "usd" and p.comparison == "multiple_of" and p.tolerance:
@@ -55,10 +104,10 @@ def format_value(p: Param) -> str:
         return f"{_number(p.value * 100)}%"
     if p.unit == "days":
         if p.semantics == "calendar_days":
-            return f"{_number(p.value)} calendar day{'s' if p.value != 1 else ''}"
+            return f"{_number(p.value)} calendar day{'s' if p.value != 1 else ''}"  # whole days by definition
         if p.semantics == "rolling_hours":
-            return f"{_number(p.value * 24)} hours"
-        return f"{_number(p.value)} days"
+            return f"{format_days(p.value)} (counted from the exact time)"
+        return format_days(p.value)
     if p.unit == "count":
         return _number(p.value)
     return str(p.value)
@@ -79,7 +128,10 @@ def render_line(card: Card, condition_id: str) -> Line:
         previous = None
         if name is not None:
             p = condition.params[name]
-            segments.append(ParamField(f"{condition_id}.{name}", p, format_value(p)))
+            shown = format_value(p)
+            if p.effective_margin:
+                shown = f"about {shown} ({format_margin(p)})"
+            segments.append(ParamField(f"{condition_id}.{name}", p, shown))
             previous = p
     return Line(condition_id, tuple(segments))
 

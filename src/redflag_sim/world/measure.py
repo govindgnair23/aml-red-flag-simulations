@@ -4,8 +4,9 @@ The sweep asks an example for settings (e.g. ``n_deposits = 2``); the script rec
 what it claims to have used; this module measures what was actually built, from the
 exported CSVs, so the expected verdict never rests on the script's word.
 
-A measure is ``{"stat": <stat>, "code": <optional code>, "direction": <optional>}``
-over the evidence-tagged transactions. Results per dimension ``name``:
+A measure is ``{"stat": <stat>, "code": <optional code>, "direction": <optional>,
+"scope": <optional>}`` over the evidence-tagged transactions (``Card.measure_for`` adds the
+condition's confirmed scope). Results per dimension ``name``:
 
 - ``count``, ``distinct_accounts``, ``distinct_branches``, ``distinct_branch_states``: int
 - ``span_days``: calendar days from the first to the last posting, inclusive; also
@@ -31,10 +32,18 @@ from typing import Any
 
 
 def select_rows(rows: Iterable[Mapping[str, str]], spec: Mapping[str, Any]) -> list[Mapping[str, str]]:
-    """The rows a measure covers: optionally only one ``code`` and/or ``direction``."""
+    """The rows a measure covers: optionally only one ``code`` and/or ``direction``.
+
+    A ``scope`` (``{"direction": ..., "codes": [...]}``, the confirmed scope of the condition
+    the dimension varies) keeps, of the rows moving in that direction, only those codes;
+    rows moving the other way are not affected (e.g. scoped debits over all deposits).
+    """
+    scope = spec.get("scope") or {}
+    codes = set(scope.get("codes") or ())
     return [
         r for r in rows
         if spec.get("code") in (None, r["code"]) and spec.get("direction") in (None, r["direction"])
+        and (not codes or r["direction"] != scope.get("direction") or r["code"] in codes)
     ]
 
 

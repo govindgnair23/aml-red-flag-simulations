@@ -34,6 +34,8 @@ def build(settings: dict | None = None) -> World:
 - Honour every setting exactly, **including values outside the dimension's range** (e.g. 2 deposits when the range starts at 3, or an amount of exactly 10000.00). Other code checks the realized world against the card; it is not your job to decide whether a setting still makes the red flag true.
 - For each `days` dimension also accept `<name>_start_time` and `<name>_end_time` (`"HH:MM"`, or `None`): the time of day of the first and the last posting in that span. Place the first posting on the first day and the last on the last day of the span.
 - Keep the world identical apart from the intervention: open the same accounts whatever the settings (open the most any setting may need), keep the same normal model, and draw every value through named draws, so a different setting changes only the postings it governs.
+- A condition's `scope` says which transactions it counts (`direction` plus `codes`, or `same_as` an earlier condition). Only evidence postings are measured, so inside the intervention window, ordinary activity must not include transactions in a condition's scope that are not part of the red flag (for example, no ordinary ATM withdrawals in the window when ATM withdrawals count as money moving on). Ordinary activity outside the scope (rent, card purchases) may continue.
+- For a threshold with `precision: approximate` and a `margin`, choose default settings clearly outside the margin (so the positive is unambiguous), and break it in a near-miss by more than the margin.
 - Keep cash postings inside branch hours (Mon–Sat, 08:00–18:00): move a window or a posting off Sunday rather than failing.
 
 How to write them:

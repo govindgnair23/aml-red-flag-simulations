@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from redflag_sim.cards import Card
-from redflag_sim.cards.render import format_value
+from redflag_sim.cards.render import format_days, format_value
 from redflag_sim.stage_a.examples import POSITIVE
 from redflag_sim.world.measure import read_csv, select_rows
 
@@ -105,7 +105,7 @@ def scenario_rows(observable_dir: Path, txn_ids: set[str]) -> tuple[ScenarioRow,
 def _deciding(card: Card, run, result, params: tuple[str, ...]) -> set[str]:
     if result is not None and result.ok and result.fired:
         return {t for hit in result.hits for t in hit.txn_ids}
-    filters = [card.dimension(d.name).measure or {} for d in card.variation_dimensions
+    filters = [card.measure_for(d) or {} for d in card.variation_dimensions
                if set(d.params) & set(params)]
     evidence = set(run.evidence_txn_ids)
     rows = [r for r in read_csv(run.observable_dir / "transactions.csv") if r["txn_id"] in evidence]
@@ -128,6 +128,9 @@ def _setting_phrase(card: Card, key: str, value: Any) -> str:
                     shown = f"${value:,.2f}"
                 elif p.unit == "ratio":
                     shown = f"{value * 100:g}%"
+                elif p.unit == "days" and (d.measure or {}).get("stat") != "span_days" and isinstance(
+                        value, int | float):
+                    shown = format_days(value)
             return f"{label[0].lower()}{label[1:]}: {shown}"
     return f"{key}: {value}"
 

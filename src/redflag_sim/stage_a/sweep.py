@@ -13,7 +13,11 @@
 
    - realized != requested → example failure (the example author's problem)
    - oracle undefined → an edge question for the user, not a failure
+   - inside an approximate threshold's margin → ``within_margin``: either result is fine
    - detector != oracle → detector failure, reported by condition and parameter
+
+Approximate thresholds (R63, R64) are probed just outside their margin on each side,
+never inside it; firm thresholds keep exact boundaries (``<`` vs ``<=``, timing extremes).
 """
 
 from __future__ import annotations
@@ -63,7 +67,7 @@ class VariantRun:
 @dataclass(frozen=True)
 class VariantOutcome:
     vrun: VariantRun
-    #: "pass" | "detector_failure" | "example_failure" | "undefined" | "skipped"
+    #: "pass" | "detector_failure" | "example_failure" | "undefined" | "skipped" | "within_margin"
     status: str
     expected: str | None = None
     actual: str | None = None
@@ -138,18 +142,24 @@ NUMERIC_UNITS = ("count", "days", "usd", "ratio")
 
 
 def _outside(card: Card, ref: str) -> float:
-    """The closest value on the failing side of a threshold."""
+    """The closest value on the failing side of a threshold (outside its margin, if any)."""
     p = card.param(ref)
     step, at = _steps(card, ref)
+    margin = p.effective_margin
+    if margin:
+        return at - margin - step if p.comparison in (">=", ">") else at + margin + step
     if p.comparison in (">=", ">"):
         return at - step if p.comparison == ">=" else at
     return at + step if p.comparison == "<=" else at
 
 
 def _inside(card: Card, ref: str) -> float:
-    """The closest value on the passing side of a threshold."""
+    """The closest value on the passing side of a threshold (outside its margin, if any)."""
     p = card.param(ref)
     step, at = _steps(card, ref)
+    margin = p.effective_margin
+    if margin and p.comparison in (">=", ">", "<=", "<"):
+        return at + margin + step if p.comparison in (">=", ">") else at - margin - step
     return {">": at + step, "<": at - step}.get(p.comparison, at)
 
 
@@ -181,6 +191,12 @@ def _threshold_variants(card: Card, d: VariationDimension, ref: str) -> list[Var
     if p.unit not in NUMERIC_UNITS or p.comparison == "multiple_of":
         return []  # codes, states and roundness rules are covered by the dimension's values
     step, at = _steps(card, ref)
+    if p.effective_margin and p.comparison in (">=", ">", "<=", "<"):
+        # Approximate: inside the margin either result is fine, so probe just outside it.
+        out = [({d.name: value}, f"{ref} margin edge")
+               for value in dict.fromkeys(_clean(v, p.unit) for v in (_outside(card, ref), _inside(card, ref)))
+               if _valid(d, p.unit, value)]
+        return [Variant("", {**s, **_pins(card, s)}, (ref,), purpose) for s, purpose in out]
     candidates = [at - step, at, at + step]
     if p.unit == "usd" and _stat(d) == "amount":
         # With a round-amount rule, also step on its grid, so a boundary case stays round, and
@@ -234,6 +250,18 @@ def _pairwise(card: Card, limit: int) -> list[Variant]:
     return out[:limit]
 
 
+def _inside_a_margin(card: Card, settings: dict[str, Any]) -> bool:
+    """Whether a setting lies inside an approximate threshold's margin (never planned, R64)."""
+    for name, value in settings.items():
+        if name not in _dim_names(card) or not isinstance(value, int | float):
+            continue
+        for ref in card.dimension(name).params:
+            p = card.param(ref)
+            if p.effective_margin and abs(value - p.value) <= p.effective_margin + 1e-9:
+                return True
+    return False
+
+
 def user_variants(examples: Iterable[tuple[str, dict[str, Any]]]) -> list[Variant]:
     """Permanent user examples (``questions.load_user_examples``) as variants with a fixed verdict."""
     return [
@@ -259,7 +287,7 @@ def plan_variants(card: Card, *, max_pairwise: int = MAX_PAIRWISE) -> list[Varia
     out = []
     for v in planned:
         key = tuple(sorted(v.settings.items()))
-        if key in seen:
+        if key in seen or _inside_a_margin(card, v.settings):
             continue
         seen.add(key)
         out.append(Variant(_describe(v.settings), v.settings, v.params, v.purpose))
@@ -320,6 +348,12 @@ def judge(card: Card, detector: Path, variants: list[VariantRun]) -> SweepResult
         if expected is None:
             status = "skipped" if verdict is not None and verdict.indeterminate else "undefined"
             outcomes.append(VariantOutcome(vr, status, None, actual, result=result))
+            continue
+        if expected == "either" and result.ok:
+            outcomes.append(VariantOutcome(vr, "within_margin", expected, actual, result=result))
+            continue
+        if expected == "either":
+            outcomes.append(VariantOutcome(vr, "detector_failure", expected, actual, result.error, result))
             continue
         wanted = "fired" if expected == "fire" else "silent"
         status = "pass" if actual == wanted else "detector_failure"

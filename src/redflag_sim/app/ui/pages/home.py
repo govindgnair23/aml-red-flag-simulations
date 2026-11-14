@@ -1,10 +1,10 @@
 import streamlit as st
 
 from redflag_sim.app.ui.common import (
-    NEXT_PAGE,
     STATE_WORDS,
     act,
     example_cards_dir,
+    next_page,
     require_session,
     service,
 )
@@ -21,7 +21,8 @@ st.markdown(
     "2. **Triage**: see which red flags can be tested with transaction data.\n"
     "3. **Meaning**: check the sentence and its numbers.\n"
     "4. **Run the check**: the system writes and tests a detector automatically.\n"
-    "5. **Review examples** and **Edge questions**: say whether each example should be flagged.\n"
+    "5. **Edge questions**, then **Review examples**: settle the cases the wording leaves open, then say "
+    "whether each example should be flagged.\n"
     "6. **Approve**."
 )
 
@@ -33,7 +34,7 @@ for c in cards:
     cols = st.columns([3, 3, 2])
     cols[0].markdown(f"**{c['id']}** (version {c['version']})")
     cols[1].write(STATE_WORDS.get(c["state"], c["state"]) + (" (a check is running)" if c["job"] else ""))
-    target = NEXT_PAGE.get(c["state"])
+    target = next_page(c["id"], c["state"])
     if target and cols[2].button(f"Next: {target[1]}", key=f"next_{c['id']}"):
         st.session_state["card_id"] = c["id"]
         st.switch_page(target[0])

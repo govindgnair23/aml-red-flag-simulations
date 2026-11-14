@@ -18,6 +18,7 @@ from typing import Any
 
 from redflag_sim.cards import Card
 from redflag_sim.cards.render import format_value
+from redflag_sim.cards.scope import code_words
 from redflag_sim.detect import DetectorResult, run_detector
 from redflag_sim.stage_a.examples import ExampleRun
 from redflag_sim.stage_a.oracle import expected_verdict
@@ -40,7 +41,7 @@ def likely_mishandled(card: Card, observable_dir: Path, txn_ids: tuple[str, ...]
     world_dir = observable_dir.parent
     rows = transaction_rows(world_dir, txn_ids)
     realized = measure_rows(
-        ((d.name, d.measure) for d in card.variation_dimensions if d.measure), rows, branch_states(world_dir)
+        ((d.name, card.measure_for(d)) for d in card.variation_dimensions if d.measure), rows, branch_states(world_dir)
     )
     return list(expected_verdict(card, realized).failing)
 
@@ -94,8 +95,25 @@ def background_check(card: Card, detector: Path, worlds: list[Path]) -> CheckRes
                        {"fired": fired, "suspects": suspects})
 
 
+def out_of_scope(card: Card, rows: list[dict[str, str]]) -> list[tuple[str, tuple[str, ...]]]:
+    """Per scoped condition, the codes of these rows that its confirmed scope leaves out."""
+    out = []
+    for c in card.conditions:
+        scope = card.scope_of(c.id) if c.scope is not None and c.scope.same_as is None else None
+        if scope is None:
+            continue
+        left_out = sorted({r["code"] for r in rows if r["direction"] == scope.direction} - set(scope.codes))
+        if left_out:
+            out.append((c.id, tuple(left_out)))
+    return out
+
+
 def overcitation_check(card: Card, cases: list[tuple[str, ExampleRun, DetectorResult]]) -> CheckResult:
-    """Cited ``txn_ids`` must be evidence postings, on every case that fired as it should."""
+    """Cited ``txn_ids`` must be evidence postings, on every case that fired as it should.
+
+    When the extra transactions are kinds a condition's confirmed scope leaves out (e.g.
+    card purchases for "money moving on"), the author is told those kinds, never the data.
+    """
     findings, feedback = [], []
     checked = 0
     for label, run, result in cases:
@@ -106,10 +124,15 @@ def overcitation_check(card: Card, cases: list[tuple[str, ExampleRun, DetectorRe
         extra = {t for hit in result.hits for t in hit.txn_ids} - evidence
         if extra:
             findings.append(f"{label}: cited {len(extra)} transaction(s) that are not part of the red flag")
+            scoped = out_of_scope(card, transaction_rows(run.observable_dir.parent, extra))
+            hint = "".join(
+                f" They include {code_words(codes)} ({', '.join(codes)}), which the confirmed scope of {cid} "
+                f"leaves out: {cid} counts only {', '.join(card.scope_of(cid).codes)}."
+                for cid, codes in scoped
+            ) or " (for example ordinary debits in the same window)."
             feedback.append(
                 f"On {label}, the hits' txn_ids include {len(extra)} transaction(s) that do not make the "
-                "red flag true (for example ordinary debits in the same window). Cite only the "
-                "transactions that satisfy the conditions."
+                f"red flag true.{hint} Count and cite only the transactions that satisfy the conditions."
             )
     if not findings:
         return CheckResult("over_citation", True, (f"no over-citation on {checked} firing case(s)",))

@@ -27,7 +27,9 @@ summary = service().stage_a_summary(card_id) or {}
 if summary.get("sweep"):
     s = summary["sweep"]
     st.caption(f"Automatic check: {s.get('pass', 0)} of {s.get('variants', 0)} variations behaved as the card says; "
-               "the detector stayed silent on ordinary bank activity.")
+               "the detector stayed silent on ordinary bank activity."
+               + (f" {s['within_margin']} fell inside a \"roughly\" number's margin, where either result is right."
+                  if s.get("within_margin") else ""))
 
 if state == "approved":
     st.success("Approved.")
@@ -45,6 +47,8 @@ else:
         st.write("Answer what is listed above, then come back here to approve.")
         if any(b.startswith(("Example not answered", "You were not sure", "You disagreed")) for b in blockers):
             st.page_link("pages/behavior.py", label="Go to Review examples to answer each example", icon="➡️")
+        if any(b.startswith("Answer on Meaning") for b in blockers):
+            st.page_link("pages/meaning.py", label="Go to Meaning to answer the open questions", icon="📝")
         if any(b.startswith("Edge question") for b in blockers):
             st.page_link("pages/edge.py", label="Go to Edge questions", icon="➡️")
         if any("check" in b for b in blockers):
