@@ -134,7 +134,7 @@ The intended product is a chat interface with the agent behind it. The user past
 
 **Approval refinements (added 2026-11-14, from the first live approvals)**
 
-These came from approving the structuring and funnel cards in the app. On the funnel card, "debits" counted the customer's rent and card spending, so the detector cited about 20 unrelated transactions and fired at 79%, against an 80% threshold. On the structuring card, answering an edge question silently sent the card back to the check and discarded 7 scenario answers. The numbers R62–R65 continue after the type coverage requirements (R40–R61).
+These came from approving the structuring and funnel cards in the app. On the funnel card, "debits" counted the customer's rent and card spending, so the detector cited about 20 unrelated transactions and fired at 79%, against an 80% threshold. On the structuring card, answering an edge question silently sent the card back to the check and discarded 7 scenario answers. The numbers R62–R66 continue after the type coverage requirements (R40–R61).
 
 - R62. **Every aggregate condition has a confirmed scope.**
   - Any condition that sums, counts or compares transactions states which transactions count: kinds and channels, direction, and whether transfers between the customer's own accounts are included.
@@ -153,6 +153,13 @@ These came from approving the structuring and funnel cards in the app. On the fu
   - Edge questions (which can change the card) are shown before scenarios (which can't).
   - Before an answer that changes the card is applied, the app says so: "This answer changes what the red flag means, so the check will run again."
   - After a re-check, "agree" answers carry over for scenarios whose settings and expected result are unchanged. Only new or changed scenarios need an answer.
+- R66. **Durations are shown in days; hours only below a day.** Everywhere a person reads a duration (the Meaning page, the meaning sentence, scenarios, edge questions, check results):
+  - A duration of 24 hours or more is written in days, e.g. "7 days", not "168 hours". A remainder is added only when it's needed: "5 days and 15 hours".
+  - Hours appear only for durations under a day, e.g. "18 hours".
+  - The rolling vs. calendar choice is explained in plain words, not as a unit:
+    - calendar: "counted by calendar date (Monday to Sunday is 7 days)"
+    - rolling: "counted from the exact time (Monday 5 pm to the next Monday 5 pm)"
+  - Stored values and semantics don't change; only what's displayed.
 
 **Recorded scope, not yet designed (added 2026-11-09)**
 
