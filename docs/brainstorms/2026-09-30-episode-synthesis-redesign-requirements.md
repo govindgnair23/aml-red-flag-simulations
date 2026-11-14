@@ -132,6 +132,28 @@ The intended product is a chat interface with the agent behind it. The user past
   - We don't claim the answer key is hidden from hosts that have file access (Claude Code, Codex). Answer keys are written to a separate directory. A host must never be used as the system under test in the same workspace.
   - Institution profile answers sent through an MCP host also reach that host's model provider. The adapter must say so.
 
+**Approval refinements (added 2026-11-14, from the first live approvals)**
+
+These came from approving the structuring and funnel cards in the app. On the funnel card, "debits" counted the customer's rent and card spending, so the detector cited about 20 unrelated transactions and fired at 79%, against an 80% threshold. On the structuring card, answering an edge question silently sent the card back to the check and discarded 7 scenario answers. The numbers R62–R65 continue after the type coverage requirements (R40–R61).
+
+- R62. **Every aggregate condition has a confirmed scope.**
+  - Any condition that sums, counts or compares transactions states which transactions count: kinds and channels, direction, and whether transfers between the customer's own accounts are included.
+  - The card author proposes the scope, and the user confirms it on the Meaning page as a plain checklist, e.g. "Which money leaving the account counts as moving on? wires, cash withdrawals, ATM, person-to-person; not card purchases, not bills and rent".
+  - Meaning cannot be confirmed while a scope is unanswered.
+  - The detector author, the card's own check (oracle and measures) and the example author all use the same confirmed scope.
+- R63. **Thresholds are firm or approximate.**
+  - Each threshold parameter is marked **firm** (exact, e.g. the $10,000 currency transaction report amount) or **approximate**, with a margin (e.g. "about 80%, give or take 5 points").
+  - The card author proposes which, with a reason. The user confirms in plain words: "Is 80% a firm line, or roughly 80%?" and, if roughly, "How close is close enough?", with a suggested default.
+  - There is no blanket default margin; regulatory amounts default to firm.
+- R64. **Inside a margin, either result is acceptable.**
+  - In Stage A, a detector result inside an approximate threshold's margin is not a mistake. Boundary variants for approximate thresholds sit just outside the margin on each side. Firm thresholds keep exact boundary variants, so `<` vs `<=` and calendar vs. rolling mistakes are still caught.
+  - In Stage B, labelled episodes never use variation settings inside a margin, because their ground truth would be ambiguous.
+  - The card and the answer key record the margins used.
+- R65. **Answers that change meaning come first, and are flagged; agreed scenarios carry over.**
+  - Edge questions (which can change the card) are shown before scenarios (which can't).
+  - Before an answer that changes the card is applied, the app says so: "This answer changes what the red flag means, so the check will run again."
+  - After a re-check, "agree" answers carry over for scenarios whose settings and expected result are unchanged. Only new or changed scenarios need an answer.
+
 **Recorded scope, not yet designed (added 2026-11-09)**
 
 - R38. **Documents and artifacts.** Where a red flag involves documents (e.g. faulty invoices, faulty identification), episodes include them. They're produced by an image-generation model or a separate document agent called by the main agent. This needs a `/ce:brainstorm` pass: observable format, how detectors or reviewers verify a document "contains" the red flag, and label leakage through file metadata.
