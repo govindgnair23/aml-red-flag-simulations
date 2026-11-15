@@ -165,6 +165,16 @@ class CodexBackend:
             "-o", str(reply), *self.config_args(workspace), "-",
         ]
         env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
+        if tools:
+            # Codex's sandbox can't read the app home, so the tools get a copy of the active
+            # institution profile in the workspace. Their results are advisory: the pipeline
+            # re-runs every example and episode in this process under the real profile.
+            from redflag_sim.institution_runtime import INSTITUTION_ENV, active_profile
+            from redflag_sim.world.institution import save_profile
+
+            copy = workspace / ".institution.yaml"
+            save_profile(active_profile(), copy)
+            env[INSTITUTION_ENV] = str(copy)
         try:
             done = subprocess.run(
                 cmd, input=prompt, text=True, capture_output=True, env=env,

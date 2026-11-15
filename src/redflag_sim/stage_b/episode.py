@@ -28,10 +28,12 @@ from pathlib import Path
 from typing import Any
 
 from redflag_sim.cards import Card
+from redflag_sim.institution_runtime import active_profile, finish_build, sandbox_inputs
 from redflag_sim.sandbox import SCRIPT_IMPORTS, run_script
 from redflag_sim.stage_a.examples import settings_mismatches
 from redflag_sim.stage_a.oracle import expected_verdict
 from redflag_sim.stage_b.spec import Slot, SlotFlag
+from redflag_sim.world.institution import Profile
 from redflag_sim.world.measure import branch_states, measure, measure_rows, read_csv
 from redflag_sim.world.realism import mechanical_times
 
@@ -59,33 +61,39 @@ def run_build(
     *,
     settings: dict[str, Any] | None = None,
     timeout: float = BUILD_TIMEOUT,
+    institution: Profile | None = None,
 ) -> BuildRun:
     """Run ``script`` in the sandbox; its exported world lands under ``out_dir``."""
     if out_dir.exists():
         shutil.rmtree(out_dir)
     files = {"episode.py": script}
-    settings_dir = None
+    profile = institution if institution is not None else active_profile()
+    settings_dir = Path(tempfile.mkdtemp(prefix="redflag-settings-"))
+    inputs = sandbox_inputs(profile, settings_dir)
     if settings is not None:
-        settings_dir = Path(tempfile.mkdtemp(prefix="redflag-settings-"))
         files["settings.json"] = settings_dir / "settings.json"
         files["settings.json"].write_text(json.dumps(settings))
     try:
         result = run_script(
             _DRIVER,
             files=files,
+            inputs=inputs,
             allowed_imports=SCRIPT_IMPORTS | {"episode"},
             timeout=timeout,
             root=out_dir / "sandbox",
         )
     finally:
-        if settings_dir is not None:
-            shutil.rmtree(settings_dir, ignore_errors=True)
+        shutil.rmtree(settings_dir, ignore_errors=True)
     if not result.ok:
         return BuildRun(script, ok=False, error=result.error)
     if "meta.json" not in result.outputs:
         return BuildRun(script, ok=False, error="the script exited before build() finished (no world was exported)")
     meta = json.loads(result.outputs["meta.json"].read_text())
-    return BuildRun(script, ok=True, world_dir=result.workdir / "out" / "world", meta=meta)
+    world_dir = result.workdir / "out" / "world"
+    problem = finish_build(world_dir, profile)
+    if problem:
+        return BuildRun(script, ok=False, error=problem)
+    return BuildRun(script, ok=True, world_dir=world_dir, meta=meta)
 
 
 # --------------------------------------------------------------------------- checking

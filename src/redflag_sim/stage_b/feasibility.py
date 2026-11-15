@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import Any
 
 from redflag_sim.cards import Card
+from redflag_sim.institution_cards import fallback_settings
+from redflag_sim.institution_runtime import active_profile
 from redflag_sim.stage_a.oracle import expected_verdict
 from redflag_sim.stage_b.allocate import (
     FlagProfile,
@@ -37,6 +39,7 @@ from redflag_sim.stage_b.allocate import (
 )
 from redflag_sim.stage_b.episode import measured, run_build, slot_mismatches
 from redflag_sim.stage_b.spec import Allocation, Relaxation, RunSpec, SlotFlag
+from redflag_sim.world.institution import Profile
 from redflag_sim.world.measure import realized_settings
 
 #: Resamples per slot flag inside its strata, and again over the full ranges.
@@ -71,8 +74,11 @@ class PositiveProbe:
         positives: Mapping[str, Path],
         work_dir: Path,
         detectors: Mapping[str, Path] | None = None,
+        institution: Profile | None = None,
     ) -> None:
         self.cards = dict(cards)
+        #: Every build in this probe uses one profile (resolved once).
+        self.institution = institution if institution is not None else active_profile()
         self.positives = dict(positives)
         self.work_dir = work_dir
         #: Every approved detector by flag id (pipeline side only; never reaches a model).
@@ -85,7 +91,7 @@ class PositiveProbe:
             return self._cache[key]
         card = self.cards[flag_id]
         run = run_build(self.positives[flag_id], self.work_dir / f"{flag_id}_{len(self._cache)}",
-                        settings=settings)
+                        settings=settings, institution=self.institution)
         if not run.ok or run.world_dir is None:
             outcome = ProbeOutcome(False, (f"the positive example failed to build: {run.error}",))
         else:
@@ -121,12 +127,21 @@ class PositiveProbe:
         return tuple(out)
 
 
-def flag_profile(card: Card, positive: Path, work_dir: Path) -> FlagProfile:
-    """The card's intervention shape (name, replaced rule), read from its positive's built world."""
-    run = run_build(positive, work_dir / f"{card.id}_profile")
-    if not run.ok:
-        raise FeasibilityError(f"{card.id}: the positive example failed to build: {run.error}")
-    return FlagProfile(card, tuple((iv["name"], iv["replace"]) for iv in run.interventions))
+def flag_profile(card: Card, positive: Path, work_dir: Path, institution: Profile | None = None) -> FlagProfile:
+    """The card's intervention shape (name, replaced rule), read from its positive's built world.
+
+    The positive is built with its own defaults; when the institution forbids those (e.g. its
+    default outflow channel is not offered), with each ``fallback_settings`` vector in turn.
+    """
+    profile = institution if institution is not None else active_profile()
+    errors = []
+    for i, settings in enumerate([None, *fallback_settings(card, profile)]):
+        run = run_build(positive, work_dir / f"{card.id}_profile{'' if i == 0 else f'_{i}'}",
+                        settings=settings, institution=profile)
+        if run.ok:
+            return FlagProfile(card, tuple((iv["name"], iv["replace"]) for iv in run.interventions))
+        errors.append(run.error)
+    raise FeasibilityError(f"{card.id}: the positive example failed to build: {errors[0]}")
 
 
 def _full_strata(card: Card) -> dict[str, list[Any]]:
@@ -134,7 +149,8 @@ def _full_strata(card: Card) -> dict[str, list[Any]]:
 
 
 def probe_flag(
-    spec: RunSpec, card: Card, flag: SlotFlag, slot_index: int, probe: Probe, bound: int = DEFAULT_BOUND
+    spec: RunSpec, card: Card, flag: SlotFlag, slot_index: int, probe: Probe, bound: int = DEFAULT_BOUND,
+    institution: Profile | None = None,
 ) -> tuple[SlotFlag, list[Relaxation]]:
     """A feasible version of ``flag`` and any relaxation it needed.
 
@@ -168,18 +184,23 @@ def probe_flag(
         if probe(flag.flag_id, settings).ok:
             return replace(flag, settings=settings, strata=_full_strata(card)), relaxations
     outcome = probe(flag.flag_id, {})
+    fallback: dict[str, Any] = {}
     if not outcome.ok:
-        raise FeasibilityError(
-            f"{flag.flag_id}: the card's positive example fails even with its own defaults: "
-            + "; ".join(outcome.problems)
-        )
+        # The defaults may use a type the institution doesn't offer: try an offered value.
+        profile = institution if institution is not None else active_profile()
+        fallback = next((s for s in fallback_settings(card, profile) if probe(flag.flag_id, s).ok), None)
+        if fallback is None:
+            raise FeasibilityError(
+                f"{flag.flag_id}: the card's positive example fails even with its own defaults: "
+                + "; ".join(outcome.problems)
+            )
     relaxations.append(Relaxation(
         "infeasible_settings",
         f"{flag.flag_id} in slot {slot_index}: no feasible settings in the full ranges; the slot uses the "
-        "example's own defaults",
+        "example's own defaults" + (f" with {fallback}" if fallback else ""),
         flag.flag_id, slot_index,
     ))
-    return replace(flag, settings={}, strata={}), relaxations
+    return replace(flag, settings=fallback, strata={}), relaxations
 
 
 def probe_allocation(
@@ -189,6 +210,7 @@ def probe_allocation(
     probe: Probe,
     *,
     bound: int = DEFAULT_BOUND,
+    institution: Profile | None = None,
 ) -> Allocation:
     """The allocation with every slot flag's settings made feasible (relaxations appended)."""
     slots = []
@@ -196,7 +218,8 @@ def probe_allocation(
     for slot in allocation.slots:
         flags = []
         for flag in slot.flags:
-            fixed, relaxed = probe_flag(spec, profiles[flag.flag_id].card, flag, slot.index, probe, bound)
+            fixed, relaxed = probe_flag(spec, profiles[flag.flag_id].card, flag, slot.index, probe, bound,
+                                        institution=institution)
             flags.append(fixed)
             relaxations.extend(relaxed)
         slots.append(replace(slot, flags=tuple(flags)))

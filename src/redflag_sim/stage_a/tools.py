@@ -17,14 +17,17 @@ Workspace layout::
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
 from pathlib import Path
 
 from redflag_sim.cards import load_card
 from redflag_sim.detect import run_detector
+from redflag_sim.institution_runtime import active_profile
 from redflag_sim.stage_a.examples import ExampleRun, run_example
 from redflag_sim.world import World
 from redflag_sim.world.export import export
+from redflag_sim.world.institution import Profile
 
 RUNS_DIR = ".runs"
 BACKGROUND_DIR = ".background"
@@ -58,9 +61,13 @@ def run_example_report(workspace: Path, name: str) -> str:
         return f"ERROR running {script.name}: {type(exc).__name__}: {exc}"
 
 
-def background_world(out_dir: Path, seed: int = 20260930) -> Path:
-    """Ordinary activity only (no interventions), for smoke-testing a detector."""
-    world = World(seed=seed)
+def background_world(out_dir: Path, seed: int = 20260930, institution: Profile | None = None) -> Path:
+    """Ordinary activity only (no interventions), for smoke-testing a detector.
+
+    Built in this (trusted) process under the active institution profile, so detectors are
+    never smoke-tested on activity the institution would refuse.
+    """
+    world = World(seed=seed, institution=institution or active_profile())
     for i, occupation in enumerate(("nurse", "teacher", "electrician", "accountant", "chef", "driver")):
         customer = world.add_customer(occupation=occupation, onboarded="2025-01-01")
         world.open_account(customer, opened="2025-01-02", opening_balance=2_500 + 500 * i)
@@ -74,7 +81,9 @@ RETAIL_OCCUPATIONS = ("nurse", "teacher", "electrician", "accountant", "chef", "
 BUSINESSES = ("hardware store", "restaurant", "dental practice")
 
 
-def background_worlds(out_dir: Path, seeds: tuple[int, ...] = BACKGROUND_SEEDS) -> list[Path]:
+def background_worlds(
+    out_dir: Path, seeds: tuple[int, ...] = BACKGROUND_SEEDS, institution: Profile | None = None
+) -> list[Path]:
     """Several worlds of ordinary activity: retail customers plus small businesses.
 
     Each seed draws its own customers, amounts and timing; a detector must stay
@@ -82,9 +91,10 @@ def background_worlds(out_dir: Path, seeds: tuple[int, ...] = BACKGROUND_SEEDS) 
     """
     from redflag_sim.world.rules import DEFAULT_SMALL_BUSINESS_RULES
 
+    profile = institution or active_profile()
     dirs = []
     for seed in seeds:
-        world = World(seed=seed)
+        world = World(seed=seed, institution=profile)
         for i, occupation in enumerate(RETAIL_OCCUPATIONS):
             customer = world.add_customer(occupation=occupation, onboarded="2025-01-01")
             world.open_account(customer, opened="2025-01-02", opening_balance=2_500 + 500 * i)
@@ -100,9 +110,17 @@ def background_worlds(out_dir: Path, seeds: tuple[int, ...] = BACKGROUND_SEEDS) 
 
 
 def ensure_background(workspace: Path) -> Path:
-    observable = workspace / BACKGROUND_DIR / "observable"
-    if not observable.is_dir():
-        background_world(workspace / BACKGROUND_DIR)
+    """The workspace's cached background world, rebuilt when the institution profile changed."""
+    profile = active_profile()
+    root = workspace / BACKGROUND_DIR
+    observable = root / "observable"
+    marker = root / ".institution.sha256"
+    stale = not marker.is_file() or marker.read_text(encoding="utf-8") != profile.sha256()
+    if not observable.is_dir() or stale:
+        if root.exists():
+            shutil.rmtree(root)
+        background_world(root, institution=profile)
+        marker.write_text(profile.sha256(), encoding="utf-8")
     return observable
 
 

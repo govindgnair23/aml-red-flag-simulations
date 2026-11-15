@@ -187,3 +187,26 @@ def test_scripted_chat_model_still_runs_as_deep_agent(tmp_path: Path) -> None:
 
     assert result.examples.problems  # nothing was written
     assert result.model.startswith("deepagents:")
+
+
+def test_codex_tools_get_the_active_profile_inside_the_workspace(fake_codex, tmp_path: Path, monkeypatch) -> None:
+    """Codex's sandbox can't read the app home, so the profile is copied next to the author's files."""
+    from redflag_sim.institution_runtime import INSTITUTION_ENV
+    from redflag_sim.world.institution import Profile, load_profile, save_profile
+
+    data = Profile.default().to_dict()
+    data["offered"] = [c for c in data["offered"] if c != "WIRE_OUT"]
+    outside = tmp_path / "home" / "institution.yaml"
+    save_profile(Profile.from_dict(data), outside)
+    monkeypatch.setenv(INSTITUTION_ENV, str(outside))
+    set_plan, read_log = fake_codex
+    set_plan([[{"reply": "ok"}]])
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    make_backend().run(system_prompt="S", message="T", workspace=workspace, tools=["run_example"])
+
+    (call,) = read_log()
+    copy = Path(call["institution_env"])
+    assert copy.parent == workspace.resolve()
+    assert load_profile(copy) == Profile.from_dict(data)

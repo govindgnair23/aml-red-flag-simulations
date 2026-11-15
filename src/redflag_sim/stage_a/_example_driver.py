@@ -8,6 +8,11 @@ argument are built as they are, and the parent reports that they ignore settings
 import json
 from pathlib import Path
 
+from redflag_sim.world.core import use_institution_file
+
+# The runner's profile, set before the script is imported, so every World() it builds obeys it.
+use_institution_file("inputs/institution.json")
+
 import example
 
 from redflag_sim.world.export import export
