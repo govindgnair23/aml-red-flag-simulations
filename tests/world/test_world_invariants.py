@@ -225,3 +225,31 @@ def test_negative_opening_balance_rejected() -> None:
 
     with pytest.raises(WorldInvariantError, match="opening balance"):
         world.open_account(customer, opened="2025-01-10", opening_balance=-1)
+
+
+def test_atm_withdrawals_over_the_daily_limit_rejected_at_build() -> None:
+    world, account = _world_with_account(opening_balance=5000)
+    world.post(account, "debit", "ATM_WITHDRAWAL", 600, "2025-01-11T09:00")
+    world.post(account, "debit", "ATM_WITHDRAWAL", 400.01, "2025-01-11T21:30")
+
+    with pytest.raises(WorldInvariantError, match="ATM daily limit"):
+        world.build()
+
+
+def test_atm_withdrawals_up_to_the_limit_and_on_separate_days_are_allowed() -> None:
+    world, account = _world_with_account(opening_balance=5000)
+    world.post(account, "debit", "ATM_WITHDRAWAL", 600, "2025-01-11T09:00")
+    world.post(account, "debit", "ATM_WITHDRAWAL", 400, "2025-01-11T21:30")
+    world.post(account, "debit", "ATM_WITHDRAWAL", 1000, "2025-01-12T08:00")
+    world.post(account, "debit", "CASH_WITHDRAWAL", 3000, "2025-01-13T10:00")  # teller cash has no ATM limit
+
+    assert len(world.build()) == 4
+
+
+def test_atm_daily_limit_is_per_account() -> None:
+    world, account = _world_with_account(opening_balance=5000)
+    other = world.open_account(world.customer_of(account), opened="2025-01-10", opening_balance=5000)
+    world.post(account, "debit", "ATM_WITHDRAWAL", 1000, "2025-01-11T09:00")
+    world.post(other, "debit", "ATM_WITHDRAWAL", 1000, "2025-01-11T09:30")
+
+    assert len(world.build()) == 2

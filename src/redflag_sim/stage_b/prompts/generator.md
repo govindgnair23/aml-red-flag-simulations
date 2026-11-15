@@ -47,6 +47,7 @@ def build(settings=None) -> World:
 ## Realism
 
 - Give people and businesses varied, plausible names, occupations and industries. Don't reuse names, employers or counterparties from the card text or from earlier episodes.
+- Draw every time of day with `ctx.time_on` (or a named draw), including for the planted activity. Never compute a time from a loop index or reuse one fixed clock: the checks report times that step by a minute, share a minute past the hour or repeat.
 - Use believable amounts, times and counterparties for ordinary activity. Keep balances non-negative: open accounts with a few thousand dollars and let money arrive before it leaves.
 - Use the card's settings and nothing extreme beyond them.
 - Never put a flag id, a card id or words like "evidence", "red flag", "structuring" or "funnel" into names, memos or counterparty fields.

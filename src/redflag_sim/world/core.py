@@ -28,6 +28,9 @@ CENT = Decimal("0.01")
 BRANCH_OPEN_HOUR = 8
 BRANCH_CLOSE_HOUR = 18
 
+#: Most a single account can take out through ATMs on one calendar day.
+ATM_DAILY_LIMIT = Decimal("1000.00")
+
 #: The institution's branch network, as (city, state). IDs are drawn per world.
 BRANCH_LOCATIONS: tuple[tuple[str, str], ...] = (
     ("New York", "NY"),
@@ -47,6 +50,22 @@ BRANCH_LOCATIONS: tuple[tuple[str, str], ...] = (
 
 class WorldInvariantError(ValueError):
     """A script asked the world to do something a real ledger would not allow."""
+
+
+def _check_atm_limit(ledger: list[Transaction]) -> None:
+    """ATM withdrawals per account per calendar day stay within ``ATM_DAILY_LIMIT``."""
+    totals: dict[tuple[str, date], Decimal] = {}
+    for txn in ledger:
+        if txn.code != "ATM_WITHDRAWAL":
+            continue
+        day = (txn.account_id, txn.ts.date())
+        totals[day] = totals.get(day, Decimal(0)) + txn.amount
+        if totals[day] > ATM_DAILY_LIMIT:
+            raise WorldInvariantError(
+                f"ATM daily limit: ATM withdrawals on {txn.ts.date()} add up to {totals[day]} on one account, "
+                f"over the {ATM_DAILY_LIMIT} a day an ATM allows; spread them over more days or use "
+                f"another channel ({txn.key})"
+            )
 
 
 @dataclass(frozen=True)
@@ -522,6 +541,7 @@ class World:
             if txn.txn_id in seen:
                 raise WorldInvariantError(f"duplicate posting key {txn.key!r}")
             seen.add(txn.txn_id)
+        _check_atm_limit(ledger)
         accounts = {a.account_id: a for a in self.accounts}
         balances = {a.account_id: a.opening_balance for a in self.accounts}
         for txn in ledger:
