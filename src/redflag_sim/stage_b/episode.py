@@ -90,8 +90,12 @@ def run_build(
 # --------------------------------------------------------------------------- checking
 #: Stats re-measured over *all* rows of the same kind in the window (the clean-window rule).
 CLEAN_STATS = frozenset({"count", "amount", "span_days"})
-#: Stats recorded both ways but never failed: the funnel card counts ordinary debits itself.
+#: Stats recorded both ways but never failed when the condition has no confirmed scope: an
+#: unscoped ratio counts every debit, ordinary spending included. With a scope (R62) the ratio
+#: counts only the scoped debits, so untagged scoped debits in the window are a clean-window problem.
 EXEMPT_STATS = frozenset({"debit_credit_ratio"})
+#: An amount setting is a typical amount: the tagged postings may vary this share either side of it.
+AMOUNT_SPREAD = 0.10
 #: A customer's first posting may come this many days after the slot's history start.
 HISTORY_SLACK_DAYS = 31
 
@@ -192,8 +196,40 @@ def _condition_phrase(card: Card, ref: str) -> str:
     return f"{cid} ({card.condition(cid).text.strip()})"
 
 
-def _measured(card: Card) -> list[tuple[str, dict[str, Any]]]:
-    return [(d.name, d.measure) for d in card.variation_dimensions if d.measure]
+def measured(card: Card) -> list[tuple[str, dict[str, Any]]]:
+    """Each measured dimension with the confirmed scope of its condition (``Card.measure_for``).
+
+    Every Stage B party (episode checks, acceptance, feasibility) measures through this, so it
+    counts the same transactions as Stage A and the detector author.
+    """
+    return [(d.name, spec) for d in card.variation_dimensions if (spec := card.measure_for(d))]
+
+
+def amount_band(wanted: Any) -> tuple[float, float] | None:
+    """The amounts an amount setting allows: ``AMOUNT_SPREAD`` either side of it."""
+    if isinstance(wanted, bool) or not isinstance(wanted, int | float):
+        return None
+    return round(wanted * (1 - AMOUNT_SPREAD), 2), round(wanted * (1 + AMOUNT_SPREAD), 2)
+
+
+def slot_mismatches(card: Card, requested: Mapping[str, Any], realized: Mapping[str, Any]) -> list[str]:
+    """Stage B's settings check: as Stage A's, except an amount allows a band, not one exact value.
+
+    Identical evidence amounts to the cent are unrealistic and give a monitoring system or an
+    investigator a shortcut the card doesn't describe.
+    """
+    stats = {d.name: (d.measure or {}).get("stat") for d in card.variation_dimensions}
+    exact = {k: v for k, v in requested.items() if stats.get(k) != "amount"}
+    problems = settings_mismatches(card, exact, dict(realized))
+    for key, wanted in sorted(requested.items()):
+        if stats.get(key) != "amount" or wanted is None or key not in realized:
+            continue
+        band, got = amount_band(wanted), realized[key]
+        lo, hi = got if isinstance(got, list) else (got, got)
+        if band is None or lo is None or not band[0] <= lo <= hi <= band[1]:
+            problems.append(f"{key}: asked for amounts around {wanted!r} (between {band[0] if band else '?'} and "
+                            f"{band[1] if band else '?'}), built {got!r}")
+    return problems
 
 
 def check_flag(
@@ -203,30 +239,45 @@ def check_flag(
     tagged = [r for r in rows if tags.get(r["txn_id"]) == flag.flag_id]
     accounts = sorted({r["account_id"] for r in tagged})
     customers = sorted({owners[a] for a in accounts})
-    realized = measure_rows(_measured(card), tagged, states)
+    realized = measure_rows(measured(card), tagged, states)
+    # Detectors group by customer as well as by account, so the clean window covers every
+    # account of the customers carrying the flag.
     in_window = [
         r for r in rows
-        if r["account_id"] in accounts and flag.window_start <= _day(r) <= flag.window_end
+        if owners.get(r["account_id"]) in customers and flag.window_start <= _day(r) <= flag.window_end
     ]
+    tagged_ids = {r["txn_id"] for r in tagged}
     window: dict[str, Any] = {}
     exempt: dict[str, dict[str, Any]] = {}
     clean: list[str] = []
     for d in card.variation_dimensions:
-        stat = (d.measure or {}).get("stat")
-        if not d.measure or not tagged:
+        spec = card.measure_for(d)
+        stat = (spec or {}).get("stat")
+        if not spec or not tagged:
             continue
-        if stat in EXEMPT_STATS:
+        if stat in EXEMPT_STATS and not spec.get("scope"):
             exempt[d.name] = {"tagged": realized.get(d.name),
-                              "window": measure(d.name, d.measure, in_window, states)[d.name]}
-        elif stat in CLEAN_STATS and d.measure.get("code"):
-            again = measure(d.name, d.measure, in_window, states)[d.name]
+                              "window": measure(d.name, spec, in_window, states)[d.name]}
+        elif stat in EXEMPT_STATS:
+            # Scoped ratio: the tagged credits against every scoped debit in the window.
+            rows_again = [r for r in in_window if r["txn_id"] in tagged_ids or r["direction"] == "debit"]
+            again = measure(d.name, spec, rows_again, states)[d.name]
+            window[d.name] = again
+            if again != realized.get(d.name):
+                codes = ", ".join(spec["scope"]["codes"])
+                clean.append(
+                    f"{d.name}: the tagged activity gives {realized.get(d.name)!r}, but counting every "
+                    f"{codes} debit on the same customer's accounts in the window gives {again!r}"
+                )
+        elif stat in CLEAN_STATS and spec.get("code"):
+            again = measure(d.name, spec, in_window, states)[d.name]
             window[d.name] = again
             if again != realized.get(d.name):
                 clean.append(
                     f"{d.name}: the tagged activity gives {realized.get(d.name)!r}, but all "
-                    f"{d.measure['code']} activity on the same accounts in the window gives {again!r}"
+                    f"{spec['code']} activity on the same customer's accounts in the window gives {again!r}"
                 )
-    mismatches = settings_mismatches(card, flag.settings, realized) if tagged else []
+    mismatches = slot_mismatches(card, flag.settings, realized) if tagged else []
     verdict = expected_verdict(card, realized) if tagged else None
     problems: list[str] = []
     fid = flag.flag_id
@@ -235,7 +286,13 @@ def check_flag(
         f"Flag {fid}: untagged activity of the same kind inside its window ({flag.window_start}..{flag.window_end}) "
         f"changes what the red flag looks like; keep it out or tag it. {c}" for c in clean
     ]
-    if verdict is not None and verdict.expected != "fire":
+    for phrase in dict.fromkeys(_condition_phrase(card, r) for r in (verdict.within_margin if verdict else ())):
+        problems.append(
+            f"Flag {fid}: the tagged activity is too close to a \"roughly\" threshold in {phrase}; inside its "
+            "margin the card does not say whether the red flag is present. Move it clearly past the "
+            "threshold, by more than the margin."
+        )
+    if verdict is not None and verdict.expected not in ("fire", "either"):
         for phrase in dict.fromkeys(_condition_phrase(card, r) for r in verdict.failing):
             problems.append(f"Flag {fid}: the tagged activity does not meet {phrase}")
         undecided = [*verdict.undefined, *(c.ref for c in verdict.checks if c.indeterminate)]

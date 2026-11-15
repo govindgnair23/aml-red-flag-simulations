@@ -31,6 +31,7 @@ from typing import Any
 from langchain_core.language_models import BaseChatModel
 
 from redflag_sim.cards import Card, dump_card_text
+from redflag_sim.playbooks import compose, with_guidance
 from redflag_sim.stage_a.backends import AuthorBackend, as_backend
 from redflag_sim.stage_b.accept import (
     ACCEPTED,
@@ -128,7 +129,9 @@ def generator_message(slot: Slot, cards: Mapping[str, Card], feedback: Sequence[
         lines += [f"- {item}" for item in feedback]
     else:
         lines += ["", f"Write {SCRIPT_FILE} for this slot and check it with run_episode."]
-    return "\n".join(lines)
+    # Generator fragments only (R56), from the playbooks of the slot flags' types.
+    tags = tuple(dict.fromkeys(t for f in slot.flag_ids for t in cards[f].tags))
+    return with_guidance("\n".join(lines), compose(tags).generator_guidance())
 
 
 def generate_episode(

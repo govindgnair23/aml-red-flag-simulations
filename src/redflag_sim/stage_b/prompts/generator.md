@@ -26,7 +26,8 @@ def build(settings=None) -> World:
 
 - Write the slot's values into the script as constants (seed, branch seed, dates, settings). `build()` is called with no argument.
 - Tag each red flag's transactions with `evidence="<flag_id>"`, exactly the flag id, and tag nothing else. Never use `evidence=True`.
-- Pass each flag's settings to its intervention as `settings=`, and build them exactly: a count of 5 means exactly 5 such postings, an amount means that exact amount, a day span means first to last posting over exactly that many calendar days.
+- Pass each flag's settings to its intervention as `settings=`, and build them exactly: a count of 5 means exactly 5 such postings, a day span means first to last posting over exactly that many calendar days. An amount is a typical amount: vary the postings realistically within 10% either side of it (not all to the same cent), and never past one of the card's thresholds.
+- Keep clear of a "roughly" threshold (a card parameter with `precision: approximate`): build values outside `value ± margin`, on the side where the red flag is present.
 - Keep every red flag posting inside that flag's window.
 
 ## History and dates
