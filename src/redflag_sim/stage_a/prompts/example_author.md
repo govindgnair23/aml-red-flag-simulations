@@ -36,7 +36,7 @@ def build(settings: dict | None = None) -> World:
 - Keep the world identical apart from the intervention: open the same accounts whatever the settings (open the most any setting may need), keep the same normal model, and draw every value through named draws, so a different setting changes only the postings it governs.
 - A condition's `scope` says which transactions it counts (`direction` plus `codes`, or `same_as` an earlier condition). Only evidence postings are measured, so inside the intervention window, ordinary activity must not include transactions in a condition's scope that are not part of the red flag (for example, no ordinary ATM withdrawals in the window when ATM withdrawals count as money moving on). Ordinary activity outside the scope (rent, card purchases) may continue.
 - For a threshold with `precision: approximate` and a `margin`, choose default settings clearly outside the margin (so the positive is unambiguous), and break it in a near-miss by more than the margin.
-- Keep cash postings inside branch hours (Mon–Sat, 08:00–18:00): move a window or a posting off Sunday rather than failing.
+- Keep cash postings inside the institution's teller hours (see "This institution"): move a window or a posting onto a teller day rather than failing. Keep every posting within the institution's limits and offered types; spread larger sums over more days.
 
 How to write them:
 

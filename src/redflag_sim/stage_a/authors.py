@@ -22,6 +22,7 @@ from pathlib import Path
 from langchain_core.language_models import BaseChatModel
 
 from redflag_sim.cards import Card, dump_card_text
+from redflag_sim.institution_runtime import active_profile
 from redflag_sim.playbooks import compose, with_guidance
 from redflag_sim.stage_a.backends import AuthorBackend, as_backend
 from redflag_sim.stage_a.examples import (
@@ -37,12 +38,22 @@ from redflag_sim.stage_a.tools import (
     ensure_background,
     runs_dir,
 )
+from redflag_sim.world.institution import Profile, prompt_text
 
 PROMPTS = Path(__file__).with_name("prompts")
 
 
 class AuthorError(RuntimeError):
     """An author finished without producing usable output."""
+
+
+def world_api(institution: Profile | None = None) -> str:
+    """The world API reference with this institution's profile filled in (R76).
+
+    Only example authors and the generator get it; detector authors never do.
+    """
+    profile = institution if institution is not None else active_profile()
+    return _prompt("world_api.md").replace("{institution}", prompt_text(profile))
 
 
 def _prompt(name: str) -> str:
@@ -107,7 +118,7 @@ def author_examples(
     _prepare_workspace(workspace, card)
     (workspace / "examples").mkdir(exist_ok=True)
 
-    system_prompt = _prompt("example_author.md").replace("{world_api}", _prompt("world_api.md"))
+    system_prompt = _prompt("example_author.md").replace("{world_api}", world_api())
     reply = as_backend(author).run(
         system_prompt=system_prompt,
         message=example_author_message(card, feedback),

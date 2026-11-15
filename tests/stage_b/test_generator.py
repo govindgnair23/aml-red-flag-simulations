@@ -169,3 +169,15 @@ def test_message_and_prompt_have_no_detector_words(structuring_card):
     assert "{world_api}" not in prompt and "World(seed=SEED, branch_seed=BRANCH_SEED)" in prompt
     assert "detector" not in prompt.lower()
     assert not SQL_WORDS.search(message)
+
+
+def test_generator_prompt_shows_the_institution_profile():
+    from redflag_sim.world.institution import Profile, prompt_text
+
+    data = Profile.default().to_dict()
+    data["offered"] = [c for c in data["offered"] if c != "WIRE_OUT"]
+    profile = Profile.from_dict(data)
+    prompt = generator.system_prompt(profile)
+    assert "{institution}" not in prompt
+    assert prompt_text(profile) in prompt
+    assert prompt_text(Profile.default()) in generator.system_prompt()

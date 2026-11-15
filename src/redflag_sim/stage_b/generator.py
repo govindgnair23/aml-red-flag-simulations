@@ -32,6 +32,7 @@ from langchain_core.language_models import BaseChatModel
 
 from redflag_sim.cards import Card, dump_card_text
 from redflag_sim.playbooks import compose, with_guidance
+from redflag_sim.stage_a.authors import world_api
 from redflag_sim.stage_a.backends import AuthorBackend, as_backend
 from redflag_sim.stage_b.accept import (
     ACCEPTED,
@@ -46,18 +47,18 @@ from redflag_sim.stage_b.accept import (
 from redflag_sim.stage_b.episode import run_episode
 from redflag_sim.stage_b.spec import Slot
 from redflag_sim.stage_b.tools import CARDS_DIR, FEEDBACK_FILE, SCRIPT_FILE, SLOT_FILE
+from redflag_sim.world.institution import Profile
 
 PROMPTS = Path(__file__).with_name("prompts")
-WORLD_API = Path(__file__).parents[1] / "stage_a" / "prompts" / "world_api.md"
 MAX_ATTEMPTS = 3
 #: What survives between attempts; everything else in the workspace is removed.
 KEEP = frozenset({SLOT_FILE, CARDS_DIR, SCRIPT_FILE, FEEDBACK_FILE})
 NO_SCRIPT = f"No {SCRIPT_FILE} was written in the workspace root. Write it and check it with run_episode."
 
 
-def system_prompt() -> str:
+def system_prompt(institution: Profile | None = None) -> str:
     text = (PROMPTS / "generator.md").read_text(encoding="utf-8")
-    return text.replace("{world_api}", WORLD_API.read_text(encoding="utf-8"))
+    return text.replace("{world_api}", world_api(institution))
 
 
 @dataclass(frozen=True)

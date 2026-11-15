@@ -39,7 +39,13 @@ CASH_DEPOSIT credit CASH · CASH_WITHDRAWAL debit CASH · ATM_WITHDRAWAL debit A
 
 - Amounts > 0, rounded half up to cents. Code must match direction.
 - No posting before the account opened; accounts not opened before the customer was onboarded.
-- Teller cash (CASH channel) only Monday–Saturday 08:00–18:00, at a known branch (defaults to the account's home branch). Other channels take no `branch_id`.
+- Teller cash (CASH channel) only during the institution's teller hours (below), at a known branch (defaults to the account's home branch). Other channels take no `branch_id`.
 - Running balances, applied in timestamp order, never go below 0 unless the account has `allow_overdraft=True`. Money must arrive before it leaves.
-- ATM withdrawals (`ATM_WITHDRAWAL`) on one account add up to at most $1,000 per calendar day. Move larger sums over more days or through another channel.
+- The institution's rules below (messages start with `institution profile: `). A daily limit is the sum per account per calendar day, by the owner's customer type (`individual` or `business`).
 - Evidence tags and flag ids must never appear in names or memos.
+
+## This institution
+
+The world enforces this institution's profile; you cannot change it, and the pipeline re-checks every build against it. Ordinary activity (`apply_normal_model`) already stays within it.
+
+{institution}

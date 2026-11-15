@@ -195,7 +195,7 @@ def _with_variants(
     problems = [
         f"positive.py with settings {{{v.variant.name}}}: "
         + (f"failed to run: {v.run.error}" if not v.run.ok else "; ".join(v.mismatches))
-        for v in variants if not v.run.ok or v.mismatches
+        for v in variants if not v.skipped and (not v.run.ok or v.mismatches)
     ]
     return replace(examples, variants=tuple(variants), problems=problems)
 
@@ -275,13 +275,27 @@ def _detector_attempts(
                 attempt.sweep = judge(card, detector, list(examples.variants))
             attempt.checks = _checks(card, detector, attempt, background)
         history.append(attempt)
-        if attempt.ok:
+        if attempt.ok or _only_uncovered(attempt):
             break
         failures = [to_failure(card, o) for o in attempt.failures]
         if attempt.sweep is not None:
             failures += [sweep_failure(card, o) for o in attempt.sweep.detector_failures]
         notes = [line for c in attempt.checks if not c.passed for line in c.feedback]
     return history
+
+
+def _only_uncovered(attempt: Attempt) -> bool:
+    """The attempt fails only because the institution leaves a threshold untestable.
+
+    No detector or example change can fix that, so another attempt would not help; the card
+    needs attention (``review.md`` lists the thresholds and the variants not buildable here).
+    """
+    sweep = attempt.sweep
+    return (
+        sweep is not None and bool(sweep.uncovered) and not sweep.detector_failures
+        and not sweep.example_failures and not attempt.failures and not attempt.error
+        and bool(attempt.checks) and all(c.passed for c in attempt.checks)
+    )
 
 
 def _checks(card: Card, detector: Path, attempt: Attempt, background: list[Path]) -> list[CheckResult]:
