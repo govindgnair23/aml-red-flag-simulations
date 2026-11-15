@@ -26,7 +26,9 @@ from pathlib import Path
 from typing import Any
 
 from redflag_sim.cards import Card
+from redflag_sim.institution_runtime import active_profile, finish_build, sandbox_inputs
 from redflag_sim.sandbox import SCRIPT_IMPORTS, run_script
+from redflag_sim.world.institution import Profile
 from redflag_sim.world.measure import realized_settings as measure_world
 
 _DRIVER = Path(__file__).with_name("_example_driver.py")
@@ -72,6 +74,7 @@ def run_example(
     *,
     settings: dict[str, Any] | None = None,
     timeout: float = EXAMPLE_TIMEOUT,
+    institution: Profile | None = None,
 ) -> ExampleRun:
     """Run one example script in the sandbox and keep its exported world under ``out_dir``.
 
@@ -81,22 +84,23 @@ def run_example(
     if out_dir.exists():
         shutil.rmtree(out_dir)
     files = {"example.py": script}
-    settings_dir = None
+    profile = institution if institution is not None else active_profile()
+    settings_dir = Path(tempfile.mkdtemp(prefix="redflag-settings-"))
+    inputs = sandbox_inputs(profile, settings_dir)
     if settings is not None:
-        settings_dir = Path(tempfile.mkdtemp(prefix="redflag-settings-"))
         files["settings.json"] = settings_dir / "settings.json"
         files["settings.json"].write_text(json.dumps(settings))
     try:
         result = run_script(
             _DRIVER,
             files=files,
+            inputs=inputs,
             allowed_imports=SCRIPT_IMPORTS | {"example"},
             timeout=timeout,
             root=out_dir / "sandbox",
         )
     finally:
-        if settings_dir is not None:
-            shutil.rmtree(settings_dir, ignore_errors=True)
+        shutil.rmtree(settings_dir, ignore_errors=True)
     if not result.ok:
         return ExampleRun(name=name, script=script, ok=False, error=result.error, requested=settings)
     if "meta.json" not in result.outputs:
@@ -106,6 +110,9 @@ def run_example(
         )
     meta = json.loads(result.outputs["meta.json"].read_text())
     world_dir = result.workdir / "out" / "world"
+    problem = finish_build(world_dir, profile)
+    if problem:
+        return ExampleRun(name=name, script=script, ok=False, error=problem, requested=settings)
     with (world_dir / "answer" / "evidence.csv").open(newline="") as handle:
         evidence = tuple(row["txn_id"] for row in csv.DictReader(handle))
     return ExampleRun(

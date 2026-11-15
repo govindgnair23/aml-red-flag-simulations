@@ -14,7 +14,7 @@ from .conftest import HEADERS, REPO, TOKEN, make_service
 
 HOME = Path(common.__file__).with_name("Home.py")
 CARD = "rf_cash_structuring"
-PAGES = ["home", "add", "triage", "meaning", "check", "behavior", "edge", "approve", "technical", "settings"]
+PAGES = ["institution", "home", "add", "triage", "meaning", "check", "behavior", "edge", "approve", "technical", "settings"]
 
 
 @pytest.fixture
@@ -76,7 +76,7 @@ def test_every_page_says_what_is_decided_and_renders(ui, page: str) -> None:
     at = _app(page)
 
     assert at.title, page
-    if page in ("add", "triage", "meaning", "check", "behavior", "edge", "approve"):
+    if page in ("institution", "add", "triage", "meaning", "check", "behavior", "edge", "approve"):
         assert "What you are" in _text(at), page
 
 
@@ -408,3 +408,72 @@ def test_edge_questions_come_before_the_examples(ui) -> None:
     assert any("Edge questions" in link.label for link in at.get("page_link"))
     home = _app()
     assert any(b.label == "Next: Edge questions" for b in home.button)
+
+
+# --------------------------------------------------------------------- institution (R81, R82)
+def test_institution_page_saves_a_new_version(ui) -> None:
+    service, _ = ui
+    at = _app("institution")
+
+    text = _text(at)
+    assert "ATM withdrawal" in text and "Person-to-person transfer out" in text
+    assert "$1,000 a day per account" in text
+    p2p = next(n for n in at.number_input if n.key == "limit_P2P_OUT_individual_daily")
+    assert p2p.value == 2500
+    p2p.set_value(3000).run()
+    next(b for b in at.button if b.label == "Save changes").click().run()
+
+    assert not at.exception, at.exception
+    saved = service.institution()
+    assert saved.limit("P2P_OUT", "individual").daily == 3000
+    assert saved.version == 1
+    assert "version 1" in _text(at)
+
+
+def test_institution_page_shows_cards_a_change_would_affect(ui) -> None:
+    service, _ = ui
+    service.store.run("UPDATE cards SET state = 'approved' WHERE id = ?", CARD)
+    at = _app("institution")
+    assert next(t for t in at.toggle if t.key == "offered_PAYROLL").disabled  # always offered in v1
+    next(t for t in at.toggle if t.key == "offered_CASH_DEPOSIT").set_value(False).run()
+
+    assert not at.exception, at.exception
+    text = _text(at)
+    assert f"{CARD} could no longer run here" in text and "cash deposits at a teller" in text
+
+
+def test_home_shows_the_institution_step_until_confirmed(ui) -> None:
+    service, _ = ui
+    service.store.set_setting("institution_confirmed", False)
+    at = _app()
+    assert "Step 1: set up your institution" in _text(at)
+    at = _app("check", card="rf_funnel_account")
+    assert "Set up the institution first" in _text(at)
+
+    at = _app("institution")
+    next(b for b in at.button if b.label == "Use these settings").click().run()
+    assert service.institution_confirmed()
+    assert "Step 1: set up your institution" not in _text(_app())
+
+
+def test_meaning_warns_when_a_range_runs_past_a_limit(ui) -> None:
+    from redflag_sim.world.institution import Profile, save_profile
+
+    service, _ = ui
+    data = Profile.default().to_dict()
+    data["limits"]["CASH_DEPOSIT"] = {"individual": {"per_transaction": 5000}, "business": {"per_transaction": 5000}}
+    save_profile(Profile.from_dict(data), service.paths.institution)
+    at = _app("meaning", card="rf_funnel_account")
+    text = _text(at)
+    assert "Episodes at this institution will avoid those amounts" in text
+    assert "narrow" not in text.lower()
+
+
+@pytest.mark.parametrize("page", ["home", "meaning"])
+def test_a_corrupt_profile_points_to_the_institution_page(ui, page) -> None:
+    service, _ = ui
+    service.paths.institution.parent.mkdir(parents=True, exist_ok=True)
+    service.paths.institution.write_text("limits: {ATM_WITHDRAWAL: {trust: {daily: 5}}}\n")
+    at = _app(page, card="rf_funnel_account")
+    assert "can't be read" in _text(at)
+    assert any("institution" in link.label.lower() for link in at.get("page_link"))

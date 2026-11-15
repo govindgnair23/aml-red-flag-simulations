@@ -5,6 +5,9 @@ from decimal import Decimal
 import pytest
 
 from redflag_sim.world import World, WorldInvariantError
+from redflag_sim.world.codes import CODES
+from redflag_sim.world.core import use_institution, use_institution_file
+from redflag_sim.world.institution import INSTITUTION_ERROR_PREFIX, Profile
 
 
 def _world_with_account(*, opening_balance: float = 100, allow_overdraft: bool = False):
@@ -112,7 +115,7 @@ def test_code_inconsistent_with_direction_rejected() -> None:
 def test_branch_cash_outside_business_hours_rejected() -> None:
     world, account = _world_with_account()
 
-    with pytest.raises(WorldInvariantError, match="branch hours"):
+    with pytest.raises(WorldInvariantError, match="teller hours"):
         world.post(account, "credit", "CASH_DEPOSIT", 10, "2025-01-11T03:00")
 
 
@@ -120,7 +123,7 @@ def test_branch_cash_on_sunday_rejected() -> None:
     world, account = _world_with_account()
 
     # 2025-01-12 is a Sunday.
-    with pytest.raises(WorldInvariantError, match="branch hours"):
+    with pytest.raises(WorldInvariantError, match="teller hours"):
         world.post(account, "credit", "CASH_DEPOSIT", 10, "2025-01-12T11:00")
 
 
@@ -232,7 +235,7 @@ def test_atm_withdrawals_over_the_daily_limit_rejected_at_build() -> None:
     world.post(account, "debit", "ATM_WITHDRAWAL", 600, "2025-01-11T09:00")
     world.post(account, "debit", "ATM_WITHDRAWAL", 400.01, "2025-01-11T21:30")
 
-    with pytest.raises(WorldInvariantError, match="ATM daily limit"):
+    with pytest.raises(WorldInvariantError, match="institution profile: .*spread them over more days or use another channel"):
         world.build()
 
 
@@ -253,3 +256,101 @@ def test_atm_daily_limit_is_per_account() -> None:
     world.post(other, "debit", "ATM_WITHDRAWAL", 1000, "2025-01-11T09:30")
 
     assert len(world.build()) == 2
+
+
+# ------------------------------------------------------------ institution profile
+
+
+def _profile(**changes) -> Profile:
+    data = Profile.default().to_dict()
+    for key, value in changes.items():
+        if key == "limits":
+            data["limits"].update(value)
+        else:
+            data[key] = value
+    return Profile.from_dict(data)
+
+
+def _account(world: World, *, type: str = "individual", opening_balance: float = 50_000):
+    customer = world.add_customer(occupation="owner", onboarded="2025-01-01", type=type)
+    return world.open_account(customer, opened="2025-01-10", opening_balance=opening_balance)
+
+
+def test_world_defaults_to_the_default_profile() -> None:
+    assert World(seed=1).institution == Profile.default()
+
+
+def test_type_not_offered_is_rejected_at_post() -> None:
+    world = World(seed=1, institution=_profile(offered=[c for c in CODES if c != "WIRE_OUT"]))
+    account = _account(world)
+
+    with pytest.raises(WorldInvariantError, match=f"{INSTITUTION_ERROR_PREFIX}.*not offered"):
+        world.post(account, "debit", "WIRE_OUT", 100, "2025-01-13T10:00")
+
+
+def test_transfer_types_not_offered_are_rejected() -> None:
+    off = [c for c in CODES if not c.startswith("INTERNAL_TRANSFER")]
+    world = World(seed=1, institution=_profile(offered=off))
+    a, b = _account(world), _account(world)
+
+    with pytest.raises(WorldInvariantError, match="not offered"):
+        world.transfer(a, b, 10, "2025-01-13T10:00")
+
+
+def test_per_transaction_limit_rejected_at_post() -> None:
+    world = World(seed=1, institution=_profile(limits={"WIRE_OUT": {"individual": {"per_transaction": 5000}}}))
+    account = _account(world)
+    world.post(account, "debit", "WIRE_OUT", 5000, "2025-01-13T10:00")
+
+    with pytest.raises(WorldInvariantError, match="per transaction"):
+        world.post(account, "debit", "WIRE_OUT", 5000.01, "2025-01-13T11:00")
+
+
+def test_business_customer_uses_business_daily_limit() -> None:
+    world = World(seed=1)
+    business = _account(world, type="business")
+    world.post(business, "debit", "CARD_PURCHASE", 9000, "2025-01-13T10:00")
+    assert len(world.build()) == 1
+
+    world = World(seed=1)
+    person = _account(world)
+    world.post(person, "debit", "CARD_PURCHASE", 9000, "2025-01-13T10:00")
+    with pytest.raises(WorldInvariantError, match="spread them over more days or use another channel"):
+        world.build()
+
+
+def test_teller_hours_come_from_the_profile() -> None:
+    world = World(seed=1, institution=_profile(teller_hours={"days": ["Mon", "Tue"], "open": 8, "close": 20}))
+    account = _account(world)
+    world.post(account, "credit", "CASH_DEPOSIT", 10, "2025-01-13T19:00")  # Monday evening
+
+    with pytest.raises(WorldInvariantError, match="teller hours"):
+        world.post(account, "credit", "CASH_DEPOSIT", 10, "2025-01-15T10:00")  # Wednesday
+
+
+def test_unknown_customer_type_rejected() -> None:
+    with pytest.raises(WorldInvariantError, match="trust"):
+        World(seed=1).add_customer(occupation="trustee", onboarded="2025-01-01", type="trust")
+
+
+def test_use_institution_applies_to_new_worlds_and_resets(tmp_path) -> None:
+    custom = _profile(limits={"ATM_WITHDRAWAL": {"individual": {"daily": 2000}}})
+    use_institution(custom)
+    try:
+        assert World(seed=1).institution == custom
+        assert World(seed=1, institution=Profile.default()).institution == Profile.default()
+    finally:
+        use_institution(None)
+    assert World(seed=1).institution == Profile.default()
+
+    path = tmp_path / "institution.json"
+    import json
+
+    path.write_text(json.dumps(custom.to_dict()))
+    use_institution_file(path)
+    try:
+        assert World(seed=1).institution == custom
+    finally:
+        use_institution(None)
+    use_institution_file(tmp_path / "missing.json")  # no file: the default
+    assert World(seed=1).institution == Profile.default()

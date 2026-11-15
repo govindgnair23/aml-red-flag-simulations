@@ -66,9 +66,13 @@ def memory_keyring():
     keyring.set_keyring(previous)
 
 
-def make_service(home: Path, model: ScriptedModel | None = None) -> Service:
+def make_service(home: Path, model: ScriptedModel | None = None, *, institution_confirmed: bool = True) -> Service:
+    """A service on ``home``; the institution step (R81) is marked done unless a test needs it open."""
     factory = (lambda: as_backend(model)) if model is not None else None
-    return Service(AppPaths(home), token=TOKEN, port=PORT, author_factory=factory)
+    service = Service(AppPaths(home), token=TOKEN, port=PORT, author_factory=factory)
+    if institution_confirmed:
+        service.store.set_setting("institution_confirmed", True)
+    return service
 
 
 def detector_replies(sql: Path = FIXTURES / "structuring_calendar.sql", n: int = 1) -> list[AIMessage]:

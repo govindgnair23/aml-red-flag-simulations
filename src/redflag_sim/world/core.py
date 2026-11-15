@@ -11,25 +11,47 @@ import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, time
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from redflag_sim.world.codes import BRANCH_CHANNELS, CODES, Direction
 from redflag_sim.world.draws import Choice, Distribution, Draws
+from redflag_sim.world.institution import (
+    CUSTOMER_TYPES,
+    Profile,
+    daily_problems,
+    posting_problem,
+)
+from redflag_sim.world.money import to_cents
 
 if TYPE_CHECKING:
     from redflag_sim.world.interventions import Intervention, NormalModel
     from redflag_sim.world.rules import Rule
 
 CURRENCY = "USD"
-CENT = Decimal("0.01")
 
-#: Branch hours for teller (cash) transactions: Monday–Saturday, [OPEN, CLOSE).
-BRANCH_OPEN_HOUR = 8
-BRANCH_CLOSE_HOUR = 18
+#: The profile ``World()`` uses when none is passed; set by the sandbox drivers.
+_ACTIVE_PROFILE: Profile | None = None
 
-#: Most a single account can take out through ATMs on one calendar day.
-ATM_DAILY_LIMIT = Decimal("1000.00")
+
+def use_institution(profile: Profile | None) -> None:
+    """Make ``profile`` the one new worlds use when none is passed (``None``: the default)."""
+    global _ACTIVE_PROFILE
+    _ACTIVE_PROFILE = profile
+
+
+def use_institution_file(path: Path | str) -> None:
+    """Load the profile JSON the runner supplied (``inputs/institution.json``), if there is one."""
+    source = Path(path)
+    if not source.is_file():
+        use_institution(None)
+        return
+    use_institution(Profile.from_dict(json.loads(source.read_text(encoding="utf-8"))))
+
+
+def active_institution() -> Profile:
+    return _ACTIVE_PROFILE or Profile.default()
 
 #: The institution's branch network, as (city, state). IDs are drawn per world.
 BRANCH_LOCATIONS: tuple[tuple[str, str], ...] = (
@@ -50,22 +72,6 @@ BRANCH_LOCATIONS: tuple[tuple[str, str], ...] = (
 
 class WorldInvariantError(ValueError):
     """A script asked the world to do something a real ledger would not allow."""
-
-
-def _check_atm_limit(ledger: list[Transaction]) -> None:
-    """ATM withdrawals per account per calendar day stay within ``ATM_DAILY_LIMIT``."""
-    totals: dict[tuple[str, date], Decimal] = {}
-    for txn in ledger:
-        if txn.code != "ATM_WITHDRAWAL":
-            continue
-        day = (txn.account_id, txn.ts.date())
-        totals[day] = totals.get(day, Decimal(0)) + txn.amount
-        if totals[day] > ATM_DAILY_LIMIT:
-            raise WorldInvariantError(
-                f"ATM daily limit: ATM withdrawals on {txn.ts.date()} add up to {totals[day]} on one account, "
-                f"over the {ATM_DAILY_LIMIT} a day an ATM allows; spread them over more days or use "
-                f"another channel ({txn.key})"
-            )
 
 
 @dataclass(frozen=True)
@@ -122,12 +128,6 @@ class Transaction:
     evidence: str | None = None
 
 
-def to_cents(raw: Any) -> Decimal:
-    """Quantize to cents, rounding half up (9999.995 → 10000.00)."""
-    value = raw if isinstance(raw, Decimal) else Decimal(str(raw))
-    return value.quantize(CENT, rounding=ROUND_HALF_UP)
-
-
 def to_date(raw: date | str) -> date:
     if isinstance(raw, datetime):
         return raw.date()
@@ -179,11 +179,16 @@ def evidence_tag(evidence: bool | str | None) -> str | None:
 class World:
     """An in-memory bank: customers, accounts and an append-only ledger."""
 
-    def __init__(self, seed: int, branch_seed: int | None = None) -> None:
+    def __init__(self, seed: int, branch_seed: int | None = None, institution: Profile | None = None) -> None:
         """``branch_seed`` draws the branch IDs from a seed of their own, so every world of a
-        Stage B run shares one branch table (default: the world seed, as before)."""
+        Stage B run shares one branch table (default: the world seed, as before).
+
+        ``institution`` is for trusted callers and tests. Scripts get the profile from the
+        sandbox driver (``use_institution``); without either, the default profile applies.
+        """
         self.seed = seed
         self.branch_seed = branch_seed
+        self.institution: Profile = institution or active_institution()
         self.draws = Draws(seed)
         branch_draws = self.draws if branch_seed is None else Draws(branch_seed)
         self.branches: list[Branch] = [
@@ -192,6 +197,7 @@ class World:
         ]
         self._branches_by_id = {b.branch_id: b for b in self.branches}
         self.customers: list[Customer] = []
+        self._customers_by_id: dict[str, Customer] = {}
         self.accounts: list[Account] = []
         self._accounts_by_customer: dict[str, list[Account]] = {}
         self._postings: list[Transaction] = []
@@ -227,6 +233,10 @@ class World:
         expected_monthly_volume: float | None = None,
         segment: str = "retail",
     ) -> Customer:
+        if type not in CUSTOMER_TYPES:
+            raise WorldInvariantError(
+                f"customer type must be {' or '.join(CUSTOMER_TYPES)}, got {type!r}"
+            )
         handle = f"c{len(self.customers)}"
         if name is None:
             fake = self.draws.fake(f"{handle}/name")
@@ -245,6 +255,7 @@ class World:
             segment=segment,
         )
         self.customers.append(customer)
+        self._customers_by_id[customer.customer_id] = customer
         self._accounts_by_customer[customer.customer_id] = []
         self._invalidate()
         return customer
@@ -294,7 +305,7 @@ class World:
         return list(self._accounts_by_customer[customer.customer_id])
 
     def customer_of(self, account: Account) -> Customer:
-        return next(c for c in self.customers if c.customer_id == account.customer_id)
+        return self._customers_by_id[account.customer_id]
 
     # ------------------------------------------------------------- postings
     def make_posting(
@@ -313,12 +324,15 @@ class World:
         memo: str | None = None,
         evidence: bool | str | None = None,
         check_open_date: bool = True,
+        enforce_institution: bool = True,
     ) -> Transaction:
         """Validate one posting without adding it to the ledger.
 
         ``check_open_date=False`` is for normal-model rules, which propose a whole
         month and are then filtered to the model's range (which starts on or after
-        the account's open date).
+        the account's open date). ``enforce_institution=False`` is for normal-model
+        rules too: postings the institution profile forbids are dropped afterwards
+        (``interventions.generate_postings``) instead of failing the build.
         """
         spec = CODES.get(code)
         if spec is None:
@@ -336,16 +350,18 @@ class World:
                 f"posting on {when.date()} is before account {account.handle} opened "
                 f"({account.opened_date}) ({key})"
             )
-        if spec.channel in BRANCH_CHANNELS:
+        at_branch = spec.channel in BRANCH_CHANNELS
+        if at_branch:
             branch_id = branch_id or account.branch_id
             self.branch(branch_id)
-            if when.weekday() == 6 or not BRANCH_OPEN_HOUR <= when.hour < BRANCH_CLOSE_HOUR:
-                raise WorldInvariantError(
-                    f"{code} at {when.isoformat()} is outside branch hours "
-                    f"(Mon–Sat {BRANCH_OPEN_HOUR:02d}:00–{BRANCH_CLOSE_HOUR:02d}:00) ({key})"
-                )
         elif branch_id is not None:
             raise WorldInvariantError(f"{code} is not a branch channel; branch_id must be empty ({key})")
+        if enforce_institution:
+            problem = posting_problem(
+                self.institution, code, value, when, self.customer_of(account).type, branch_channel=at_branch
+            )
+            if problem:
+                raise WorldInvariantError(f"{problem} ({key})")
         return Transaction(
             txn_id=self.draws.token(f"{key}/txn_id", 14),
             account_id=account.account_id,
@@ -507,6 +523,11 @@ class World:
         self._invalidate()
 
     @property
+    def manual_postings(self) -> list[Transaction]:
+        """Postings the script made itself (``post``/``transfer``)."""
+        return list(self._postings)
+
+    @property
     def interventions(self) -> list[Intervention]:
         return list(self._interventions)
 
@@ -541,8 +562,14 @@ class World:
             if txn.txn_id in seen:
                 raise WorldInvariantError(f"duplicate posting key {txn.key!r}")
             seen.add(txn.txn_id)
-        _check_atm_limit(ledger)
         accounts = {a.account_id: a for a in self.accounts}
+        owner_type = {a.account_id: self.customer_of(a).type for a in self.accounts}
+        problems = daily_problems(
+            self.institution,
+            ((t.account_id, owner_type[t.account_id], t.code, t.amount, t.ts.date()) for t in ledger),
+        )
+        if problems:
+            raise WorldInvariantError(problems[0])
         balances = {a.account_id: a.opening_balance for a in self.accounts}
         for txn in ledger:
             account = accounts[txn.account_id]

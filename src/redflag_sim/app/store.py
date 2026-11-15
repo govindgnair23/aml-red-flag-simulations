@@ -130,6 +130,11 @@ class AppPaths:
         return self.home / "workspace" / "cards"
 
     @property
+    def institution(self) -> Path:
+        """The saved institution profile (absent until it is first saved)."""
+        return self.home / "workspace" / "institution.yaml"
+
+    @property
     def runs(self) -> Path:
         return self.home / "runs"
 

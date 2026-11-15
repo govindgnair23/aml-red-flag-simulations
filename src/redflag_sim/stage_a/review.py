@@ -96,6 +96,19 @@ def render_review(result: StageAResult) -> str:
                 f"{o.expected or '-'} | {o.actual or '-'} | {status} |"
             )
 
+    if sweep is not None and (sweep.not_buildable or sweep.uncovered):
+        lines += [
+            "",
+            "## Not buildable at this institution",
+            "",
+            "The institution profile forbids these settings, so they were not built or judged.",
+            "",
+        ]
+        lines += [f"- {_cell(o.variant.name)}: {_cell(o.detail)}" for o in sweep.not_buildable]
+        if sweep.uncovered:
+            lines += ["", "**Untested here:** no variant of " + ", ".join(sweep.uncovered)
+                      + " can be built at this institution, so the check cannot pass with this profile."]
+
     if final is not None and final.checks:
         lines += ["", "## Checks", ""]
         for check in final.checks:

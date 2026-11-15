@@ -90,7 +90,7 @@ def test_tool_output_and_run_root_hold_no_detector(tmp_path, cards, invoke):
     assert not [p for p in files if p.name.startswith("detector")]
     work = ws / ".runs" / "episode" / "sandbox" / "work"
     assert sorted(p.name for p in work.iterdir() if p.is_file()) == ["_episode_driver.py", "episode.py"]
-    assert not any((work / "inputs").iterdir())
+    assert sorted(p.name for p in (work / "inputs").iterdir()) == ["institution.json"]  # the profile only
 
 
 def test_tool_reports_errors_instead_of_raising(tmp_path, cards):

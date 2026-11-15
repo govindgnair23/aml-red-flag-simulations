@@ -7,7 +7,12 @@ direction that count. Codes are never shown to the user: the Meaning page shows
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from redflag_sim.world.codes import CODES
+
+if TYPE_CHECKING:
+    from redflag_sim.cards.schema import Card
 
 DIRECTIONS = ("credit", "debit")
 DIRECTION_WORDS = {"credit": "money coming in", "debit": "money leaving the account"}
@@ -44,3 +49,19 @@ def code_words(codes: tuple[str, ...] | list[str]) -> str:
     if len(words) <= 1:
         return "".join(words)
     return ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def measured_codes(card: Card) -> set[str]:
+    """Transaction codes the card's measured dimensions read (no code filter: every code)."""
+    codes: set[str] = set()
+    for d in card.variation_dimensions:
+        if not d.measure:
+            continue
+        code, direction = d.measure.get("code"), d.measure.get("direction")
+        if code:
+            codes.add(code)
+        elif direction:
+            codes |= {c for c, spec in CODES.items() if spec.direction == direction}
+        else:
+            codes |= set(CODES)
+    return codes

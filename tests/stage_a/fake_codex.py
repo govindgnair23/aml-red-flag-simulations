@@ -20,7 +20,8 @@ plan = json.loads(Path(os.environ["FAKE_CODEX_PLAN"]).read_text())
 session = plan[len(log)] if len(log) < len(plan) else [{"reply": "nothing to do"}]
 workspace = Path(argv[argv.index("-C") + 1])
 reply_file = Path(argv[argv.index("-o") + 1])
-entry = {"argv": argv, "stdin": stdin, "has_openai_key": "OPENAI_API_KEY" in os.environ, "tool_output": []}
+entry = {"argv": argv, "stdin": stdin, "has_openai_key": "OPENAI_API_KEY" in os.environ, "tool_output": [],
+         "institution_env": os.environ.get("REDFLAG_SIM_INSTITUTION")}
 
 code = 0
 for action in session:

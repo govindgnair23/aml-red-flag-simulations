@@ -44,6 +44,8 @@ DEFAULT_MODEL = "openai:gpt-6.1-sol"
 ROUTER_MODEL_ENV = "REDFLAG_SIM_ROUTER_MODEL"
 DEFAULT_ROUTER_MODEL = "openai:gpt-6-luna"
 #: Never passed to Codex: it authenticates with the user's ChatGPT login.
+#: Tools that build worlds from model-written scripts and so need the institution profile.
+BUILD_TOOLS = frozenset({"run_example", "run_episode"})
 #: Removed from the Codex subprocess environment (Codex uses its own login).
 SECRET_ENV = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "JEV_API_KEY")
 
@@ -164,7 +166,19 @@ class CodexBackend:
             "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--color", "never",
             "-o", str(reply), *self.config_args(workspace), "-",
         ]
-        env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
+        from redflag_sim.institution_runtime import INSTITUTION_ENV, active_profile
+
+        env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV and k != INSTITUTION_ENV}
+        if set(tools) & BUILD_TOOLS:
+            # Codex's sandbox can't read the app home, so the build tools get a copy of the active
+            # institution profile in the workspace. Their results are advisory: the pipeline
+            # re-runs every example and episode in this process under the real profile. The
+            # detector author never gets one (R76): its background world is built by the parent.
+            from redflag_sim.world.institution import save_profile
+
+            copy = workspace / ".institution.yaml"
+            save_profile(active_profile(), copy)
+            env[INSTITUTION_ENV] = str(copy)
         try:
             done = subprocess.run(
                 cmd, input=prompt, text=True, capture_output=True, env=env,

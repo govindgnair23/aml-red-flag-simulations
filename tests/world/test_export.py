@@ -108,3 +108,18 @@ def test_files_load_in_duckdb_with_expected_types(tmp_path: Path) -> None:
     assert types["ts"] == "TIMESTAMP"
     assert types["amount"] in {"DOUBLE", "DECIMAL(18,3)"} or types["amount"].startswith("DECIMAL")
     assert con.execute("SELECT count(*) FROM t WHERE code = 'CASH_DEPOSIT' AND amount >= 9000").fetchone()[0] == 4
+
+
+def test_export_records_the_profile_in_the_answer_files(tmp_path: Path) -> None:
+    import json
+
+    from redflag_sim.world.institution import Profile
+
+    paths = export(_world(), tmp_path)
+    record = json.loads((tmp_path / "answer" / "institution.json").read_text())
+    default = Profile.default()
+    assert record == {"version": default.version, "sha256": default.sha256(), "profile": default.to_dict()}
+    for path in paths.observable_dir.iterdir():
+        text = path.read_text()
+        assert default.sha256() not in text
+        assert "institution" not in text.lower()

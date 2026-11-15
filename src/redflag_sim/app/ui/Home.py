@@ -20,6 +20,7 @@ from redflag_sim.app.ui.common import (
 require_session()
 
 pages = st.navigation([
+    st.Page("pages/institution.py", title="Your institution", icon="🏦"),
     st.Page("pages/home.py", title="Home", icon="🏠", default=True),
     st.Page("pages/add.py", title="Add red flags", icon="➕"),
     st.Page("pages/triage.py", title="Triage", icon="🗂️"),

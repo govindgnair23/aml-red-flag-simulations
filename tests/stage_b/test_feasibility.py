@@ -132,3 +132,51 @@ def test_positive_probe_reports_an_oracle_failure(tmp_path, structuring_card):
 def test_flag_profile_reads_the_positive_interventions(tmp_path, structuring_card):
     profile = flag_profile(structuring_card, STRUCTURING_POSITIVE, tmp_path)
     assert profile.interventions == (("deposit_burst", "cash_deposits"),)
+
+
+# ------------------------------------------------------------------ institution profile
+def _without(*codes):
+    from redflag_sim.world.institution import Profile
+
+    data = Profile.default().to_dict()
+    data["offered"] = [c for c in data["offered"] if c not in codes]
+    return Profile.from_dict(data)
+
+
+def test_positive_probe_reports_an_institution_breach(tmp_path, funnel_card):
+    from redflag_sim.world.institution import INSTITUTION_ERROR_PREFIX
+
+    probe = PositiveProbe({"rf_funnel_account": funnel_card}, {"rf_funnel_account": FUNNEL_POSITIVE}, tmp_path)
+    outcome = probe("rf_funnel_account", {"n_deposits": 6, "n_states": 2, "deposit_amount": 5000, "window_days": 10,
+                                          "outflow_channel": "ATM_WITHDRAWAL", "outflow_ratio": 0.9,
+                                          "outflow_delay_days": 2})
+    assert not outcome.ok
+    assert any(INSTITUTION_ERROR_PREFIX in p for p in outcome.problems)
+
+
+def test_flag_profile_survives_a_default_the_institution_forbids(tmp_path, funnel_card):
+    # The funnel positive's default outflow channel is WIRE_OUT.
+    profile = flag_profile(funnel_card, FUNNEL_POSITIVE, tmp_path, institution=_without("WIRE_OUT"))
+    assert profile.interventions == (("regional_cash_and_outflows", "cash_deposits"),)
+
+
+def test_probe_fallback_uses_an_offered_channel_when_the_defaults_breach(tmp_path, funnel_card, profiles):
+    from redflag_sim.stage_b.feasibility import probe_flag
+
+    institution = _without("WIRE_OUT")
+    spec = make_spec(["rf_funnel_account"], n=2)
+    allocation = allocate(spec, {"rf_funnel_account": profiles["rf_funnel_account"]})
+    flag = allocation.slots[0].flag("rf_funnel_account")
+    probe = PositiveProbe({"rf_funnel_account": funnel_card}, {"rf_funnel_account": FUNNEL_POSITIVE}, tmp_path,
+                          institution=institution)
+    every_vector_fails = replace(flag, settings={**flag.settings, "n_states": 9, "n_deposits": 4})
+
+    def only_defaults(flag_id, settings):  # sampled vectors fail; the fallbacks really run
+        if settings and "n_deposits" in settings:
+            return ProbeOutcome(False, ("planted",))
+        return probe(flag_id, settings)
+
+    fixed, relaxations = probe_flag(spec, funnel_card, every_vector_fails, 0, only_defaults, bound=1,
+                                    institution=institution)
+    assert fixed.settings and fixed.settings.get("outflow_channel") != "WIRE_OUT"
+    assert relaxations[-1].kind == "infeasible_settings"

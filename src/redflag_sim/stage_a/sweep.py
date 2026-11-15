@@ -32,6 +32,8 @@ from redflag_sim.cards import Card
 from redflag_sim.cards.render import format_value
 from redflag_sim.cards.schema import VariationDimension
 from redflag_sim.detect import DetectorResult, run_detector
+from redflag_sim.institution_cards import variant_forbidden
+from redflag_sim.institution_runtime import active_profile
 from redflag_sim.stage_a.examples import (
     ExampleRun,
     realized_settings,
@@ -39,6 +41,7 @@ from redflag_sim.stage_a.examples import (
     settings_mismatches,
 )
 from redflag_sim.stage_a.oracle import Verdict, expected_verdict, minimum_counts
+from redflag_sim.world.institution import Profile
 
 MAX_PAIRWISE = 20
 EARLY, LATE = "08:00", "17:00"
@@ -62,12 +65,20 @@ class VariantRun:
     realized: dict[str, Any] = field(default_factory=dict)
     mismatches: tuple[str, ...] = ()
     verdict: Verdict | None = None
+    #: Why the institution can't build these settings (decided by the parent, not the script).
+    forbidden: str = ""
+
+    @property
+    def skipped(self) -> bool:
+        """Not buildable at this institution: never run, and left out of the three-party agreement."""
+        return bool(self.forbidden)
 
 
 @dataclass(frozen=True)
 class VariantOutcome:
     vrun: VariantRun
     #: "pass" | "detector_failure" | "example_failure" | "undefined" | "skipped" | "within_margin"
+    #: | "not_buildable" (the institution profile forbids the settings; never run)
     status: str
     expected: str | None = None
     actual: str | None = None
@@ -103,13 +114,26 @@ class SweepResult:
         return self._with("example_failure")
 
     @property
+    def not_buildable(self) -> list[VariantOutcome]:
+        return self._with("not_buildable")
+
+    @property
+    def uncovered(self) -> list[str]:
+        """Thresholds every planned variant of which the institution forbids: left untested."""
+        refs: dict[str, bool] = {}
+        for o in self.outcomes:
+            for ref in o.variant.params:
+                refs[ref] = refs.get(ref, False) or o.status != "not_buildable"
+        return [ref for ref, covered in refs.items() if not covered]
+
+    @property
     def questions(self) -> list[VariantOutcome]:
         """Variants whose boundary the card does not settle: undefined or ambiguous."""
         return [o for o in self.outcomes if o.status == "undefined" or (o.status != "example_failure" and o.ambiguous)]
 
     @property
     def passed(self) -> bool:
-        return not self.detector_failures and not self.example_failures
+        return not self.detector_failures and not self.example_failures and not self.uncovered
 
     def summary(self) -> dict[str, int]:
         counts: dict[str, int] = {"variants": len(self.outcomes)}
@@ -296,15 +320,26 @@ def plan_variants(card: Card, *, max_pairwise: int = MAX_PAIRWISE) -> list[Varia
 
 # --------------------------------------------------------------------------- running
 def build_variants(
-    card: Card, positive: Path, out_dir: Path, *, limit: int | None = None, variants: Iterable[Variant] | None = None
+    card: Card, positive: Path, out_dir: Path, *, limit: int | None = None, variants: Iterable[Variant] | None = None,
+    institution: Profile | None = None,
 ) -> list[VariantRun]:
-    """Run the positive once per variant and compute each variant's expected verdict."""
+    """Run the positive once per variant and compute each variant's expected verdict.
+
+    Variants the institution profile forbids (``variant_forbidden``) are not run; an institution
+    error a run reports by itself is an example failure like any other.
+    """
     planned = list(variants) if variants is not None else plan_variants(card)
     if limit is not None:
         planned = planned[:limit]
+    profile = institution if institution is not None else active_profile()
     runs = []
     for i, variant in enumerate(planned):
-        run = run_example(positive, out_dir / f"v{i:02d}", settings=variant.settings)
+        reason = variant_forbidden(card, profile, variant.settings)
+        if reason:
+            not_run = ExampleRun(name=f"v{i:02d}", script=positive, ok=False, error=reason, requested=variant.settings)
+            runs.append(VariantRun(variant, not_run, forbidden=reason))
+            continue
+        run = run_example(positive, out_dir / f"v{i:02d}", settings=variant.settings, institution=profile)
         if not run.ok:
             runs.append(VariantRun(variant, run))
             continue
@@ -332,6 +367,9 @@ def judge(card: Card, detector: Path, variants: list[VariantRun]) -> SweepResult
     """Run ``detector`` on every variant and compare it with the card's expected verdict."""
     outcomes = []
     for vr in variants:
+        if vr.skipped:
+            outcomes.append(VariantOutcome(vr, "not_buildable", detail=vr.forbidden))
+            continue
         if not vr.run.ok:
             outcomes.append(VariantOutcome(vr, "example_failure", detail=f"failed to run: {vr.run.error}"))
             continue

@@ -196,3 +196,50 @@ def test_example_message_lists_conditions_allowed_to_fail() -> None:
 
     assert "- near_miss_c1: break c1; c3 may also fail because they depend on c1; keep c2, c4 true" in message
     assert "- near_miss_c3: break c3; keep c1, c2, c4 true" in message
+
+
+# ------------------------------------------------------------ institution profile (R76)
+def _unusual_profile_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from redflag_sim.institution_runtime import INSTITUTION_ENV
+    from redflag_sim.world.institution import Profile, save_profile
+
+    data = Profile.default().to_dict()
+    data["offered"] = [c for c in data["offered"] if c != "WIRE_OUT"]
+    data["limits"]["P2P_OUT"] = {"individual": {"daily": 1234}}
+    data["teller_hours"] = {"days": ["Mon", "Tue", "Wed", "Thu", "Fri"], "open": 9, "close": 16}
+    profile = Profile.from_dict(data)
+    path = tmp_path / "institution.yaml"
+    save_profile(profile, path)
+    monkeypatch.setenv(INSTITUTION_ENV, str(path))
+    return profile
+
+
+def _profile_lines(profile) -> list[str]:
+    from redflag_sim.world.institution import prompt_text
+
+    return [line for line in prompt_text(profile).splitlines() if line.strip()]
+
+
+def test_example_author_sees_the_institution_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = _unusual_profile_env(tmp_path, monkeypatch)
+    model = ScriptedModel(replies=[AIMessage(content="nothing to do")])
+
+    author_examples(CARD, tmp_path / "examples_ws", model)
+
+    seen = model.seen_text()
+    assert "{institution}" not in seen
+    for line in _profile_lines(profile):
+        assert line in seen
+    assert "$1,000 per calendar day" not in seen  # the old hard-coded rule is gone
+
+
+def test_detector_author_never_sees_the_institution_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = _unusual_profile_env(tmp_path, monkeypatch)
+    model = ScriptedModel(replies=[write("/detector.sql", DETECTOR_SQL, "w1"), AIMessage(content="done")])
+
+    author_detector(CARD, tmp_path / "work" / "detector", model)
+
+    seen = model.seen_text()
+    for line in _profile_lines(profile):
+        assert line not in seen
+    assert "1,234" not in seen and "teller hours" not in seen.lower()

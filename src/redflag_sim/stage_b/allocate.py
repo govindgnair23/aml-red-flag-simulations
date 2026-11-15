@@ -28,6 +28,7 @@ interventions shaped like each card's positive example (``FlagProfile``).
 from __future__ import annotations
 
 import calendar
+import dataclasses
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -38,10 +39,12 @@ import numpy as np
 
 from redflag_sim.cards import Card
 from redflag_sim.cards.schema import VariationDimension
+from redflag_sim.cards.scope import measured_codes
 from redflag_sim.seeding import derive_draw_seed, derive_effective_seed
 from redflag_sim.stage_b.spec import Allocation, Relaxation, RunSpec, Slot, SlotFlag
 from redflag_sim.world.codes import CODES
 from redflag_sim.world.core import Account, Customer
+from redflag_sim.world.institution import Profile
 from redflag_sim.world.interventions import (
     Intervention,
     InterventionConflict,
@@ -107,22 +110,6 @@ def first_window_day(period_start: date, history_months: int) -> date:
 
 
 # ------------------------------------------------------------------------- card facts
-def measured_codes(card: Card) -> set[str]:
-    """Transaction codes the card's measured dimensions read (no code filter: every code)."""
-    codes: set[str] = set()
-    for d in card.variation_dimensions:
-        if not d.measure:
-            continue
-        code, direction = d.measure.get("code"), d.measure.get("direction")
-        if code:
-            codes.add(code)
-        elif direction:
-            codes |= {c for c, spec in CODES.items() if spec.direction == direction}
-        else:
-            codes |= set(CODES)
-    return codes
-
-
 def card_window_days(card: Card) -> int:
     """How long the card's pattern can last: its ``days`` thresholds added up (e.g. 30 + 7)."""
     total = 0
@@ -286,12 +273,14 @@ def _rng(spec: RunSpec, name: str) -> np.random.Generator:
 
 
 def resample_settings(
-    spec: RunSpec, card: Card, flag: SlotFlag, slot_index: int, attempt: int, *, relaxed: bool = False
+    spec: RunSpec, card: Card, flag: SlotFlag, slot_index: int, attempt: int, *, relaxed: bool = False,
+    institution: Profile | None = None,
 ) -> dict[str, Any]:
     """A fresh settings vector for a slot flag: in its strata, or over each full range when ``relaxed``."""
     rng = _rng(spec, f"resample/{slot_index}/{flag.flag_id}/{attempt}/{int(relaxed)}")
     out = {}
     for d in card.variation_dimensions:
+        d = offered_dimension(d, institution)
         if relaxed or d.name not in flag.strata:
             stratum = strata(d, 1, usable_range(card, d))[0]
         else:
@@ -373,8 +362,37 @@ def _configs(slots: list[list[str]], profiles: Mapping[str, FlagProfile]) -> lis
     return out
 
 
+def offered_dimension(d: VariationDimension, institution: Profile | None) -> VariationDimension:
+    """``d`` without the transaction types the institution doesn't offer (R80).
+
+    Only categorical dimensions whose values are all codes change; if no value is offered the
+    dimension is left as it is (the card is then unrunnable and never reaches a run).
+    """
+    if institution is None or not d.values or not all(isinstance(v, str) and v in CODES for v in d.values):
+        return d
+    kept = tuple(v for v in d.values if v in institution.offered)
+    return dataclasses.replace(d, values=kept) if kept and len(kept) < len(d.values) else d
+
+
+def not_offered_relaxations(spec: RunSpec, profiles: Mapping[str, FlagProfile],
+                            institution: Profile | None) -> list[Relaxation]:
+    out = []
+    for flag in spec.flag_ids:
+        for d in profiles[flag].card.variation_dimensions:
+            kept = offered_dimension(d, institution)
+            if kept is not d:
+                gone = [v for v in d.values or () if v not in (kept.values or ())]
+                out.append(Relaxation(
+                    "not_offered",
+                    f"{flag}: {d.name} {', '.join(map(str, gone))} not available at this institution; "
+                    "episodes use the other values",
+                    flag,
+                ))
+    return out
+
+
 def _settings(
-    spec: RunSpec, slots: list[list[str]], profiles: Mapping[str, FlagProfile]
+    spec: RunSpec, slots: list[list[str]], profiles: Mapping[str, FlagProfile], institution: Profile | None = None,
 ) -> dict[tuple[int, str], tuple[dict[str, Any], dict[str, list[Any]]]]:
     out: dict[tuple[int, str], tuple[dict[str, Any], dict[str, list[Any]]]] = {}
     for flag in spec.flag_ids:
@@ -384,6 +402,7 @@ def _settings(
         values: dict[int, dict[str, Any]] = {i: {} for i in placements}
         bounds: dict[int, dict[str, list[Any]]] = {i: {} for i in placements}
         for d in profiles[flag].card.variation_dimensions:
+            d = offered_dimension(d, institution)
             rng = _rng(spec, f"settings/{flag}/{d.name}")
             layers = strata(d, len(placements), usable_range(profiles[flag].card, d))
             order = rng.permutation(len(placements))
@@ -396,14 +415,18 @@ def _settings(
     return out
 
 
-def allocate(spec: RunSpec, profiles: Mapping[str, FlagProfile]) -> Allocation:
-    """Plan the run's slots. Pure: same spec and profiles give the same allocation."""
+def allocate(spec: RunSpec, profiles: Mapping[str, FlagProfile], institution: Profile | None = None) -> Allocation:
+    """Plan the run's slots. Pure: same spec, profiles and institution give the same allocation.
+
+    With an ``institution``, categorical settings never name a type it doesn't offer.
+    """
     unknown = [f for f in spec.flag_ids if f not in profiles]
     if unknown:
         raise AllocationError(f"no approved card profile for {', '.join(unknown)}")
     placed, relaxations = _place(spec, profiles)
     configs = _configs(placed, profiles)
-    settings = _settings(spec, placed, profiles)
+    settings = _settings(spec, placed, profiles, institution)
+    relaxations = [*relaxations, *not_offered_relaxations(spec, profiles, institution)]
     first_day = first_window_day(spec.period_start, spec.history_months)
     usable = (spec.period_end - first_day).days + 1
     branch_seed = derive_effective_seed(spec.seed, {"purpose": "branches"}, spec.run_id, 0)

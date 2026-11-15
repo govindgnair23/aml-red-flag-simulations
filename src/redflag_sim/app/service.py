@@ -35,6 +35,8 @@ from redflag_sim.cards import (
     set_status,
     unanswered,
 )
+from redflag_sim.institution_cards import range_conflicts, unrunnable, variant_forbidden
+from redflag_sim.institution_runtime import active_profile
 from redflag_sim.stage_a import questions as q
 from redflag_sim.stage_a.backends import (
     AuthorBackend,
@@ -44,6 +46,12 @@ from redflag_sim.stage_a.backends import (
 )
 from redflag_sim.stage_a.questions import EdgeQuestion
 from redflag_sim.stage_a.scenarios import Scenario
+from redflag_sim.world.institution import (
+    Profile,
+    ProfileError,
+    load_profile,
+    save_profile,
+)
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_TEXT_CHARS = 200_000
@@ -556,6 +564,8 @@ class Service:
 
     def start_stage_a(self, session: Session, card_id: str) -> int:
         self._require(session)
+        if not self.institution_confirmed():
+            raise NotAllowed("Set up the institution first.")
         self._refuse_while_running(card_id)
         state = self.card_state(card_id)
         if state not in RUNNABLE:
@@ -587,6 +597,7 @@ class Service:
             app_managed=True,
         )
         summary = self._summary(card, result)
+        summary["institution"] = _institution_ref(active_profile(self.paths))
         self.store.run(
             "INSERT INTO stage_a(card_id, card_version, passed, summary, created) VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT(card_id, card_version) DO UPDATE SET passed = excluded.passed, summary = excluded.summary, "
@@ -667,6 +678,9 @@ class Service:
                        for c in (final.checks if final else [])],
             "scenarios": [s.to_dict() for s in result.scenarios],
             "questions": [x.to_dict() for x in result.questions],
+            # Settings the institution forbade, so they were never checked (R79, advisor 7).
+            "not_buildable": [dict(o.variant.settings) for o in (sweep.not_buildable if sweep else ())],
+            "uncovered": list(sweep.uncovered) if sweep else [],
         }
 
     def stage_a_summary(self, card_id: str) -> dict[str, Any] | None:
@@ -855,6 +869,7 @@ class Service:
             "sweep": summary.get("sweep"),
             "checks": summary.get("checks"),
             "model": summary.get("model"),
+            "institution": summary.get("institution"),
             "approved_by": getpass.getuser(),
             "approved_at": now(),
         }
@@ -883,6 +898,111 @@ class Service:
             answers=[{**a, "record": json.loads(a["record"])} for a in all_answers],
             audit=self.audit(card_id),
         )
+
+    # ------------------------------------------------------------------ institution
+    def institution(self) -> Profile:
+        """The saved profile, or the default when none is saved (a corrupt file raises ``ProfileError``)."""
+        path = self.paths.institution
+        return load_profile(path) if path.is_file() else Profile.default()
+
+    def institution_confirmed(self) -> bool:
+        return bool(self.store.setting("institution_confirmed", False))
+
+    def save_institution(self, session: Session, profile: Profile) -> int:
+        """Save a changed profile as the next version (R78). Returns the new version."""
+        self._require(session)
+        self._refuse_institution_change()
+        old = self.institution() if self.paths.institution.is_file() else None
+        if old is not None and old.sha256() == profile.sha256():
+            raise NotAllowed("Nothing to save: nothing changed.")
+        return self._write_institution(profile, old, "institution_saved")
+
+    def reset_institution(self, session: Session) -> int:
+        """Replace the saved profile (even an unreadable one) with the defaults, as the next version."""
+        self._require(session)
+        self._refuse_institution_change()
+        try:
+            old = self.institution() if self.paths.institution.is_file() else None
+        except ProfileError:
+            old = None
+        return self._write_institution(Profile.default(), old, "institution_reset")
+
+    def _refuse_institution_change(self) -> None:
+        if self.store.one("SELECT id FROM jobs WHERE state IN ('queued', 'running') LIMIT 1"):
+            raise NotAllowed("A check is running; wait for the running check to finish, then save.")
+
+    def _write_institution(self, profile: Profile, old: Profile | None, event: str) -> int:
+        """Save ``profile`` as the next version. Versions never repeat (R77, R78): the counter in the
+        store survives a missing or unreadable file."""
+        last = max(self.store.setting("institution_version", 0), old.version if old is not None else 0)
+        version = last + 1
+        new = profile.with_version(version)
+        save_profile(new, self.paths.institution)
+        self.store.set_setting("institution_version", version)
+        self._audit("institution", event, version, {
+            "old": old.to_dict() if old is not None else None,
+            "new": new.to_dict(),
+            "saved_by": getpass.getuser(),
+        })
+        return version
+
+    def confirm_institution(self, session: Session) -> None:
+        """"Use these settings" (R81): saves the defaults if nothing is saved, then opens checks."""
+        self._require(session)
+        if not self.paths.institution.is_file():
+            self.save_institution(session, Profile.default())
+        self.store.set_setting("institution_confirmed", True)
+        self._audit("institution", "institution_confirmed", self.institution().version, {"by": getpass.getuser()})
+
+    def institution_change_effects(self, profile: Profile) -> dict[str, list[str]]:
+        """Approved cards that ``profile`` would make unrunnable, with reasons (shown before saving, R82)."""
+        current = self.unrunnable_cards()
+        out = {}
+        for row in self.store.all("SELECT id FROM cards WHERE state = 'approved' ORDER BY id"):
+            if row["id"] in current:
+                continue
+            try:
+                reasons = unrunnable(self.card(row["id"]), profile)
+            except (CardError, OSError):
+                continue
+            if reasons:
+                out[row["id"]] = reasons
+        return out
+
+    def recheck_advised(self, card_id: str) -> str | None:
+        """Why the card's check should be run again under today's profile (``None``: no need).
+
+        Settings the institution forbade when the check ran were never tested. When today's
+        profile allows one of them, the frozen detector would meet it in episodes untested.
+        The card is not reopened (R79); this is advice shown on its page.
+        """
+        summary = self.stage_a_summary(card_id) or {}
+        then = (summary.get("institution") or {}).get("sha256")
+        current = active_profile(self.paths)
+        if not summary.get("not_buildable") or then == current.sha256():
+            return None
+        card = self.card(card_id)
+        if any(variant_forbidden(card, current, s) is None for s in summary["not_buildable"]):
+            return ("The institution's settings changed since this red flag was checked, and some test cases "
+                    "that could not be built then can be now. Run the check again.")
+        return None
+
+    def range_warnings(self, card_id: str) -> list[str]:
+        """Variation ranges that run past a limit; episodes avoid those values (the card is unchanged)."""
+        return range_conflicts(self.card(card_id), active_profile(self.paths))
+
+    def unrunnable_cards(self) -> dict[str, list[str]]:
+        """Approved cards this institution can't run, with plain reasons (R80)."""
+        institution = active_profile(self.paths)
+        out = {}
+        for row in self.store.all("SELECT id FROM cards WHERE state = 'approved' ORDER BY id"):
+            try:
+                reasons = unrunnable(self.card(row["id"]), institution)
+            except (CardError, OSError):
+                continue
+            if reasons:
+                out[row["id"]] = reasons
+        return out
 
     # ------------------------------------------------------------------ settings
     def settings_view(self) -> dict[str, Any]:
@@ -929,21 +1049,30 @@ class Service:
         return jobs.recover(self.store)
 
 
+def _institution_ref(profile: Profile) -> dict[str, Any]:
+    return {"version": profile.version, "sha256": profile.sha256()}
+
+
 def list_approved_cards(paths: AppPaths | None = None) -> list[ApprovedCard]:
     """Approved cards whose files still match what was approved (the run guard used by Stage B).
 
     A card is returned only if its state is approved, its ``card.yaml`` version is the
-    approved version and the SHA-256 of ``detector.sql`` matches the hash recorded at approval.
+    approved version, the SHA-256 of ``detector.sql`` matches the hash recorded at approval,
+    and the institution profile offers the types its conditions count (R80).
     """
     paths = paths or AppPaths.default()
     store = Store(paths.db)
+    institution = active_profile(paths)
     out = []
     for row in store.all("SELECT * FROM cards WHERE state = 'approved' ORDER BY id"):
         card_dir = paths.card_dir(row["id"])
         detector = card_dir / "detector.sql"
         try:
-            version = load_card(card_dir).version
+            card = load_card(card_dir)
         except (CardError, OSError):
+            continue
+        version = card.version
+        if unrunnable(card, institution):  # R80: Stage B leaves it out; the card stays approved
             continue
         if version != row["approved_version"] or not detector.is_file():
             continue

@@ -121,6 +121,31 @@ def untrusted_input():
             os.environ[UNTRUSTED_ENV] = old
 
 
+@contextmanager
+def institution_snapshot(service: Service, job: dict[str, Any]):
+    """Build the whole job under one copy of the saved profile (R71, advisor 9).
+
+    The profile is loaded once (a corrupt file fails the job), written next to the job's runs
+    and named in ``REDFLAG_SIM_INSTITUTION`` for the job's duration, so a save made meanwhile
+    can't mix two profiles in one check.
+    """
+    from redflag_sim.institution_runtime import INSTITUTION_ENV
+    from redflag_sim.world.institution import save_profile
+
+    profile = service.institution()
+    snapshot = service.paths.runs / f"job{job['id']}_institution.yaml"
+    save_profile(profile, snapshot)
+    old = os.environ.get(INSTITUTION_ENV)
+    os.environ[INSTITUTION_ENV] = str(snapshot)
+    try:
+        yield profile
+    finally:
+        if old is None:
+            os.environ.pop(INSTITUTION_ENV, None)
+        else:
+            os.environ[INSTITUTION_ENV] = old
+
+
 def execute(service: Service, job: dict[str, Any]) -> None:
     """Run one claimed job and record its outcome (never raises)."""
     store = service.store
@@ -136,7 +161,8 @@ def execute(service: Service, job: dict[str, Any]) -> None:
                 "stage_a": service.run_stage_a_job,
                 "reroute": service.run_reroute_job,
             }[job["kind"]]
-            usage, model = handler(job)
+            with institution_snapshot(service, job):
+                usage, model = handler(job)
         finish(store, job["id"], usage=usage, model=model)
     except Exception as exc:  # noqa: BLE001 -- recorded on the job for the user, never re-raised
         finish(store, job["id"], error=f"{type(exc).__name__}: {exc}")

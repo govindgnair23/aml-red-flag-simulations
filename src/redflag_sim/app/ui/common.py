@@ -108,6 +108,19 @@ def wrong_step(card_id: str, allowed: tuple[str, ...]) -> bool:
     return True
 
 
+def institution_problem() -> bool:
+    """When the saved institution settings can't be read, say so, link to them and return True."""
+    from redflag_sim.world.institution import ProfileError
+
+    try:
+        service().institution()
+    except ProfileError as exc:
+        st.error(f"Your institution settings can't be read ({exc}). Fix them on the Institution page.")
+        st.page_link("pages/institution.py", label="Open your institution settings", icon="🏦")
+        return True
+    return False
+
+
 def act(fn, *args: Any, success: str | None = None, **kwargs: Any) -> Any:
     """Run a service call, turning its plain-language refusals into a message."""
     try:

@@ -9,6 +9,11 @@ and each intervention's name, replaced rule, evidence tag, owner and window.
 import json
 from pathlib import Path
 
+from redflag_sim.world.core import use_institution_file
+
+# The runner's profile, set before the script is imported, so every World() it builds obeys it.
+use_institution_file("inputs/institution.json")
+
 import episode
 
 from redflag_sim.world.export import export

@@ -3,6 +3,7 @@ import streamlit as st
 from redflag_sim.app.ui.common import (
     act,
     card_picker,
+    institution_problem,
     require_session,
     service,
     wrong_step,
@@ -175,5 +176,8 @@ elif state == "draft" and st.button("This is what the red flag means: confirm", 
     st.rerun()
 if state in ("meaning_approved", "needs_attention") and not pending and not missing:
     st.page_link("pages/check.py", label="Next: run the check", icon="➡️")
+if not institution_problem():
+    for warning in service().range_warnings(card_id):
+        st.info(f"At your institution: {warning}")
 if card.notes:
     st.caption(f"Left out of this card: {card.notes}")

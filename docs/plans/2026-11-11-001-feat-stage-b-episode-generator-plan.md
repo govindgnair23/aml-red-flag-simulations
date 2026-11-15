@@ -392,6 +392,8 @@ The bundle layout:
 
 **Verification:** The offline tests pass. One opt-in live two-flag episode is accepted. *(2026-11-12: the offline tests pass; the opt-in live episode has not been run yet.)*
 
+> **Note for Units 5–8 (plan 2026-11-15-002, institution profile).** Resolve the profile once per run (`institution_runtime.active_profile`) and pass it to the allocator (`allocate(..., institution=)`), the feasibility probe (`PositiveProbe(..., institution=)`) and every build. The run record and manifest store the profile's version and sha256 (and the full profile, as each build's `answer/institution.json` does). `list_approved_cards()` already leaves out cards the institution can't run. The Stage B run entry point (app page or job) must be refused until the institution is confirmed (`Service.institution_confirmed()`), like `start_stage_a`.
+
 - [ ] **Unit 5: Background provider, combine and final check**
 
 **Goal:** One verified run dataset, plus investigator cuts.
