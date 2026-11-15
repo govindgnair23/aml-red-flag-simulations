@@ -16,6 +16,11 @@ posting). When the semantics is missing and the two readings disagree, the predi
 is undefined; when it is set but not confirmed by a person and the readings disagree,
 the parameter is *ambiguous*: the verdict follows the card, and the boundary becomes
 an edge question for the user.
+
+An *approximate* threshold (R63) has a margin: a realized quantity within ``value ±
+margin`` is ``within_margin``, and either result is acceptable there (R64). A verdict
+with no clear failure and at least one such check is ``"either"``; ``sweep.judge`` does
+not count it as a detector mistake. Firm (and unanswered) thresholds have no margin.
 """
 
 from __future__ import annotations
@@ -47,16 +52,23 @@ class ParamCheck:
     #: The span cannot decide: more postings than the minimum count, so a subset may fit.
     indeterminate: bool = False
     reason: str = ""
+    #: The realized quantity is inside an approximate threshold's margin: either result is fine.
+    within_margin: bool = False
 
 
 @dataclass(frozen=True)
 class Verdict:
-    expected: str | None  # "fire" | "silent" | None (undefined)
+    expected: str | None  # "fire" | "silent" | "either" (inside a margin) | None (undefined)
     checks: tuple[ParamCheck, ...]
 
     @property
     def failing(self) -> tuple[str, ...]:
-        return tuple(c.ref for c in self.checks if c.holds is False and not c.indeterminate)
+        return tuple(c.ref for c in self.checks if c.holds is False and not c.indeterminate
+                     and not c.within_margin)
+
+    @property
+    def within_margin(self) -> tuple[str, ...]:
+        return tuple(c.ref for c in self.checks if c.within_margin)
 
     @property
     def undefined(self) -> tuple[str, ...]:
@@ -73,6 +85,24 @@ class Verdict:
 
 def _compare(op: str, quantity: Any, value: Any) -> bool:
     return _OPS[op](quantity, value)
+
+
+#: Comparisons a margin applies to (a line with two sides).
+_SIDED = (">=", ">", "<=", "<")
+
+
+def _near(p: Param, quantity: Any) -> bool:
+    """Whether ``quantity`` lies within an approximate threshold's margin of its value."""
+    margin = p.effective_margin
+    if not margin or p.comparison not in _SIDED or not isinstance(quantity, int | float):
+        return False
+    return abs(quantity - p.value) <= margin + 1e-9
+
+
+def _amount_quantity(op: str, realized: Any) -> Any:
+    """The amount that decides a one-sided amount rule: the smallest for >=/>, the largest for <=/<."""
+    lo, hi = (realized if isinstance(realized, list) else (realized, realized))
+    return lo if op in (">=", ">") else hi
 
 
 def _amount_holds(op: str, realized: Any, value: Any) -> bool:
@@ -106,15 +136,20 @@ def _codes_holds(op: str, realized: Any, value: Any) -> bool:
     raise ValueError(f"comparison {op!r} does not apply to codes")
 
 
-def _days_reading(p: Param, semantics: str, d: VariationDimension, realized: Mapping[str, Any]) -> bool | None:
-    if (d.measure or {}).get("stat") != "span_days":
-        days = realized.get(d.name)
-        return None if days is None else _compare(p.comparison, days, p.value)
-    if semantics == "calendar_days":
-        days = realized.get(d.name)
-        return None if days is None else _compare(p.comparison, days, p.value)
+def _days_quantity(semantics: str, d: VariationDimension, realized: Mapping[str, Any]) -> float | None:
+    """The realized span in days under one reading (rolling: hours / 24)."""
+    if (d.measure or {}).get("stat") != "span_days" or semantics == "calendar_days":
+        return realized.get(d.name)
     hours = realized.get(f"{d.name}_hours")
-    return None if hours is None else _compare(p.comparison, hours, p.value * 24)
+    return None if hours is None else hours / 24
+
+
+def _days_reading(p: Param, semantics: str, d: VariationDimension, realized: Mapping[str, Any]) -> bool | None:
+    if (d.measure or {}).get("stat") == "span_days" and semantics == "rolling_hours":
+        hours = realized.get(f"{d.name}_hours")
+        return None if hours is None else _compare(p.comparison, hours, p.value * 24)
+    days = realized.get(d.name)
+    return None if days is None else _compare(p.comparison, days, p.value)
 
 
 def _check(card: Card, ref: str, d: VariationDimension, realized: Mapping[str, Any]) -> ParamCheck:
@@ -127,6 +162,10 @@ def _check(card: Card, ref: str, d: VariationDimension, realized: Mapping[str, A
         readings = {s: _days_reading(p, s, d, realized) for s in SEMANTICS["days"]}
         if None in readings.values():
             return ParamCheck(ref, d.name, None, reason=f"{d.name} was not measured")
+        chosen = (p.semantics,) if p.semantics is not None else SEMANTICS["days"]
+        if all(_near(p, _days_quantity(s, d, realized)) for s in chosen):
+            return ParamCheck(ref, d.name, readings[chosen[0]], within_margin=True,
+                              reason="inside the threshold's margin")
         if p.semantics is None:
             if len(set(readings.values())) > 1:
                 return ParamCheck(ref, d.name, None, alternative=readings["rolling_hours"],
@@ -145,10 +184,12 @@ def _check(card: Card, ref: str, d: VariationDimension, realized: Mapping[str, A
         return ParamCheck(ref, d.name, _multiples_hold(values if values is not None else [value], p.value,
                                                        p.tolerance))
     if stat == "amount" or p.unit == "usd":
-        return ParamCheck(ref, d.name, _amount_holds(p.comparison, value, p.value))
+        holds = _amount_holds(p.comparison, value, p.value)
+        near = p.comparison in _SIDED and _near(p, _amount_quantity(p.comparison, value))
+        return ParamCheck(ref, d.name, holds, within_margin=near)
     if stat == "codes" or p.unit in ("code", "state"):
         return ParamCheck(ref, d.name, _codes_holds(p.comparison, value, p.value))
-    return ParamCheck(ref, d.name, _compare(p.comparison, value, p.value))
+    return ParamCheck(ref, d.name, _compare(p.comparison, value, p.value), within_margin=_near(p, value))
 
 
 def minimum_counts(card: Card, span: VariationDimension) -> list[tuple[VariationDimension, int]]:
@@ -186,6 +227,7 @@ def expected_verdict(card: Card, realized: Mapping[str, Any]) -> Verdict:
             check = _check(card, ref, d, realized)
             if (
                 check.holds is False
+                and not check.within_margin
                 and (d.measure or {}).get("stat") == "span_days"
                 and _count_exceeds_minimum(card, d, realized)
             ):
@@ -205,6 +247,17 @@ def expected_verdict(card: Card, realized: Mapping[str, Any]) -> Verdict:
     verdict = Verdict(None, tuple(checks))
     if verdict.failing:
         return Verdict("silent", verdict.checks)
-    if any(c.holds is None or c.indeterminate for c in checks):
+    if any((c.holds is None or c.indeterminate) and not c.within_margin for c in checks):
         return verdict
+    if verdict.within_margin:
+        return Verdict("either", verdict.checks)
     return Verdict("fire", verdict.checks)
+
+
+def margin_hits(card: Card, realized: Mapping[str, Any]) -> tuple[str, ...]:
+    """Approximate thresholds whose margin these realized settings fall inside.
+
+    Stage B must not label an episode with such settings (R64): its ground truth is
+    ambiguous by the card's own definition.
+    """
+    return expected_verdict(card, realized).within_margin

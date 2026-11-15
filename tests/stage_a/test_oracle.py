@@ -147,3 +147,38 @@ def test_pairwise_includes_the_passing_side_of_strict_thresholds(card) -> None:
 
     assert pairs  # deposit_amount pairs probe c2.min_amount (>=): 8000 passes, 7999.99 fails
     assert {v.settings["deposit_amount"] for v in pairs} == {8000, 7999.99}
+
+
+# ------------------------------------------------------------------ margins (R63, R64)
+@pytest.mark.parametrize(
+    ("ref", "margin", "changes", "expected"),
+    [
+        ("c2.min_amount", 200, {"deposit_amount": [7850, 9400]}, "either"),   # 150 below $8,000: inside
+        ("c2.min_amount", 200, {"deposit_amount": [7799.99, 9400]}, "silent"),  # just outside the margin
+        ("c2.min_amount", 200, {"deposit_amount": [8200.01, 9400]}, "fire"),
+        ("c3.min_count", 1, {"n_deposits": 2}, "either"),
+        ("c3.min_count", 1, {"n_deposits": 1}, "silent"),
+        ("c4.max_days", 1, {"n_deposits": 3, "window_days": 6, "window_days_hours": 130.0}, "either"),
+        ("c4.max_days", 1, {"n_deposits": 3, "window_days": 7, "window_days_hours": 150.0}, "silent"),
+    ],
+)
+def test_inside_an_approximate_margin_either_result_is_acceptable(card, ref, margin, changes, expected) -> None:
+    approx = set_param(card, ref, precision="approximate", margin=margin)
+
+    verdict = expected_verdict(approx, _r(**changes))
+
+    assert verdict.expected == expected
+    assert (ref in verdict.within_margin) == (expected == "either")
+
+
+def test_firm_thresholds_have_no_margin(card) -> None:
+    assert expected_verdict(card, _r(deposit_amount=[7999.99, 9400])).expected == "silent"
+    assert expected_verdict(card, _r(n_deposits=2)).expected == "silent"
+
+
+def test_a_clear_failure_elsewhere_wins_over_a_margin(card) -> None:
+    approx = set_param(card, "c3.min_count", precision="approximate", margin=1)
+
+    verdict = expected_verdict(approx, _r(n_deposits=2, deposit_amount=[9400, 10000]))
+
+    assert verdict.expected == "silent" and verdict.failing == ("c2.ctr_threshold",)

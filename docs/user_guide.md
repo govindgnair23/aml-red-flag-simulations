@@ -46,17 +46,22 @@ If the browser says "Please open the app from the launcher", the page was opened
    - a **question**, when the AI is unsure: "Could this red flag show up in a customer's transactions or account details?" Answer **Yes** to draft a card, or **No** to leave it out.
 
    If you disagree, click **It can be tested: draft a card** on a red flag that was left out, or **Leave this red flag out** on a draft.
-4. **Meaning**: read the sentence. Each number has a short reason next to it, and you can change it. Day limits also say how days are counted: *whole calendar days*, or *a rolling window of hours*. When the sentence says what the red flag means, click **confirm**.
+4. **Meaning**: read the sentence. Each number has a short reason next to it, and you can change it. You also answer three kinds of short questions:
+   - **Which transactions count.** For each condition that counts or adds up transactions, a checklist shows the kinds of transactions in plain words, for example "Which money leaving the account counts as moving on?" with *wires sent*, *cash withdrawals*, *ATM withdrawals* and *person-to-person payments* ticked, and *card purchases* and *bills and rent* left unticked. Some conditions count "the same transactions as condition 1".
+   - **Firm or roughly.** For each number: "Is 80% a firm line, or roughly 80%?" A firm line is exact (the $10,000 currency transaction report amount always is). If it is only roughly that value, say how close is close enough, for example 5 points. Close to a "roughly" number, either result counts as right, and the test data is never made right at that edge.
+   - **How days are counted**: *counted by calendar date* (Monday to Sunday is 7 days), or *counted from the exact time* (Monday 5 pm to the next Monday 5 pm). Durations are always shown in days, for example "7 days" or "5 days and 15 hours"; hours appear only for less than a day.
+
+   Click **Save changes** after answering. When the sentence says what the red flag means, click **confirm**. The confirm button stays greyed out while a question is unanswered; red flags added before these questions existed ask them here before you can run the check or approve.
 5. **Run the check**: click **Run the check**. The system writes example cases and a detector, then tests the detector:
    - on dozens of variations just inside and just outside every number in the sentence;
    - on ordinary bank activity, where it must stay silent.
 
    You can leave the page; the check keeps running.
-6. **Review examples**: up to eight short examples, each marked **Flagged** or **Not flagged**. The highlighted (★) transactions are the ones that decided it. Answer each one:
+6. **Edge questions** (first, when there are any): cases right at the edge of the red flag that its wording does not settle. A typical one: "the first deposit is on Monday at 17:00 and the last on Saturday at 08:00; that is 6 calendar days, but only 4 days and 15 hours apart. Should this still count as within 5 days?" Answer **Yes** or **No**, or **Leave this case out**. If your answer changes what the red flag means, the app first says "This answer changes what the red flag means, so the check will run again." and asks you to confirm. After the new check, the examples you already agreed with are kept when they did not change; you answer only the new or changed ones.
+7. **Review examples**: up to eight short examples, each marked **Flagged** or **Not flagged**. The highlighted (★) transactions are the ones that decided it. Answer each one:
    - **Agree**: the result is right.
    - **Disagree**: say whether the result should be the opposite, or which number is wrong. The card is updated and must be checked again.
    - **Not sure**: approval waits until you answer.
-7. **Edge questions**: cases right at the edge of the red flag that its wording does not settle. A typical one: "the first deposit is on Monday at 17:00 and the last on Saturday at 08:00; does this count as within 5 days?" Answer **Yes** or **No**, or **Leave this case out**.
 8. **Approve**: the page shows what you are approving and anything still missing. When nothing is missing, click **Approve this red flag**. Your name, the time, the card version and the detector's fingerprint are recorded.
    - **Download the evidence pack** gives your model-risk team a zip with everything that was tested and answered.
 

@@ -8,7 +8,7 @@ root_cause: logic_error
 resolution_type: code_fix
 severity: high
 tags: [stage-a, sweep, oracle, variation-dimensions, calendar-days, rolling-hours, near-miss, offline-tests, multiple-of, round-amounts]
-last_updated: 2026-11-10
+last_updated: 2026-11-14
 ---
 
 # Variant sweep oracle: span measures vs qualifying subsets, calendar vs rolling windows, and unconfirmed semantics
@@ -77,7 +77,7 @@ Questions are computed independently of the detector's result. Earlier, question
 - Planted-mistake tests are the success criterion. Each one asserts both halves: caught by the sweep **on the expected variant and parameter**, and *missed* by the card's committed near-misses (`tests/stage_a/test_sweep.py`).
 - Print the full variant table (settings, expected, per-detector status) once when changing the planner. A suite that is "all green on the first run" isn't evidence by itself.
 - When adding a measure stat, ask whether the condition is existential (a subset) or universal (all postings). The measure is universal, so pin or mark existential cases.
-- Funnel card caveat (open): c4 sums *all* debits in the window, including rent and card spend. A boundary variant (`outflow_ratio = 0.79`) therefore fires on ordinary debits, and the oracle, which measures evidence debits only, says silent. This is a card-meaning question (which outflows count) for the user or the over-citation check (Unit 4), not an oracle bug.
+- Funnel card caveat (resolved 2026-11-14, Plan 2026-11-14-001): c4 summed *all* debits in the window, including rent and card spend, so a boundary variant (`outflow_ratio = 0.79`) fired on ordinary debits while the oracle, which measures evidence debits only, said silent. It was a card-meaning question, now answered on the card: c4 has a confirmed **scope** (wires, cash withdrawals, ATM, person-to-person) that the detector author, the measures (`Card.measure_for`) and the example author all read, and 80% is **approximate** (±5 points), so a result inside the margin is not a mistake. Firm thresholds keep exact boundaries. Regression: `tests/stage_a/test_funnel_regression.py`.
 
 ## Related
 

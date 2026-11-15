@@ -30,6 +30,13 @@ MEASURE_STATS = (
     "count", "span_days", "amount", "distinct_accounts", "distinct_branches",
     "distinct_branch_states", "codes", "debit_credit_ratio", "outflow_delay_days",
 )
+#: Whether a threshold is an exact line or roughly that value, give or take ``margin`` (R63).
+PRECISIONS = ("firm", "approximate")
+#: Units whose thresholds are numbers that can be firm or approximate.
+NUMERIC_UNITS = ("count", "usd", "days", "ratio")
+#: A condition with a typed threshold in one of these units sums, counts or compares
+#: transactions, so it must say which transactions count (R62).
+AGGREGATE_UNITS = ("count", "usd", "ratio")
 
 
 class CardError(ValueError):
@@ -61,14 +68,32 @@ class Param:
     tolerance: float | None = None
     range: tuple[float, float] | None = None
     default: float | None = None
+    #: ``firm`` (an exact line) or ``approximate`` (roughly the value, give or take
+    #: ``margin``). ``None``: not answered yet (an older card); it behaves as firm.
+    precision: str | None = None
+    #: For ``approximate``: how close is close enough, in the parameter's own unit
+    #: (0.05 = 5 points for a ratio, dollars for usd, days for days).
+    margin: float | None = None
+    precision_why: str | None = None
 
     @property
     def typed(self) -> bool:
         return self.value is not None
 
+    @property
+    def numeric(self) -> bool:
+        """A number that can be firm or approximate (not a code, a state or a roundness rule)."""
+        return self.typed and self.unit in NUMERIC_UNITS and self.comparison != "multiple_of"
+
+    @property
+    def effective_margin(self) -> float:
+        """The margin the oracle applies: 0 for firm or unanswered thresholds."""
+        return float(self.margin or 0) if self.precision == "approximate" else 0.0
+
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
-        for key in ("value", "comparison", "unit", "semantics", "tolerance", "why"):
+        for key in ("value", "comparison", "unit", "semantics", "tolerance", "why", "precision", "margin",
+                    "precision_why"):
             if getattr(self, key) is not None:
                 out[key] = getattr(self, key)
         if self.confirmed:
@@ -77,6 +102,36 @@ class Param:
             out["range"] = list(self.range)
         if self.default is not None:
             out["default"] = self.default
+        return out
+
+
+@dataclass(frozen=True)
+class Scope:
+    """Which transactions an aggregate condition counts (R62).
+
+    Either ``direction`` plus ``codes`` (of the money moving that way, only these codes
+    count; money moving the other way is not affected), or ``same_as``: the transactions
+    an earlier condition (one it depends on) describes.
+    """
+
+    direction: str | None = None
+    codes: tuple[str, ...] = ()
+    same_as: str | None = None
+    #: The plain checklist question, e.g. "Which money leaving the account counts as moving on?"
+    question: str | None = None
+    why: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        if self.same_as is not None:
+            out["same_as"] = self.same_as
+        else:
+            out["direction"] = self.direction
+            out["codes"] = list(self.codes)
+        if self.question is not None:
+            out["question"] = self.question
+        if self.why is not None:
+            out["why"] = self.why
         return out
 
 
@@ -91,11 +146,19 @@ class Condition:
     depends_on: tuple[str, ...] = ()
     #: Plain-language sentence with ``{param}`` placeholders, e.g. "at least {min_count} deposits".
     template: str | None = None
+    #: Which transactions the condition counts. ``None`` on an aggregate condition: not
+    #: answered yet (an older card); the Meaning page asks for it.
+    scope: Scope | None = None
 
     @property
     def profile_refs(self) -> tuple[str, ...]:
         """Institution-profile parameters this condition refers to (resolved in Plan 003)."""
         return tuple(_PROFILE_REF.findall(self.rule or ""))
+
+    @property
+    def aggregate(self) -> bool:
+        """Whether the condition sums, counts or compares transactions, so it needs a scope."""
+        return any(p.typed and p.unit in AGGREGATE_UNITS for p in self.params.values())
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"id": self.id, "text": self.text}
@@ -107,6 +170,8 @@ class Condition:
             out["params"] = {k: p.to_dict() for k, p in self.params.items()}
         if self.depends_on:
             out["depends_on"] = list(self.depends_on)
+        if self.scope is not None:
+            out["scope"] = self.scope.to_dict()
         return out
 
 
@@ -183,6 +248,36 @@ class Card:
 
     def dimensions_for(self, ref: str) -> list[VariationDimension]:
         return [d for d in self.variation_dimensions if ref in d.params]
+
+    def scope_of(self, condition_id: str) -> Scope | None:
+        """The condition's own code scope, following ``same_as`` (``None``: no extra filter)."""
+        seen: set[str] = set()
+        scope = self.condition(condition_id).scope
+        while scope is not None and scope.same_as is not None and scope.same_as not in seen:
+            seen.add(scope.same_as)
+            scope = self.condition(scope.same_as).scope
+        return scope if scope is not None and scope.same_as is None else None
+
+    def measure_for(self, d: VariationDimension) -> dict[str, Any] | None:
+        """The dimension's measure, restricted to the confirmed scope of the condition it varies.
+
+        Every party that measures a variant (oracle, checks, scenarios, questions) uses
+        this, so they count the same transactions the detector author was told to count.
+        """
+        if d.measure is None:
+            return None
+        spec = dict(d.measure)
+        for ref in d.params:
+            scope = self.scope_of(ref.partition(".")[0])
+            if scope is not None:
+                spec["scope"] = {"direction": scope.direction, "codes": list(scope.codes)}
+                break
+        return spec
+
+    def margins(self) -> dict[str, float]:
+        """Approximate thresholds and their margins, for the answer key and Stage B (R64)."""
+        return {ref: self.param(ref).effective_margin for ref in self.param_refs()
+                if self.param(ref).effective_margin > 0}
 
     def dependents(self, condition_id: str) -> tuple[str, ...]:
         """Conditions that depend on ``condition_id``, directly or transitively, in card order."""
@@ -281,13 +376,14 @@ class Card:
 
 def set_param(
     card: Card, ref: str, value: Any = None, *, semantics: str | None = None, comparison: str | None = None,
-    tolerance: float | None = None,
+    tolerance: float | None = None, precision: str | None = None, margin: float | None = None,
 ) -> Card:
     """A copy of ``card`` with one parameter edited and ``version`` bumped.
 
     Setting ``semantics`` also marks it confirmed (a person chose it). ``comparison`` changes
     the kind of rule (e.g. "==" to "multiple_of" when the AI mis-drafted a round-amount rule).
-    Returns ``card`` itself when nothing changes.
+    ``precision`` is ``firm`` or ``approximate`` (with ``margin``); a firm threshold drops its
+    margin. Returns ``card`` itself when nothing changes.
     """
     old = card.param(ref)
     if not old.typed:
@@ -303,6 +399,12 @@ def set_param(
         new = replace(new, tolerance=tolerance)
     if semantics is not None and (semantics != old.semantics or not old.confirmed):
         new = replace(new, semantics=semantics, confirmed=True)
+    if precision == "firm":
+        new = replace(new, precision="firm", margin=None)
+    elif precision is not None:
+        new = replace(new, precision=precision, margin=margin if margin is not None else old.margin)
+    elif margin is not None and new.precision == "approximate":
+        new = replace(new, margin=margin)
     if new == old:
         return card
     _check_param(f"{card.id}.{ref}", new)
@@ -311,6 +413,58 @@ def set_param(
         replace(c, params={**c.params, name: new}) if c.id == cid else c for c in card.conditions
     )
     return replace(card, conditions=conditions, version=card.version + 1)
+
+
+def set_scope(
+    card: Card, condition_id: str, *, codes: list[str] | tuple[str, ...] | None = None,
+    same_as: str | None = None,
+) -> Card:
+    """A copy of ``card`` with one condition's scope set and ``version`` bumped.
+
+    Give ``codes`` (one direction only; the direction follows from them) or ``same_as`` (a
+    condition this one depends on). The checklist question and reason are kept.
+    Returns ``card`` itself when nothing changes.
+    """
+    from redflag_sim.world.codes import CODES
+
+    old = card.condition(condition_id)
+    keep = old.scope or Scope()
+    if same_as is not None:
+        new = Scope(same_as=same_as, question=keep.question, why=keep.why)
+    else:
+        picked = tuple(dict.fromkeys(codes or ()))
+        if not picked:
+            raise CardError("Choose at least one kind of transaction.")
+        unknown = [c for c in picked if c not in CODES]
+        if unknown:
+            raise CardError(f"{card.id}.{condition_id}: unknown transaction codes {unknown}")
+        directions = {CODES[c].direction for c in picked}
+        if len(directions) > 1:
+            raise CardError("Choose only money coming in, or only money going out, for one condition.")
+        new = Scope(direction=directions.pop(), codes=picked, question=keep.question, why=keep.why)
+    if new == old.scope:
+        return card
+    _check_scope(f"{card.id}.{condition_id}", new, old.depends_on)
+    conditions = tuple(replace(c, scope=new) if c.id == condition_id else c for c in card.conditions)
+    return replace(card, conditions=conditions, version=card.version + 1)
+
+
+def unanswered(card: Card) -> list[tuple[str, str]]:
+    """What a person still has to answer on Meaning, as ``(condition or param ref, plain words)``.
+
+    Older cards (and drafts the AI left incomplete) may lack a scope on an aggregate
+    condition or a firm/approximate choice on a numeric threshold. They load and behave
+    as before (no extra filter, firm), but cannot be confirmed, checked or approved until
+    these are answered.
+    """
+    out = []
+    for i, c in enumerate(card.conditions, start=1):
+        if c.aggregate and c.scope is None:
+            out.append((c.id, f"Condition {i}: which transactions count?"))
+        for name, p in c.params.items():
+            if p.numeric and p.precision is None:
+                out.append((f"{c.id}.{name}", f"Condition {i}: is this number a firm line, or roughly that value?"))
+    return out
 
 
 def rule_warnings(card: Card) -> list[tuple[str, str]]:
@@ -382,6 +536,60 @@ def _check_param(owner: str, p: Param) -> None:
                 f"{owner}: tolerance must be a share of the step from 0 up to (not including) 0.5, "
                 f"e.g. 0.05 for 5%; got {p.tolerance!r}"
             )
+    _check_precision(owner, p)
+
+
+def _check_precision(owner: str, p: Param) -> None:
+    if p.precision is None:
+        if p.margin is not None:
+            raise CardError(f"{owner}: a margin needs precision: approximate")
+        return
+    if p.precision not in PRECISIONS:
+        raise CardError(f"{owner}: unknown precision {p.precision!r}; expected one of {PRECISIONS}")
+    if not p.numeric:
+        raise CardError(f"{owner}: only numeric thresholds can be firm or approximate")
+    if p.precision == "firm" and p.margin is not None:
+        raise CardError(f"{owner}: a firm threshold has no margin")
+    if p.precision == "approximate":
+        if not _is_number(p.margin) or p.margin <= 0:
+            raise CardError(f"{owner}: an approximate threshold needs a positive margin, got {p.margin!r}")
+        if p.unit == "ratio" and p.margin >= 0.5:
+            raise CardError(f"{owner}: a ratio margin is a share (0.05 = 5 points), got {p.margin!r}")
+
+
+def _check_scope(owner: str, scope: Scope, depends_on: tuple[str, ...]) -> None:
+    from redflag_sim.world.codes import CODES
+
+    if scope.same_as is not None:
+        if scope.codes or scope.direction is not None:
+            raise CardError(f"{owner}: a scope is either same_as or direction plus codes, not both")
+        if scope.same_as not in depends_on:
+            raise CardError(f"{owner}: scope same_as {scope.same_as!r} must be a condition it depends on")
+        return
+    if scope.direction not in ("credit", "debit"):
+        raise CardError(f"{owner}: scope direction must be credit or debit, got {scope.direction!r}")
+    if not scope.codes:
+        raise CardError(f"{owner}: a scope needs at least one transaction code")
+    for code in scope.codes:
+        if code not in CODES:
+            raise CardError(f"{owner}: scope has unknown transaction code {code!r}")
+        if CODES[code].direction != scope.direction:
+            raise CardError(f"{owner}: scope code {code!r} is not a {scope.direction}")
+
+
+def _scope(owner: str, raw: Any, depends_on: tuple[str, ...]) -> Scope:
+    if not isinstance(raw, dict):
+        raise CardError(f"{owner}: scope must be a mapping")
+    codes = raw.get("codes") or []
+    if not isinstance(codes, list) or not all(isinstance(c, str) for c in codes):
+        raise CardError(f"{owner}: scope codes must be a list of transaction codes")
+    scope = Scope(
+        direction=raw.get("direction"), codes=tuple(codes),
+        same_as=str(raw["same_as"]) if raw.get("same_as") is not None else None,
+        question=raw.get("question"), why=raw.get("why"),
+    )
+    _check_scope(owner, scope, depends_on)
+    return scope
 
 
 def _param(owner: str, raw: dict[str, Any]) -> Param:
@@ -399,6 +607,9 @@ def _param(owner: str, raw: dict[str, Any]) -> Param:
         tolerance=raw.get("tolerance"),
         range=_range(owner, raw["range"]) if raw.get("range") is not None else None,
         default=raw.get("default"),
+        precision=raw.get("precision"),
+        margin=raw.get("margin"),
+        precision_why=raw.get("precision_why"),
     )
     _check_param(owner, param)
     return param
@@ -418,13 +629,15 @@ def _condition(card_id: str, raw: dict[str, Any]) -> Condition:
         for placeholder in _placeholders(owner, template):
             if placeholder not in params or not params[placeholder].typed:
                 raise CardError(f"{owner}: template refers to unknown parameter {placeholder!r}")
+    depends_on = tuple(str(d) for d in raw.get("depends_on") or ())
     return Condition(
         id=str(raw["id"]),
         text=raw["text"],
         rule=raw.get("rule"),
         params=params,
-        depends_on=tuple(str(d) for d in raw.get("depends_on") or ()),
+        depends_on=depends_on,
         template=template,
+        scope=_scope(owner, raw["scope"], depends_on) if raw.get("scope") is not None else None,
     )
 
 

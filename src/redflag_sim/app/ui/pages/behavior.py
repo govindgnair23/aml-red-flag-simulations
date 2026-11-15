@@ -1,6 +1,7 @@
 import pandas as pd
 import streamlit as st
 
+from redflag_sim.app.service import CHANGE_WARNING
 from redflag_sim.app.ui.common import (
     act,
     card_picker,
@@ -20,6 +21,12 @@ card_id = card_picker()
 if card_id is None or wrong_step(card_id, ("behavior_review",)):
     st.stop()
 card = service().card(card_id)
+if service().unresolved_questions(card_id):
+    st.warning(
+        "Answer the edge questions first. An answer there can change what the red flag means; the check then runs "
+        "again and only new or changed examples need your answer."
+    )
+    st.page_link("pages/edge.py", label="Go to Edge questions", icon="❓")
 answered = service().latest_answers(card_id, "scenario")
 words = {"agree": "Agree", "disagree": "Disagree", "not_sure": "Not sure"}
 
@@ -56,6 +63,7 @@ for scenario in service().scenarios(card_id):
                 value = st.number_input("Its correct value", value=float(card.param(ref).value), key=f"n_{scenario.id}")
                 if card.param(ref).unit in ("count", "days"):
                     value = int(value)
+            st.warning(CHANGE_WARNING)
             if st.button("Save answer", key=f"save_{scenario.id}"):
                 act(service().answer_scenario, session, card_id, scenario.id, "disagree", wrong_part=part, ref=ref,
                     value=value, success="Saved. The card changed, so it needs a new check.")
@@ -64,7 +72,4 @@ for scenario in service().scenarios(card_id):
             act(service().answer_scenario, session, card_id, scenario.id, choice)
             st.rerun()
 
-if service().questions(card_id):
-    st.page_link("pages/edge.py", label="Next: edge questions", icon="➡️")
-else:
-    st.page_link("pages/approve.py", label="Next: approve", icon="➡️")
+st.page_link("pages/approve.py", label="Next: approve", icon="➡️")

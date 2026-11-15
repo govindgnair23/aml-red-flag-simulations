@@ -31,7 +31,9 @@ from redflag_sim.cards import (
     dump_card,
     load_card,
     set_param,
+    set_scope,
     set_status,
+    unanswered,
 )
 from redflag_sim.stage_a import questions as q
 from redflag_sim.stage_a.backends import AuthorBackend, make_backend, model_spec
@@ -48,6 +50,17 @@ class AppError(RuntimeError):
 
 class NotAllowed(AppError):
     """The session or the card's state does not allow this action."""
+
+
+#: What the app says before an answer changes the card (R65).
+CHANGE_WARNING = "This answer changes what the red flag means, so the check will run again."
+
+
+class ChangeNeedsConfirmation(AppError):
+    """The answer would change the card; the user must confirm after seeing ``CHANGE_WARNING``."""
+
+    def __init__(self) -> None:
+        super().__init__(CHANGE_WARNING)
 
 
 @dataclass(frozen=True)
@@ -78,7 +91,12 @@ def _number_or_text(raw: str) -> Any:
 
 
 def _params_snapshot(card: Card) -> dict[str, Any]:
-    return {ref: card.param(ref).value for ref in card.param_refs()}
+    """What the examples were written for: parameter values and confirmed scopes."""
+    out: dict[str, Any] = {ref: card.param(ref).value for ref in card.param_refs()}
+    for c in card.conditions:
+        if c.scope is not None:
+            out[f"scope:{c.id}"] = c.scope.to_dict()
+    return out
 
 
 class Service:
@@ -204,22 +222,54 @@ class Service:
 
     def edit_param(self, session: Session, card_id: str, ref: str, value: Any = None, *,
                    semantics: str | None = None, comparison: str | None = None,
-                   tolerance: float | None = None) -> Card:
-        """Change one parameter; past draft, the card returns to meaning approved (version + 1)."""
+                   tolerance: float | None = None, precision: str | None = None,
+                   margin: float | None = None) -> Card:
+        """Change one parameter; past draft, the card returns to meaning approved (version + 1).
+
+        ``precision`` is "firm" or "approximate" (with ``margin``, R63).
+        """
         self._require(session)
         self._refuse_while_running(card_id)
         if self.card_state(card_id) == "excluded":
             raise NotAllowed("This red flag was excluded.")
         card = self.card(card_id)
         try:
-            edited = set_param(card, ref, value, semantics=semantics, comparison=comparison, tolerance=tolerance)
+            edited = set_param(card, ref, value, semantics=semantics, comparison=comparison, tolerance=tolerance,
+                               precision=precision, margin=margin)
         except CardError as exc:
             raise AppError(str(exc)) from None
         if edited is card:
             return card
         self._save_edit(card_id, edited, {"ref": ref, "value": value, "semantics": semantics,
-                                          "comparison": comparison, "tolerance": tolerance})
+                                          "comparison": comparison, "tolerance": tolerance,
+                                          "precision": precision, "margin": margin})
         return edited
+
+    def set_scope(self, session: Session, card_id: str, condition_id: str, *,
+                  codes: list[str] | None = None, same_as: str | None = None) -> Card:
+        """Confirm which transactions a condition counts (R62); like any edit, version + 1 past draft."""
+        self._require(session)
+        self._refuse_while_running(card_id)
+        if self.card_state(card_id) == "excluded":
+            raise NotAllowed("This red flag was excluded.")
+        card = self.card(card_id)
+        try:
+            edited = set_scope(card, condition_id, codes=codes, same_as=same_as)
+        except CardError as exc:
+            raise AppError(str(exc)) from None
+        if edited is card:
+            return card
+        self._save_edit(card_id, edited, {"scope": condition_id, "codes": codes, "same_as": same_as})
+        return edited
+
+    def unanswered(self, card_id: str) -> list[str]:
+        """What Meaning still has to ask (a scope, firm or approximate), in plain words."""
+        return [text for _, text in unanswered(self.card(card_id))]
+
+    def _refuse_unanswered(self, card_id: str, doing: str) -> None:
+        missing = self.unanswered(card_id)
+        if missing:
+            raise NotAllowed(f"Answer the open questions on Meaning before {doing}: " + " ".join(missing))
 
     def _save_edit(self, card_id: str, edited: Card, record: dict[str, Any]) -> None:
         card_dir = self.paths.card_dir(card_id)
@@ -230,6 +280,7 @@ class Service:
     def confirm_meaning(self, session: Session, card_id: str) -> None:
         self._require(session)
         self._refuse_while_running(card_id)
+        self._refuse_unanswered(card_id, "confirming")
         self._set_state(card_id, "confirm_meaning")
         self._audit(card_id, "meaning_confirmed", self.card(card_id).version, {})
 
@@ -425,6 +476,7 @@ class Service:
         state = self.card_state(card_id)
         if state not in RUNNABLE:
             raise NotAllowed("Confirm the meaning of the red flag before running the check.")
+        self._refuse_unanswered(card_id, "running the check")
         card = self.card(card_id)
         return jobs.submit(self.store, "stage_a", card_id=card_id, payload={"version": card.version})
 
@@ -462,11 +514,53 @@ class Service:
             self._set_state(card_id, "stage_a_passed", extra={
                 "stage_a_version": card.version, "detector_sha256": sha256_file(detector),
             })
+            self._carry_over(card_id, card.version)
         else:
             self._set_state(card_id, "stage_a_failed")
         self._audit(card_id, "stage_a", card.version, {"passed": result.passed, "model": result.model,
                                                       "sweep": summary["sweep"]})
         return self._usage(author), result.model
+
+    def _carry_over(self, card_id: str, version: int) -> list[str]:
+        """Carry "agree" answers over to a re-checked version (R65).
+
+        A scenario of ``version`` whose settings and expected result equal those of a
+        scenario the user agreed with on an earlier version gets the same answer, marked
+        ``carried_from``. Only new or changed scenarios then need an answer.
+        """
+        agreed: dict[str, int] = {}
+        rows = self.store.all("SELECT card_version, key, answer FROM answers WHERE card_id = ? AND kind = 'scenario' "
+                              "AND card_version < ? ORDER BY id", card_id, version)
+        latest: dict[tuple[int, str], str] = {(r["card_version"], r["key"]): r["answer"] for r in rows}
+        for (old_version, key), answer in sorted(latest.items()):
+            summary = self.store.one("SELECT summary FROM stage_a WHERE card_id = ? AND card_version = ?",
+                                     card_id, old_version)
+            if summary is None:
+                continue
+            for d in json.loads(summary["summary"]).get("scenarios", []):
+                if d["id"] != key:
+                    continue
+                signature = json.dumps([d.get("settings") or {}, d["expected"]], sort_keys=True)
+                if answer == "agree":
+                    agreed[signature] = old_version
+                else:
+                    agreed.pop(signature, None)  # a later "disagree" or "not sure" wins
+        carried = []
+        for s in self.scenarios(card_id):
+            signature = json.dumps([s.settings, s.expected], sort_keys=True)
+            if signature not in agreed:
+                continue
+            record = {"kind": "scenario", "scenario": s.id, "answer": "agree", "card_version": version,
+                      "carried_from": agreed[signature]}
+            self.store.run(
+                "INSERT INTO answers(card_id, card_version, kind, key, answer, record, created) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                card_id, version, "scenario", s.id, "agree", json.dumps(record), now(),
+            )
+            carried.append(s.id)
+        if carried:
+            self._audit(card_id, "answers_carried_over", version, {"scenarios": carried})
+        return carried
 
     @staticmethod
     def _summary(card: Card, result) -> dict[str, Any]:
@@ -594,21 +688,42 @@ class Service:
             raise AppError("Unknown question.")
         return question
 
-    def answer_edge(self, session: Session, card_id: str, question_id: str, answer: str) -> None:
+    def unresolved_questions(self, card_id: str) -> list[EdgeQuestion]:
+        """Edge questions still unanswered (or "not sure"); the app shows these before scenarios (R65)."""
+        return q.unresolved(self.questions(card_id), self.edge_records(card_id))
+
+    def edge_answer_changes_card(self, card_id: str, question_id: str, answer: str) -> bool:
+        """Whether this edge answer would change the card (and so send it back to the check)."""
+        card = self.card(card_id)
+        question = self._question(card_id, question_id)
+        try:
+            if answer == "excluded":
+                return q.exclude_edge(card, question).rerun
+            return q.answer_edge(card, question, answer).rerun
+        except (ValueError, CardError):
+            return False
+
+    def answer_edge(self, session: Session, card_id: str, question_id: str, answer: str, *,
+                    confirm_change: bool = False) -> None:
+        """Answer an edge question. An answer that changes the card needs ``confirm_change`` (R65)."""
         card = self._behavior_open(session, card_id)
         try:
             effect = q.answer_edge(card, self._question(card_id, question_id), answer)
         except (ValueError, CardError) as exc:
             raise AppError(str(exc)) from None
+        if effect.rerun and not confirm_change:
+            raise ChangeNeedsConfirmation()
         self._record_answer(card_id, card.version, "edge", question_id, effect)
 
     def exclude_edge(self, session: Session, card_id: str, question_id: str,
-                     new_range: tuple[float, float] | None = None) -> None:
+                     new_range: tuple[float, float] | None = None, *, confirm_change: bool = False) -> None:
         card = self._behavior_open(session, card_id)
         try:
             effect = q.exclude_edge(card, self._question(card_id, question_id), new_range)
         except CardError as exc:
             raise AppError(str(exc)) from None
+        if effect.rerun and not confirm_change:
+            raise ChangeNeedsConfirmation()
         self._record_answer(card_id, card.version, "edge", question_id, effect)
 
     # ------------------------------------------------------------------ approval
@@ -620,7 +735,7 @@ class Service:
             return ["A check is still running."]
         if row["state"] != "behavior_review":
             return ["The check has not passed on the current version of this red flag."]
-        blockers = []
+        blockers = [f"Answer on Meaning: {text}" for text in self.unanswered(card_id)]
         summary = self.stage_a_summary(card_id)
         if not summary or not summary.get("passed") or row["stage_a_version"] != card.version:
             blockers.append("The check has not passed on the current version of this red flag.")
@@ -635,7 +750,7 @@ class Service:
                 blockers.append(f"You were not sure about: {s.story}")
             elif answered[s.id] == "disagree":
                 blockers.append(f"You disagreed with: {s.story} Change the card so that it matches.")
-        for question in q.unresolved(self.questions(card_id), self.edge_records(card_id)):
+        for question in self.unresolved_questions(card_id):
             blockers.append(f"Edge question not settled: {question.text}")
         return blockers
 

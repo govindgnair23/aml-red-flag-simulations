@@ -21,6 +21,10 @@ card_id = card_picker()
 if card_id is None or wrong_step(card_id, ("meaning_approved", "needs_attention")):
     st.stop()
 st.info(service().estimate_stage_a(card_id).describe())
+missing = service().unanswered(card_id)
+if missing:
+    st.warning("Before you run the check, answer these on Meaning: " + " ".join(missing))
+    st.page_link("pages/meaning.py", label="Answer them on Meaning", icon="📝")
 for _, warning in rule_warnings(service().card(card_id)):
     st.warning(f"Before you run the check: {warning}")
     st.page_link("pages/meaning.py", label="Fix it on Meaning", icon="📝")

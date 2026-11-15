@@ -95,7 +95,8 @@ def test_meaning_page_for_a_draft_shows_editable_numbers_and_confirm(ui) -> None
 def test_pages_for_other_states_point_to_the_right_step(ui) -> None:
     at = _app("check", card=CARD)  # behavior_review: the check already passed
     assert "Ready for your review" in _text(at)
-    assert any("Review examples" in link.label for link in at.get("page_link"))
+    # Its edge question is open, so that comes first (R65).
+    assert any("Edge questions" in link.label for link in at.get("page_link"))
 
     at = _app("behavior", card="rf_funnel_account")  # draft
     assert any("Meaning" in link.label for link in at.get("page_link"))
@@ -316,3 +317,94 @@ def test_triage_asks_a_plain_question_and_never_shows_tags(ui) -> None:
     item = next(i for i in service.intake_items() if i["id"] == item_id)
     assert item["status"] == "not_observable"
     assert "You left this out" in _text(_app("triage"))
+
+
+# ----------------------------------------------------------------- approval refinements (R62-R66)
+def _all_text(at: AppTest) -> str:
+    """Everything a person can read on the page, including widget labels and options."""
+    parts = [_text(at)]
+    for kind in ("number_input", "radio", "checkbox", "selectbox", "text_input", "button"):
+        for widget in getattr(at, kind):
+            parts.append(str(widget.label))
+            parts += [str(o) for o in getattr(widget, "options", []) or []]
+    return "\n".join(parts)
+
+
+@pytest.mark.parametrize("card", [CARD, "rf_funnel_account"])
+def test_meaning_never_shows_an_hour_count_of_a_day_or_more(ui, card) -> None:
+    import re
+
+    del ui  # the fixture sets up the service
+    at = _app("meaning", card=card)
+    text = _all_text(at)
+    hours = [float(n.replace(",", "")) for n in re.findall(r"(\d[\d,]*(?:\.\d+)?)\s*hours?\b", text)]
+    assert not [h for h in hours if h >= 24], hours
+    assert "counted by calendar date (monday to sunday is 7 days)" in text.lower()
+    assert "counted from the exact time (monday 5 pm to the next monday 5 pm)" in text.lower()
+    if card == "rf_funnel_account":
+        assert "30 days" in text and "720" not in text and "168" not in text
+
+
+def test_meaning_shows_the_scope_checklist_and_firm_or_roughly_in_plain_words(ui) -> None:
+    at = _app("meaning", card="rf_funnel_account")
+
+    text = _all_text(at)
+    assert "Which money leaving the account counts as moving on?" in text
+    assert "wires sent" in text and "card purchases" in text and "bills and rent paid online" in text
+    assert "Is 80% a firm line, or roughly 80%?" in text
+    assert "at least about 80% (give or take 5 points)" in text
+    for code in ("WIRE_OUT", "CARD_PURCHASE", "P2P_OUT", "same_as", "scope:"):
+        assert code not in text
+    checked = {c.label for c in at.checkbox if c.value}
+    assert checked == {"wires sent", "cash withdrawals at a teller", "ATM withdrawals",
+                       "person-to-person payments sent"}
+
+
+def test_meaning_asks_for_a_missing_scope_before_confirming(ui, tmp_path) -> None:
+    from .test_approval_refinements import strip_answers
+
+    service, session = ui
+    service.delete_card(session, "rf_funnel_account")
+    source = tmp_path / "rf_funnel_account"
+    shutil.copytree(REPO / "cards" / "rf_funnel_account", source)
+    strip_answers(source / "card.yaml")
+    service.import_card(session, source)
+
+    at = _app("meaning", card="rf_funnel_account")
+    assert "Condition 4: which transactions count?" in _text(at)
+    confirm = next(b for b in at.button if "confirm" in b.label)
+    assert confirm.disabled
+
+    next(r for r in at.radio if r.key == "ss_c4").set_value("choose").run()
+    for c in at.checkbox:
+        if c.key in ("sc_c4_WIRE_OUT", "sc_c4_P2P_OUT"):
+            c.check()
+    at.run()
+    next(b for b in at.button if b.label == "Save changes").click().run()
+
+    scope = service.card("rf_funnel_account").condition("c4").scope
+    assert (scope.direction, scope.codes) == ("debit", ("WIRE_OUT", "P2P_OUT"))
+    assert service.card_state("rf_funnel_account") == "draft"
+
+
+def test_edge_page_warns_before_an_answer_changes_the_card(ui) -> None:
+    service, _ = ui
+    [question] = service.questions(CARD)
+    at = _app("edge")
+
+    next(b for b in at.button if b.key == f"yes_{question.id}").click().run()
+
+    assert "This answer changes what the red flag means, so the check will run again." in _text(at)
+    assert service.card(CARD).version == 1
+    next(b for b in at.button if b.label == "Yes, change it").click().run()
+    assert service.card(CARD).version == 2
+    assert service.card(CARD).param("c4.max_days").semantics == "rolling_hours"
+
+
+def test_edge_questions_come_before_the_examples(ui) -> None:
+    at = _app("behavior")
+
+    assert "Answer the edge questions first" in _text(at)
+    assert any("Edge questions" in link.label for link in at.get("page_link"))
+    home = _app()
+    assert any(b.label == "Next: Edge questions" for b in home.button)

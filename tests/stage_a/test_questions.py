@@ -32,7 +32,9 @@ def question(structuring_run) -> EdgeQuestion:
 
 def test_edge_question_uses_concrete_times(question) -> None:
     assert "Monday at 17:00" in question.text and "Saturday at 08:00" in question.text
-    assert "6 calendar days" in question.text and "111 hours" in question.text
+    assert "6 calendar days" in question.text and "only 4 days and 15 hours apart" in question.text
+    assert "within 5 days?" in question.text
+    assert "111 hours" not in question.text  # R66: hours only below a day
     assert question.yes_semantics == "rolling_hours" and question.no_semantics == "calendar_days"
     assert EdgeQuestion.from_dict(question.to_dict()) == question
 

@@ -32,7 +32,10 @@ conditions:
         comparison: '>='
         unit: count
         why: Deposits spread over several distant places point to several depositors.
+        precision: firm
+        precision_why: A count of states; one more or one fewer changes the pattern.
     depends_on: [c1]
+    scope: {same_as: c1}
   - id: c3
     text: At least 4 out-of-area cash deposits into the account within 30 days.
     template: >-
@@ -45,13 +48,18 @@ conditions:
         comparison: '>='
         unit: count
         why: A funnel account receives a series of deposits, not a one-off.
+        precision: firm
+        precision_why: A count of deposits, not a judgment call.
       max_days:
         value: 30
         comparison: '<='
         unit: days
         semantics: rolling_hours
         why: The deposits arrive as one burst of activity.
+        precision: firm
+        precision_why: The card's own time limit for one burst.
     depends_on: [c1]
+    scope: {same_as: c1}
   - id: c4
     text: >-
       Money leaves quickly: debits from the account between the first out-of-area deposit
@@ -70,12 +78,23 @@ conditions:
         unit: days
         semantics: rolling_hours
         why: Funnel accounts pass money through; it does not stay.
+        precision: firm
+        precision_why: The card's own time limit for the money to move on.
       min_outflow_ratio:
         value: 0.8
         comparison: '>='
         unit: ratio
         why: Most of the deposited money moves on.
+        precision: approximate
+        margin: 0.05
+        precision_why: >-
+          "Most of the money" is a judgment call, not a legal line; 80% give or take 5 points.
     depends_on: [c1]
+    scope:
+      direction: debit
+      codes: [WIRE_OUT, CASH_WITHDRAWAL, ATM_WITHDRAWAL, P2P_OUT]
+      question: Which money leaving the account counts as moving on?
+      why: Rent, bills and card purchases are ordinary spending, not deposited money moving on.
 required_fields:
   - transactions.code
   - transactions.amount

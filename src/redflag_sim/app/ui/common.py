@@ -33,6 +33,13 @@ NEXT_PAGE = {
 }
 
 
+def next_page(card_id: str, state: str) -> tuple[str, str] | None:
+    """The page of a card's next step. In review, edge questions come first (they can change the card, R65)."""
+    if state == "behavior_review" and service().unresolved_questions(card_id):
+        return ("pages/edge.py", "Edge questions")
+    return NEXT_PAGE.get(state)
+
+
 @st.cache_resource
 def _default_service() -> Service:
     # Crash recovery runs once in the launcher, before the worker starts (not here, where it
@@ -95,7 +102,7 @@ def wrong_step(card_id: str, allowed: tuple[str, ...]) -> bool:
     if state in allowed:
         return False
     st.info(f"This red flag is at the step: **{STATE_WORDS.get(state, state)}**.")
-    target = NEXT_PAGE.get(state)
+    target = next_page(card_id, state)
     if target:
         st.page_link(target[0], label=f"Go to {target[1]}", icon="➡️")
     return True

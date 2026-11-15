@@ -54,5 +54,6 @@ def test_semantics_change_rerenders_window() -> None:
     rolling = set_param(card, "c4.max_days", semantics="rolling_hours")
 
     c4 = next(line for line in render_card(rolling) if line.condition_id == "c4")
-    assert "120 hours" in c4.text
+    assert "5 days (counted from the exact time)" in c4.text
+    assert "hours" not in c4.text
     assert "calendar days" not in c4.text

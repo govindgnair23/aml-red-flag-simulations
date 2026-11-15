@@ -24,11 +24,19 @@ conditions:
         comparison: '>='
         unit: usd
         why: Smaller deposits are not "just under" the threshold.
+        precision: firm
+        precision_why: The card's own lower line for "just under"; kept exact so test data stays on one side.
       ctr_threshold:
         value: 10000
         comparison: '<'
         unit: usd
         why: A deposit of $10,000 or more triggers a currency transaction report by itself.
+        precision: firm
+        precision_why: The $10,000 currency transaction report amount is set by regulation.
+    scope:
+      direction: credit
+      codes: [CASH_DEPOSIT]
+      question: Which money coming in counts as a deposit here?
   - id: c3
     text: At least 3 such deposits.
     template: There are at least {min_count} such deposits.
@@ -39,7 +47,10 @@ conditions:
         comparison: '>='
         unit: count
         why: Splitting means several deposits; two could be a coincidence.
+        precision: firm
+        precision_why: A count of deposits, not a judgment call.
     depends_on: [c1, c2]
+    scope: {same_as: c2}
   - id: c4
     text: >-
       All counted deposits fall within 5 consecutive calendar days and belong to the same
@@ -57,6 +68,8 @@ conditions:
         unit: days
         semantics: calendar_days
         why: Deposits close together in time avoid a single reportable total.
+        precision: firm
+        precision_why: The card's own time limit for one burst.
     depends_on: [c1, c2]
 required_fields:
   - transactions.code

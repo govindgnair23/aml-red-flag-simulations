@@ -58,7 +58,7 @@ def test_end_to_end_paste_to_approval(tmp_path: Path) -> None:
     _agree_all(service, session, card_id)
     [question] = service.questions(card_id)
     assert service.approval_blockers(card_id) == [f"Edge question not settled: {question.text}"]
-    service.answer_edge(session, card_id, question.id, "no")
+    service.answer_edge(session, card_id, question.id, "no", confirm_change=True)
     assert service.card(card_id).version == 2 and service.card_state(card_id) == "meaning_approved"
     service.start_stage_a(session, card_id)
     jobs.run_pending(service)
@@ -313,7 +313,7 @@ def test_edge_yes_through_the_service_sets_rolling_hours_and_reopens(reviewed) -
     service, session, card_id = reviewed
     [question] = service.questions(card_id)
 
-    service.answer_edge(session, card_id, question.id, "yes")
+    service.answer_edge(session, card_id, question.id, "yes", confirm_change=True)
 
     card = service.card(card_id)
     assert (card.param("c4.max_days").semantics, card.version) == ("rolling_hours", 2)
@@ -325,7 +325,7 @@ def test_edge_yes_through_the_service_sets_rolling_hours_and_reopens(reviewed) -
 def test_an_exclusion_survives_a_new_version(reviewed) -> None:
     service, session, card_id = reviewed
     [question] = service.questions(card_id)
-    service.exclude_edge(session, card_id, question.id, (1, 4))  # narrows the range: version 2
+    service.exclude_edge(session, card_id, question.id, (1, 4), confirm_change=True)  # narrows the range: version 2
     assert service.card(card_id).version == 2
 
     assert question.id in {r["question"] for r in service.edge_records(card_id)}
