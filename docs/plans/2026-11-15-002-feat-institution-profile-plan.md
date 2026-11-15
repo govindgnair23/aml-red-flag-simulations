@@ -1,7 +1,7 @@
 ---
 title: "feat: Institution profile (offered types, hard limits per customer type, teller hours)"
 type: feat
-status: active
+status: completed
 date: 2026-11-15
 origin: docs/brainstorms/2026-11-15-institution-profile-requirements.md
 ---
@@ -89,7 +89,7 @@ The plan was reviewed by the Fable Advisor session at 51ac1fc (9 material, 9 min
   - `daily_problems(profile, postings: Iterable[tuple[str, str, str, Decimal, date]]) -> list[str]`: tuples are `(account_id, customer_type, code, amount, day)`, in time order; one message per account/day/code that goes over.
   - `PLAIN_NAMES: dict[str, str]` (e.g. `"ATM_WITHDRAWAL": "ATM withdrawal"`, `"P2P_OUT": "Person-to-person transfer out"`), and `prompt_text(profile) -> str` (offered types, limits per customer type, teller hours, as Markdown bullets).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_defaults_match_the_spec():
@@ -117,10 +117,10 @@ def test_posting_problem_cases():  # not offered; 1000.01 over a 1000 per-transa
 def test_daily_problems_sum_per_account_day_and_code():  # 600 + 400 ok, + 0.01 breaches; other account or next day ok; business uses business limit
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/world/test_institution.py -q`. Expected: FAIL (module missing).
-- [ ] **Step 3: Implement** `institution.py`. YAML shape: `version`, `offered: [codes]`, `limits: {code: {customer_type: {daily, per_transaction}}}`, `teller_hours: {days: [Mon..Sat names], open, close}`. Amounts become `Decimal` via `world.money.to_cents`. Import only `world.codes` and `world.money`, never `world.core` (core imports this module).
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** `Add the institution profile module`.
+- [x] **Step 2: Run** `uv run pytest tests/world/test_institution.py -q`. Expected: FAIL (module missing).
+- [x] **Step 3: Implement** `institution.py`. YAML shape: `version`, `offered: [codes]`, `limits: {code: {customer_type: {daily, per_transaction}}}`, `teller_hours: {days: [Mon..Sat names], open, close}`. Amounts become `Decimal` via `world.money.to_cents`. Import only `world.codes` and `world.money`, never `world.core` (core imports this module).
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** `Add the institution profile module`.
 
 ### Task 2: The world enforces the profile
 
@@ -136,7 +136,7 @@ def test_daily_problems_sum_per_account_day_and_code():  # 600 + 400 ok, + 0.01 
   - `use_institution(profile: Profile | None) -> None` in `world/core.py`: sets the module-level profile that `World()` uses when `institution` is None (the drivers call it; `None` resets to the default).
   - Export writes `answer/institution.json` = `{"version": ..., "sha256": ...}`.
 
-- [ ] **Step 1: Write the failing tests.** Keep the three ATM tests from plan 2026-11-15-001 (now driven by the default profile; match `"institution profile: "`). Add:
+- [x] **Step 1: Write the failing tests.** Keep the three ATM tests from plan 2026-11-15-001 (now driven by the default profile; match `"institution profile: "`). Add:
   - `test_type_not_offered_is_rejected_at_post` (profile without `WIRE_OUT`).
   - `test_per_transaction_limit_rejected_at_post`.
   - `test_business_customer_uses_business_daily_limit` (CARD_PURCHASE 9,000 on one day: business ok, individual raises).
@@ -144,10 +144,10 @@ def test_daily_problems_sum_per_account_day_and_code():  # 600 + 400 ok, + 0.01 
   - `test_unknown_customer_type_rejected` (`add_customer(type="trust")` raises `WorldInvariantError`).
   - `test_use_institution_applies_to_new_worlds_and_resets`.
   - In `test_export.py`: `answer/institution.json` holds the default version and hash; nothing about the profile appears in `observable/`.
-- [ ] **Step 2: Run** `uv run pytest tests/world -q`. Expected: the new tests FAIL.
-- [ ] **Step 3: Implement.** `make_posting` calls `posting_problem` with the account owner's type; `build()` calls `daily_problems` over the sorted ledger before the balance pass; both raise `WorldInvariantError` with the message as is.
-- [ ] **Step 4: Run** `uv run pytest tests/world tests/stage_b -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `Enforce the institution profile in the world core`.
+- [x] **Step 2: Run** `uv run pytest tests/world -q`. Expected: the new tests FAIL.
+- [x] **Step 3: Implement.** `make_posting` calls `posting_problem` with the account owner's type; `build()` calls `daily_problems` over the sorted ledger before the balance pass; both raise `WorldInvariantError` with the message as is.
+- [x] **Step 4: Run** `uv run pytest tests/world tests/stage_b -q`. Expected: PASS.
+- [x] **Step 5: Commit** `Enforce the institution profile in the world core`.
 
 ### Task 3: Background activity obeys the profile
 
@@ -159,15 +159,15 @@ def test_daily_problems_sum_per_account_day_and_code():  # 600 + 400 ok, + 0.01 
 - Consumes: `world.institution`, `posting_problem`, limits from Task 1.
 - Produces: no new names. Normal-model postings that would breach the profile are dropped; intervention postings are never dropped (they fail loudly in `build()`).
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_normal_model_skips_types_not_offered` (profile without `ATM_WITHDRAWAL`: no ATM rows, build succeeds).
   - `test_normal_model_stays_within_daily_limits` (ATM daily 100: build succeeds, every account/day ATM sum ≤ 100).
   - `test_normal_model_under_a_profile_is_deterministic` (two builds byte-identical).
   - `test_intervention_breach_is_not_dropped` (intervention posting over the limit → `WorldInvariantError`).
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement.** Filter normal-model postings in `(ts, key)` order: drop a posting when `posting_problem` is not None or when adding it would take its account/day/code sum over the daily limit. Intervention postings count toward the running sums first, so background activity yields to the planted pattern.
-- [ ] **Step 4: Run** `uv run pytest tests/world -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `Keep normal-model activity within the institution profile`.
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement.** Filter normal-model postings in `(ts, key)` order: drop a posting when `posting_problem` is not None or when adding it would take its account/day/code sum over the daily limit. Intervention postings count toward the running sums first, so background activity yields to the planted pattern.
+- [x] **Step 4: Run** `uv run pytest tests/world -q`. Expected: PASS.
+- [x] **Step 5: Commit** `Keep normal-model activity within the institution profile`.
 
 ### Task 4: The sandbox supplies the profile, the parent re-checks
 
@@ -185,16 +185,16 @@ def test_daily_problems_sum_per_account_day_and_code():  # 600 + 400 ok, + 0.01 
   - Drivers: before importing the script, `use_institution(Profile.from_dict(json.load("inputs/institution.json")))` when the file exists.
   - `run_example(...)` and `run_build(...)` gain `profile: Profile | None = None` (default `active_profile()`). A non-empty `recheck` turns the run into a failure whose error is the first message. The detector runner is not touched.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_active_profile_reads_the_env_path_and_defaults_without_it` (monkeypatch env).
   - `test_script_world_obeys_the_supplied_profile` (fixture script posts 2 × $600 ATM on one day; under the default the run fails with the prefix; under a $2,000 profile it builds).
   - `test_parent_recheck_catches_a_script_that_bypasses_the_profile` (script calls `use_institution` with a permissive profile, then posts $3,000 ATM; run fails with the prefix).
   - `test_detector_sandbox_gets_no_profile` (`run_detector` inputs never include `institution.json`).
   - In `test_feasibility.py`: `test_positive_probe_reports_an_institution_breach` (funnel positive with `outflow_channel: "ATM_WITHDRAWAL"` → `ok` false, the problem contains `"institution profile: "`, no exception).
-- [ ] **Step 2: Run** `uv run pytest tests/test_institution_runtime.py tests/stage_b/test_feasibility.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** as in Interfaces.
-- [ ] **Step 4: Run** `uv run pytest -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `Supply the institution profile to sandboxed builds and re-check exports`.
+- [x] **Step 2: Run** `uv run pytest tests/test_institution_runtime.py tests/stage_b/test_feasibility.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement** as in Interfaces.
+- [x] **Step 4: Run** `uv run pytest -q`. Expected: PASS.
+- [x] **Step 5: Commit** `Supply the institution profile to sandboxed builds and re-check exports`.
 
 ### Task 5: Prompts show the profile; Stage A skips variants it forbids
 
@@ -206,15 +206,15 @@ def test_daily_problems_sum_per_account_day_and_code():  # 600 + 400 ok, + 0.01 
 - Consumes: `prompt_text(active_profile())`, `INSTITUTION_ERROR_PREFIX`.
 - Produces: `VariantRun.skipped -> bool` (the run failed with an institution breach). Skipped variants are excluded from the three-party agreement and listed in `review.md` under "Not buildable at this institution".
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - The example author's and the generator's system prompts contain `prompt_text(profile)` for a non-default profile, and no `{institution}` placeholder remains.
   - The detector author's prompt contains none of the `prompt_text` lines (isolation).
   - A sweep with one variant whose build fails with the prefix: `judge` doesn't count it as a failure, and `review.md` lists it.
   - The golden prompt fixture `tests/fixtures/playbooks/legacy_messages.json` is regenerated only if it embeds `world_api.md`; check this with a diff before regenerating.
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/stage_a tests/stage_b -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `Show the institution profile to authors and skip variants it forbids`.
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/stage_a tests/stage_b -q`. Expected: PASS.
+- [x] **Step 5: Commit** `Show the institution profile to authors and skip variants it forbids`.
 
 ### Task 6: Cards the institution can't run, and range warnings
 
@@ -229,11 +229,11 @@ def test_daily_problems_sum_per_account_day_and_code():  # 600 + 400 ok, + 0.01 
   - `unrunnable(card: Card, profile: Profile) -> list[str]`: one plain reason per condition when every code it can count (scope codes, else its linked dimensions' measure codes or direction, as in `stage_b.allocate.measured_codes`) is not offered.
   - `range_conflicts(card: Card, profile: Profile) -> list[str]`: per amount dimension with a single code, warns when the range's top is over that code's per-transaction limit, or over its daily limit for every customer type.
   - `list_approved_cards()` leaves out cards where `unrunnable` is non-empty. `Service.unrunnable_cards() -> dict[str, list[str]]` returns them for the UI.
-- [ ] **Step 1: Write the failing tests.** The funnel card with `WIRE_OUT`, `CASH_WITHDRAWAL`, `ATM_WITHDRAWAL` and `P2P_OUT` all off is unrunnable (the reason names c4); with only `WIRE_OUT` off, it's runnable. The structuring card with `CASH_DEPOSIT` off is unrunnable. A card whose amount range tops out at $1,500 on `ATM_WITHDRAWAL` gets a range warning. `list_approved_cards` drops an unrunnable approved card.
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_institution_cards.py tests/app -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `Flag cards the institution can't run`.
+- [x] **Step 1: Write the failing tests.** The funnel card with `WIRE_OUT`, `CASH_WITHDRAWAL`, `ATM_WITHDRAWAL` and `P2P_OUT` all off is unrunnable (the reason names c4); with only `WIRE_OUT` off, it's runnable. The structuring card with `CASH_DEPOSIT` off is unrunnable. A card whose amount range tops out at $1,500 on `ATM_WITHDRAWAL` gets a range warning. `list_approved_cards` drops an unrunnable approved card.
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_institution_cards.py tests/app -q`. Expected: PASS.
+- [x] **Step 5: Commit** `Flag cards the institution can't run`.
 
 ### Task 7: The app: Institution page first, versioned saves
 
@@ -251,15 +251,15 @@ def test_daily_problems_sum_per_account_day_and_code():  # 600 + 400 ok, + 0.01 
   - `confirm_institution(session) -> None`: saves the defaults if nothing is saved, then sets the flag.
   - `institution_change_effects(profile) -> dict[str, list[str]]`: approved cards that would become unrunnable, with reasons (R82).
   - `start_stage_a` raises `NotAllowed("Set up the institution first.")` until confirmed.
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `save_institution` bumps the version, writes the YAML and audits old and new values.
   - A save is refused while a job runs, and refused when nothing changed.
   - `start_stage_a` is blocked until confirmed, and works after `confirm_institution`.
   - `institution_change_effects` lists the funnel card when every one of its outflow types is switched off.
   - A corrupt YAML makes `institution()` raise `ProfileError`, which the page shows as an error.
   - The worker environment points at `AppPaths.institution`.
-- [ ] **Step 2: Run** `uv run pytest tests/app/test_institution_service.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement the service, then the page.** The page has:
+- [x] **Step 2: Run** `uv run pytest tests/app/test_institution_service.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement the service, then the page.** The page has:
   - an "offered" switch per type, using its `PLAIN_NAMES` label;
   - an editable table of types × {individual, business} × {per day, per transaction} in dollars, where blank means no cap;
   - teller days and hours;
@@ -267,8 +267,8 @@ def test_daily_problems_sum_per_account_day_and_code():  # 600 + 400 ok, + 0.01 
   - a "Use these settings" button that confirms.
 
   Home shows "Step 1: set up your institution" until it is confirmed. The Meaning page (`pages/meaning.py`) shows `range_conflicts(card, institution())` as a warning under the variation ranges.
-- [ ] **Step 4: Run** `uv run pytest tests/app -q`. Then launch `uv run redflag-sim app`, and on the Institution page change the P2P limit, save, and see the version go up. Expected: PASS, and the page works.
-- [ ] **Step 5: Commit** `Add the Institution page and versioned profile saves`.
+- [x] **Step 4: Run** `uv run pytest tests/app -q`. Then launch `uv run redflag-sim app`, and on the Institution page change the P2P limit, save, and see the version go up. Expected: PASS, and the page works. *(2026-11-15: the tests pass, including Streamlit AppTest runs of the page that change the P2P limit and see version 1 saved; the manual launch was not done.)*
+- [x] **Step 5: Commit** `Add the Institution page and versioned profile saves`.
 
 ### Task 8: Documentation
 
@@ -281,6 +281,6 @@ def test_daily_problems_sum_per_account_day_and_code():  # 600 + 400 ok, + 0.01 
 - Modify: this plan (tick the units, set `status: completed`), and `docs/plans/2026-11-15-001-fix-world-realism-plan.md` (note that the profile superseded `ATM_DAILY_LIMIT`).
 - Modify: `docs/plans/2026-11-11-001-feat-stage-b-episode-generator-plan.md`: add a note for Units 5–8 that the run record stores the profile version and sha256, and uses `list_approved_cards()`, which already leaves out unrunnable cards.
 
-- [ ] **Step 1: Edit** the docs.
-- [ ] **Step 2: Run** `uv run pytest -q && uv run ruff check .`. Expected: all pass, and lint is clean.
-- [ ] **Step 3: Commit** `Document the institution profile`. This is a docs-only commit.
+- [x] **Step 1: Edit** the docs.
+- [x] **Step 2: Run** `uv run pytest -q && uv run ruff check .`. Expected: all pass, and lint is clean.
+- [x] **Step 3: Commit** `Document the institution profile`. This is a docs-only commit.

@@ -17,6 +17,7 @@ The first live Stage B episode (2026-11-15, structuring + funnel, accepted on at
 
 ## Decisions
 
+- *Superseded by plan 2026-11-15-002 (institution profile): the limit is now the default profile's ATM daily limit, and branch hours are its teller hours; `ATM_DAILY_LIMIT` and `BRANCH_OPEN_HOUR`/`BRANCH_CLOSE_HOUR` are gone.*
 - **ATM daily limit is a world invariant.** `ATM_DAILY_LIMIT = $1,000` per account per calendar day, checked in `World.build()`, raising `WorldInvariantError`. It applies to every script (Stage A examples and Stage B episodes) and to the normal model. A slot whose settings can't be built within the limit fails the feasibility probe and is resampled or relaxed, as any infeasible vector is.
 - **Mechanical timestamps are a Stage B episode problem, not a world invariant.** It is a heuristic, so it reports generator-facing problems from `run_episode` (fixed wording, no detector information) rather than refusing to build. `world.realism.mechanical_times(postings)` checks a flag's tagged postings, grouped by code, when there are at least 4:
   - every posting has the same time of day;
