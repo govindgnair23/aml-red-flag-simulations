@@ -1,0 +1,11 @@
+# Amount-based red flags: amounts, thresholds, just-below-threshold or round values, totals, counts.
+# Internal: the tag and this file are never shown to the user.
+tag: 1A
+tables: [transactions, accounts]
+fields: [transactions.amount, transactions.code, transactions.channel, transactions.ts, transactions.account_id]
+timeframe:
+  - phase: window
+    weeks: 4
+# Plain-language intake questions (amount band, window, channels) arrive in Unit 8.
+questions: []
+display: table

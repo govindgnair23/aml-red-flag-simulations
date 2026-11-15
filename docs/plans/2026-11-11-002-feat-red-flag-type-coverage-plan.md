@@ -223,7 +223,7 @@ flowchart LR
 
 ### Phase 1: Routing and playbooks
 
-- [ ] **Unit 1: Routing evaluation harness and labelled set**
+- [x] **Unit 1: Routing evaluation harness and labelled set**
 
 **Goal:** Measure routing quality on a labelled set, starting with today's `ModelRouter`.
 
@@ -248,7 +248,14 @@ flowchart LR
 
 **Verification:** The `ModelRouter` baseline is recorded. If it misses the 85% or 5% targets, the routing prompt is fixed before anything else in Phase 1.
 
-- [ ] **Unit 2: Jev router (opt-in) with fallback**
+**Results (2026-11-12):**
+- Landed: `intake/evaluate.py` (metrics, report), `redflag-sim eval-routing --router model|jev|both` (opt-in, live), and a model-drafted labelled set of 55 statements, confirmed by the user. `--router` is used instead of `--backend`, which already names the author harness (`deepagents|codex`).
+- Labels carry `acceptable` tags besides `required`: plausible extras that count as neither a miss nor a false positive, and are left out of the Brier score.
+- Routing runs on its own model, `REDFLAG_SIM_ROUTER_MODEL` (default `openai:gpt-6-luna`, at the user's request), not the authoring model.
+- **Baseline, `ModelRouter` on gpt-6-luna:** primary 85.5%, missed-type rate 9.1% (5 of 55), Brier 0.0188, 0 errors. It missed the 5% target: the router left out a secondary persona (2C: f23, f37), ownership (3C: f33), foreign-country (4A: f38) or first-ever-activity (5B: f45) type.
+- **Prompt fix:** `route.md` now lists when to include 2C, 3C, 4A and 5B as secondaries. **After the fix:** primary 92.7%, missed 1.8% (1 of 55: f06, 4B), Brier 0.0194. Both targets met; this is the regression baseline. The fix was written against misses on this set, so it may overfit; watch the next labelled additions.
+
+- [x] **Unit 2: Jev router (opt-in) with fallback**
 
 **Goal:** Jev as an alternative `TriageRouter`, evaluated on the same set; the default only if it wins.
 
@@ -286,7 +293,19 @@ flowchart LR
 
 **Verification:** `eval-routing --backend both` gives a side-by-side report. The decision to switch the default is recorded in the plan's results, with its numbers.
 
-- [ ] **Unit 3: Playbook framework and the 1A playbook**
+**Results (2026-11-12):**
+- API shape confirmed against TypeSafe's own docs (docs.typesafe.ai/models and /api): `POST https://api.typesafe.ai/v1/systemone`, bearer key, `{model, state, questions}`; `choice` answers carry `probabilities`, `noul` answers a probability. Model IDs are `jev-1.14.0` (newest) and `jev-1.13.0`; `jev-latest` points to 1.14.0. We pin `jev-1.14.0` (`REDFLAG_SIM_JEV_MODEL`); the URL is configurable (`REDFLAG_SIM_JEV_URL`).
+- Side by side, same set and day, `--router both`:
+
+  | Backend | Primary | Missed-type rate | Brier | Errors |
+  |---|---|---|---|---|
+  | ModelRouter (gpt-6-luna, fixed prompt) | 92.7% | 1.8% | 0.0194 | 0 |
+  | Jev `jev-1.14.0` | 87.3% | 0.0% | 0.0629 | 0 |
+
+- **Decision: the default stays `model`.** Jev meets both targets but calibrates worse. Its 0% missed rate comes from emitting many tags at middle probabilities (232 false-positive tags, against 30 for the model). Its 0.5–0.8 bins are right 14–18% of the time, and its Brier score is about 3× the model's. It also routed two not-observable statements to observable types (f53 to 2A, f55 to 6). R21 requires better calibration, so Jev stays opt-in (`routing_backend = jev`).
+- **Thresholds (deferred question):** Jev would need a much higher `SECONDARY_MIN` (about 0.8, from its reliability table) to stop adding spurious playbooks. That isn't changed, because Jev isn't the default; revisit if a later Jev version is evaluated.
+
+- [x] **Unit 3: Playbook framework and the 1A playbook**
 
 **Goal:** Composable playbooks wired into every agent role, with no change for existing cards.
 
@@ -319,6 +338,12 @@ flowchart LR
 - Re-routing on a meaning edit adds only the new tags' questions.
 
 **Verification:** The existing Stage A and intake suites pass unchanged, and the isolation tests cover the fragments.
+
+**Results (2026-11-12):**
+- `playbooks/` with `1A` (fields, a 4-week window, `display: table`, four role fragments; its questions arrive in Unit 8). Card schema: optional `tags`, `playbooks`, `timeframe`, written only when set (additive).
+- Drafting stamps tags, playbook versions and timeframe on the card (in `intake.author.author_card`, so the CLI and app both get it; the override path `intake_one` stamps the stored routing too).
+- The app has no meaning-sentence editor yet, so re-routing is a service operation and job (`service.reroute`, kind `reroute`), ready for the meaning page to call (Unit 8). It runs as a job because the router needs model keys, which only the worker has.
+- Tests: `tests/playbooks/test_compose.py` holds the isolation marker tests, the legacy golden messages (`tests/fixtures/playbooks/legacy_messages.json`, captured before the builders changed) and the hash and merge tests. The re-route test is in `tests/app/test_service.py`. The plan's `tests/stage_a/test_author_isolation.py` does not exist; the isolation tests live with the playbook tests instead.
 
 ### Phase 2: Normal behavior profiles
 

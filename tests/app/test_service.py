@@ -571,3 +571,72 @@ def test_an_older_home_gets_the_tags_columns(tmp_path: Path) -> None:
 
     assert "tags" in {r["name"] for r in store.all("PRAGMA table_info(cards)")}
     assert "tags" in {r["name"] for r in store.all("PRAGMA table_info(intake_items)")}
+
+
+def test_routing_backend_defaults_to_the_model(tmp_path: Path) -> None:
+    from redflag_sim.intake.routing import ModelRouter
+
+    service = make_service(tmp_path / "home", ScriptedModel(replies=[]))
+    assert isinstance(service._router(service._author()), ModelRouter)
+
+
+def test_jev_backend_without_a_key_falls_back_and_the_audit_says_why(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("JEV_API_KEY", raising=False)
+    service = make_service(tmp_path / "home", ScriptedModel(replies=intake_replies()))
+    service.store.set_setting("routing_backend", "jev")
+    session = service.open_session(TOKEN, HEADERS)
+
+    service.submit_text(session, "Customers may make several cash deposits just under $10,000.")
+    jobs.run_pending(service)
+
+    [item] = service.intake_items()
+    tags = service.card_tags(item["card_id"])
+    assert tags["router"].startswith("model:") and tags["primary"]["tag"] == "1A"
+    assert tags["fallback"] == {"from": "jev", "reason": "no key (JEV_API_KEY is not set)"}
+    [drafted] = [e for e in service.audit(item["card_id"]) if e["event"] == "drafted"]
+    assert drafted["record"]["tags"]["fallback"]["from"] == "jev"
+
+
+def test_settings_never_list_the_internal_routing_key(tmp_path: Path, memory_keyring) -> None:
+    service = make_service(tmp_path / "home")
+    session = service.open_session(TOKEN, HEADERS)
+    service.set_api_key(session, "jev", "jk-test")
+
+    view = service.settings_view()
+    assert "jev" not in json.dumps(view).lower()
+    assert memory_keyring.store[("redflag-sim", "JEV_API_KEY")] == "jk-test"
+
+
+def test_rerouting_a_changed_meaning_asks_only_the_new_questions(tmp_path: Path, monkeypatch) -> None:
+    import yaml
+
+    from redflag_sim import playbooks
+
+    from .conftest import routing_reply
+
+    root = tmp_path / "playbooks"
+    for tag, keys in {"1A": ["amount_band"], "2A": ["who", "amount_band"], "5A": ["change"]}.items():
+        (root / tag).mkdir(parents=True)
+        (root / tag / "playbook.yaml").write_text(yaml.safe_dump(
+            {"tag": tag, "questions": [{"key": k, "text": f"Question {k}?"} for k in keys]}), encoding="utf-8")
+    monkeypatch.setattr(playbooks, "ROOT", root)
+    model = ScriptedModel(replies=[*intake_replies(), routing_reply("2A", 0.9, '[{"tag": "1A", "p": 0.7}]')])
+    service = make_service(tmp_path / "home", model)
+    session = service.open_session(TOKEN, HEADERS)
+    service.submit_text(session, "Customers may make several cash deposits just under $10,000.")
+    jobs.run_pending(service)
+    [item] = service.intake_items()
+    card_id = item["card_id"]
+    assert service.card(card_id).tags == ("1A", "5A") and service.unanswered_questions(card_id) == []
+    version = service.card(card_id).version
+
+    service.reroute(session, card_id, "Cash deposits far above what this customer's job would explain.")
+    jobs.run_pending(service)
+
+    card = service.card(card_id)
+    assert card.tags == ("2A", "1A") and set(card.playbooks) == {"2A", "1A"} and card.version == version + 1
+    assert service.unanswered_questions(card_id) == ["who"]
+    [rerouted] = [e for e in service.audit(card_id) if e["event"] == "rerouted"]
+    assert rerouted["record"]["tags"]["primary"]["tag"] == "2A" and set(rerouted["record"]["playbooks"]) == {"2A", "1A"}
+    with pytest.raises(NotAllowed):
+        service.reroute(None, card_id, "x")

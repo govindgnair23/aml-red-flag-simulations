@@ -24,11 +24,15 @@ INTAKE: chat; planned, see Plans 003–004
 INTAKE (redflag_sim.intake): pasted text or an uploaded PDF
   → extract: pypdf text with page markers (or paragraph markers), wrapped as untrusted data
   → split (LLM): individual red flag statements with citations
-  → routing (typed decision, intake.routing.TriageRouter; frontier-model JSON for now, Jev later):
-    taxonomy tags (primary + secondary, 1A … 7, 8 = not observable) with probabilities and a plain reason.
+  → routing (typed decision, intake.routing.TriageRouter): taxonomy tags (primary + secondary,
+    1A … 7, 8 = not observable) with probabilities and a plain reason.
+    Backend: setting routing_backend = model (default; ModelRouter on REDFLAG_SIM_ROUTER_MODEL,
+    default openai:gpt-6-luna) or jev (opt-in, FallbackRouter(JevRouter → ModelRouter)).
     p(8) ≥ 0.8 → excluded with the reason; 8 primary or p(8) ≥ 0.5 → a yes/no question to the user;
-    otherwise drafted. Tags are internal (never shown); stored on the intake item, cards.tags and the
-    drafted audit record for later type-specific playbooks.
+    otherwise drafted. Tags are internal (never shown); stored on the intake item, cards.tags, the
+    drafted audit record (with the answering backend, its model and any fallback reason) and card.yaml.
+  → playbooks.compose(tags): the card author gets the card-author fragments of every routed tag's
+    playbook; the card records tags, playbook versions and timeframe phases
   → card author (LLM, one empty workspace per statement): triage.json + card.yaml
     (a refusal after an observable route becomes the user's question too)
   → deterministic checks: required fields exist (else not observable, overriding the model),
@@ -67,7 +71,7 @@ STAGE B: per run
 | Generator agent | LLM (Deep Agent) | Stage B episode design and script writing |
 | Scorer | Deterministic Python | Recall per flag and per variation dimension; investigator precision/recall/F1 |
 | Institution profile | Data (YAML) | What normal looks like per customer segment (amount/frequency distributions, balances); referenced by card conditions and history generation |
-| Decision interface | Python protocol | Typed question in → answer + probability out; used for triage, compatibility and chat flow; backend: frontier model's structured output (Jev under evaluation) |
+| Decision interface | Python protocol | Typed question in → answer + probability out; used for triage, compatibility and chat flow; backend: frontier model's structured output (default); TypeSafe Jev typed decisions opt-in, with model fallback (see Routing) |
 | Coverage allocator | Deterministic Python | Assigns flags, combinations and variation settings to N episodes under coverage constraints |
 | Chat adapter | UI layer | Renders structured questions and results; AG-UI / A2UI adapters; the core never depends on it |
 
@@ -270,11 +274,27 @@ The primary surface for non-technical users. Streamlit pages call a plain-Python
 
 After each run, symlinks the script created anywhere in its root are deleted and the run fails, so the unsandboxed parent never follows one. Symlinked inputs are refused. If the caller is interrupted (e.g. the worker is stopped), the sandboxed process group is killed. Modes are set with `REDFLAG_SIM_SANDBOX`. `seatbelt` (alias `os`) is the default on macOS. `guard` is the import guard only, a developer opt-in for our own prompts. The runner **fails closed**: if `sandbox-exec` is missing or cannot apply a profile, it raises `SandboxUnavailable` instead of degrading. It also refuses `guard` while `REDFLAG_SIM_UNTRUSTED=1`, which the app's job worker sets whenever pasted or uploaded text is involved. `sandbox-exec` is deprecated by Apple but still shipped and used (e.g. by Codex); a container or VM runner can be plugged in behind the same function later. Cloud sandboxes are ruled out: institution data would leave the machine.
 
+## Routing evaluation and backends (`intake.evaluate`, `intake.jev`)
+
+- **Evaluation.** `tests/fixtures/routing/labelled_flags.yaml` holds 55 user-confirmed statements (FFIEC and FinCEN) with a primary tag, required tags and acceptable tags. `redflag-sim eval-routing --router model|jev|both` (live, opt-in, never in pytest) scores primary accuracy, the missed-type rate (a required tag missing, once per statement), the Brier score over required tags, a reliability table and per-tag counts, and writes `runtime/eval/routing-<date>.md`. Targets: primary ≥ 85%, missed < 5%.
+- **Jev.** `POST https://api.typesafe.ai/v1/systemone` (TypeSafe's API reference), model pinned to `jev-1.14.0` (`REDFLAG_SIM_JEV_MODEL`), key `JEV_API_KEY`. One Choice question for the primary and one Noul question per tag; each tag's probability is its Noul answer, secondaries below `SECONDARY_MIN` dropped. The request's `state` is only the statement and its citation. Confident routes get a fixed reason per tag (`routing.FIXED_REASONS`); unsure ones (primary p < 0.6 or p(8) ≥ 0.5) get a short model-written reason, which explains and never decides. A missing key, transport error or malformed answer raises `JevError`, and `FallbackRouter` asks the model router and records why; the key is scrubbed from every message.
+- **Default.** Jev becomes the default only if it meets the targets *and* calibrates better on the same set. It did not on 2026-11-12 (see plan 2026-11-11-002), so `routing_backend` defaults to `model`. Its key is listed in `app.keys.PROVIDERS` (so the worker gets it) but in `keys.INTERNAL`, so the Settings page never names it.
+
+## Playbooks (`redflag_sim.playbooks`, R52, R55, R56)
+
+- One directory per tag: `playbook.yaml` (tables and fields, timeframe phases, question templates, display kind) plus `card_author.md`, `example_author.md`, `detector_author.md`, `generator.md`. Only `1A` exists so far.
+- `compose(tags)` (primary first; tags without a playbook skipped; `8` never composed) merges questions by key (first wins), takes the longest weeks per phase and orders displays primary first. A playbook's version is a hash of every file in its directory.
+- Each message builder appends only its own role's fragments via one accessor per role (`card_author_guidance`, `example_author_guidance`, `detector_author_guidance`, `generator_guidance`); there is no all-fragments accessor. A card without tags gets byte-identical messages (golden test).
+- Cards carry optional `tags`, `playbooks` (tag → version) and `timeframe` (phases in weeks), written only when set.
+- **Re-routing (R55).** `service.reroute(session, card_id, meaning)` runs a `reroute` job: the router runs on the new meaning, the card's tags, playbook versions and timeframe are updated (an edit: version + 1), and questions of newly added playbooks are listed as unanswered (`service.unanswered_questions`). The audit records a `rerouted` event.
+
 ## Isolation rules
 
 - The detector author sees the card only, never generated episodes.
 - The example author sees the card only, never the detector code.
 - The generator sees cards and detector *results* (which flag fired or didn't, which condition failed), never detector code.
+- Each role gets only its own playbook fragments; detector fragments are general to the type and never carry example or generator hints.
+- Only red flag statements and citations are sent to the opt-in routing service; never card contents, profile values or answers.
 - Evidence tags exist only in the answer key, never in the observable CSVs.
 
 ## Reproducibility

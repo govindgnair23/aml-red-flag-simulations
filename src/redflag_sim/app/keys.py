@@ -16,7 +16,11 @@ PROVIDERS = {
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "google_genai": "GOOGLE_API_KEY",
+    # Optional internal routing service (opt-in; never named in the app).
+    "jev": "JEV_API_KEY",
 }
+#: Keys the worker gets but the Settings page never lists (the user never sees these services).
+INTERNAL = frozenset({"jev"})
 
 
 class KeyStoreError(RuntimeError):

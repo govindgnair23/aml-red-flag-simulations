@@ -29,7 +29,7 @@ from redflag_sim.sandbox.runner import UNTRUSTED_ENV
 if TYPE_CHECKING:
     from redflag_sim.app.service import Service
 
-KINDS = ("intake", "intake_one", "stage_a", "diagnostic_sleep")
+KINDS = ("intake", "intake_one", "stage_a", "reroute", "diagnostic_sleep")
 ACTIVE = ("queued", "running")
 CRASH_MESSAGE = "The app stopped while this job was running. Start it again to get a complete result."
 CLOSED_MESSAGE = "The app was closed while this job was running. Start it again to get a complete result."
@@ -134,6 +134,7 @@ def execute(service: Service, job: dict[str, Any]) -> None:
                 "intake": service.run_intake_job,
                 "intake_one": service.run_intake_one_job,
                 "stage_a": service.run_stage_a_job,
+                "reroute": service.run_reroute_job,
             }[job["kind"]]
             usage, model = handler(job)
         finish(store, job["id"], usage=usage, model=model)

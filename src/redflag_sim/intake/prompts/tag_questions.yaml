@@ -1,0 +1,55 @@
+# Typed-decision questions per taxonomy tag, derived from route.md (plan 2026-11-11-002, Unit 2).
+#   option:   the description of this tag as one option of the "primary" Choice question
+#   question: the yes/no (Noul) question asked once per tag
+# Internal only: these go to the routing service, never to the user.
+"1A":
+  option: Amount-based. Amounts, thresholds, round or just-below-threshold values, totals or counts of transactions.
+  question: Does detecting this red flag depend on transaction amounts, thresholds, round or just-below-threshold values, totals or counts?
+"1B":
+  option: Data completeness. Missing, empty or inconsistent payment fields such as originator, counterparty or memo.
+  question: Does this red flag involve missing, empty or inconsistent details on payments, such as originator, beneficiary or memo?
+"1C":
+  option: Denomination. Which bills are used in cash, such as many small bills.
+  question: Does this red flag depend on which bills or denominations are used in cash transactions?
+"1D":
+  option: Channel or instrument. Which channel or instrument is used, or a sequence of them (cash, wire, ATM, cashier's checks, money orders, prepaid cards, crypto exchanges).
+  question: Does this red flag depend on which payment channel or instrument is used, or on a sequence of them, such as cash in followed by a wire out?
+"2A":
+  option: Self-relative. Activity out of line with the customer's own stated profile (occupation, income, business type, expected volume).
+  question: Is this red flag about activity that is out of line with the customer's own stated profile, such as occupation, income, business type or expected volume?
+"2B":
+  option: Peer-relative. Activity out of line with similar customers.
+  question: Is this red flag about activity that is out of line with similar customers or peers?
+"2C":
+  option: Assumed persona. The red flag names who the customer is (a benefits recipient, a nonprofit, an elderly person, an occupation), and that persona must exist for the activity to be suspicious.
+  question: Does this red flag name a specific kind of customer, such as a benefits recipient, a nonprofit, an elderly person or an occupation, that must exist for the activity to be suspicious?
+"3A":
+  option: Shared attributes. Several customers share an address, phone, email or agent.
+  question: Does this red flag involve several customers sharing an address, phone number, email or agent?
+"3B":
+  option: Network topology. How money moves between accounts (funnels, fan-in or fan-out, pass-through, circular flows, third-party payments).
+  question: Does this red flag depend on how money moves between several accounts or parties, such as funnels, fan-in, fan-out, pass-through or circular flows?
+"3C":
+  option: Ownership. Legal entities, shell companies, beneficial owners and control relationships.
+  question: Does this red flag involve legal entities, shell companies, beneficial owners or who controls an account?
+"4A":
+  option: High-risk jurisdiction. Counterparties or activity in high-risk countries.
+  question: Does this red flag involve counterparties or activity in high-risk countries or jurisdictions?
+"4B":
+  option: Geographic mismatch. Activity far from where the customer lives or does business, or spread over distant places.
+  question: Does this red flag involve activity far from where the customer lives or does business, or spread across distant locations?
+"5A":
+  option: Volume or frequency change. A sudden increase in amounts or frequency against the customer's own history (dormant then active, a spike, heavy activity soon after opening).
+  question: Is this red flag about a sudden increase in amounts or frequency compared with the customer's own history, such as a dormant account becoming active or heavy activity soon after opening?
+"5B":
+  option: Unjustified pattern change. Activity changes with nothing to explain it (cash grows while other revenue does not, a first-ever kind of activity).
+  question: Is this red flag about a change in the kind of activity with nothing to explain it, such as cash rising while other revenue stays flat or a first-ever kind of payment?
+"6":
+  option: Event-triggered. Activity timed around an outside event (an arrest, a sanctions designation, an indictment, negative news). The timing is the red flag.
+  question: Is the timing of the activity around an outside event, such as an arrest, indictment, sanctions designation or news report, part of this red flag?
+"7":
+  option: Real-world grounded. Matching against real lists or entities (sanctions lists, politically exposed persons, entities in leaked offshore records).
+  question: Does this red flag require matching customers or counterparties against real-world lists, such as sanctions lists, politically exposed persons or leaked offshore records?
+"8":
+  option: Not observable. Nothing meaningful is left once facts that bank transaction and account data cannot show are removed (documents, behavior in an interaction, insider facts, trade documents, news on its own).
+  question: Is nothing about this red flag visible in bank transaction and account data, because it depends only on documents, customer behavior in person, employee facts, trade documents or news?

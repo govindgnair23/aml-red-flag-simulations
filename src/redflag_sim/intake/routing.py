@@ -12,7 +12,9 @@ The tags are internal. The user never sees them; they only decide:
 - later (a follow-up plan), which type-specific question playbooks apply.
 
 ``TriageRouter`` is the interface. ``ModelRouter`` (frontier-model structured output) is the
-only backend for now; a TypeSafe Jev backend can implement the same interface later.
+default backend. ``intake.jev.JevRouter`` (typed decisions) is opt-in, wrapped in
+``FallbackRouter`` so the model router answers whenever it cannot (R50). The audit records
+which backend answered, its model and, after a fallback, why.
 """
 
 from __future__ import annotations
@@ -45,6 +47,30 @@ SECONDARY_MIN = 0.2
 #: The user's question for an uncertain exclusion.
 QUESTION = "Could this red flag show up in a customer's transactions or account details?"
 RETRIES = 1
+#: A route whose primary probability is below this is "unsure": its reason is written by a model.
+UNSURE_BELOW = 0.6
+
+#: Plain reasons for confident typed-decision routes, which come with no text of their own.
+#: Shown to the user: no tags, types or backend names.
+FIXED_REASONS = {
+    "1A": "This shows up in the amounts and totals of a customer's transactions.",
+    "1B": "This shows up as missing or inconsistent details on payments.",
+    "1C": "This shows up in the bills used for cash deposits or withdrawals.",
+    "1D": "This shows up in which payment methods a customer uses, and in what order.",
+    "2A": "This shows up when activity is out of line with what the customer told the bank about themselves.",
+    "2B": "This shows up when a customer's activity is out of line with similar customers.",
+    "2C": "This shows up when activity does not fit the kind of customer described.",
+    "3A": "This shows up when several customers share contact details or an agent.",
+    "3B": "This shows up in how money moves between accounts.",
+    "3C": "This shows up in how companies and their owners are linked.",
+    "4A": "This shows up in payments to or from high-risk countries.",
+    "4B": "This shows up when activity happens far from where the customer lives or works.",
+    "5A": "This shows up as a sudden rise in a customer's activity compared with their own history.",
+    "5B": "This shows up as a change in a customer's activity with nothing to explain it.",
+    "6": "This shows up in activity timed around an outside event, such as an arrest or a sanction.",
+    "7": "This shows up when a customer or counterparty matches a real list, such as a sanctions list.",
+    "8": "Nothing in this red flag would show up in a customer's transactions or account details.",
+}
 
 
 class RoutingError(IntakeError):
@@ -65,6 +91,11 @@ class Routing:
     reason: str
     router: str = ""
     problems: list[str] = field(default_factory=list)
+    #: The backend's own model id, when it reports one (e.g. the typed-decision service).
+    model: str = ""
+    #: Set when the preferred backend could not answer and another one did.
+    fallback_from: str = ""
+    fallback_reason: str = ""
 
     @property
     def primary(self) -> Tag:
@@ -87,19 +118,31 @@ class Routing:
             return "uncertain"
         return None
 
+    @property
+    def unsure(self) -> bool:
+        """The route needs a written explanation: a weak primary, or exclusion is plausible."""
+        return self.primary.probability < UNSURE_BELOW or self.probability(NOT_OBSERVABLE) >= ASK_ABOVE
+
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "primary": {"tag": self.primary.code, "p": self.primary.probability},
             "secondary": [{"tag": t.code, "p": t.probability} for t in self.secondary],
             "reason": self.reason,
             "router": self.router,
         }
+        if self.model:
+            out["model"] = self.model
+        if self.fallback_from:
+            out["fallback"] = {"from": self.fallback_from, "reason": self.fallback_reason}
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Routing:
         tags = [Tag(data["primary"]["tag"], float(data["primary"]["p"]))]
         tags += [Tag(t["tag"], float(t["p"])) for t in data.get("secondary") or []]
-        return cls(tags, str(data.get("reason", "")), str(data.get("router", "")))
+        fallback = data.get("fallback") or {}
+        return cls(tags, str(data.get("reason", "")), str(data.get("router", "")), model=str(data.get("model", "")),
+                   fallback_from=str(fallback.get("from", "")), fallback_reason=str(fallback.get("reason", "")))
 
 
 class TriageRouter(Protocol):
@@ -188,3 +231,24 @@ class ModelRouter:
             except RoutingError as exc:
                 errors = [str(exc)]
         raise RoutingError("; ".join(errors or []))
+
+
+@dataclass
+class FallbackRouter:
+    """Ask ``primary``; when it cannot answer (``RoutingError``), ask ``fallback`` and record why."""
+
+    primary: TriageRouter
+    fallback: TriageRouter
+
+    @property
+    def label(self) -> str:
+        return f"{self.primary.label}|{self.fallback.label}"
+
+    def route(self, statement: Statement, document: str, workspace: Path) -> Routing:
+        try:
+            return self.primary.route(statement, document, workspace)
+        except RoutingError as exc:
+            why = str(exc)[:300]
+        routing = self.fallback.route(statement, document, workspace)
+        routing.fallback_from, routing.fallback_reason = self.primary.label, why
+        return routing

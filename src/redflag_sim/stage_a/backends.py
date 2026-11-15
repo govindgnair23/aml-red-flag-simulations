@@ -40,9 +40,12 @@ BACKENDS = ("deepagents", "codex")
 MODEL_ENV = "REDFLAG_SIM_MODEL"
 #: ``provider:model`` as understood by LangChain's ``init_chat_model``.
 DEFAULT_MODEL = "openai:gpt-6.1-sol"
+#: Triage routing is a short classification, so it runs on a lighter model of its own.
+ROUTER_MODEL_ENV = "REDFLAG_SIM_ROUTER_MODEL"
+DEFAULT_ROUTER_MODEL = "openai:gpt-6-luna"
 #: Never passed to Codex: it authenticates with the user's ChatGPT login.
 #: Removed from the Codex subprocess environment (Codex uses its own login).
-SECRET_ENV = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY")
+SECRET_ENV = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "JEV_API_KEY")
 
 #: Deep Agents bounds: agent steps, and seconds and retries per model request.
 AGENT_RECURSION_LIMIT = 150
@@ -74,6 +77,12 @@ class AuthorBackend(Protocol):
 def model_spec() -> str:
     """The configured model as ``provider:model``; a bare model name means OpenAI."""
     spec = os.environ.get(MODEL_ENV) or DEFAULT_MODEL
+    return spec if ":" in spec else f"openai:{spec}"
+
+
+def router_model_spec() -> str:
+    """The model for triage routing (``REDFLAG_SIM_ROUTER_MODEL``), as ``provider:model``."""
+    spec = os.environ.get(ROUTER_MODEL_ENV) or DEFAULT_ROUTER_MODEL
     return spec if ":" in spec else f"openai:{spec}"
 
 

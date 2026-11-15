@@ -16,7 +16,7 @@ import json
 import secrets
 import shutil
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -36,12 +36,19 @@ from redflag_sim.cards import (
     unanswered,
 )
 from redflag_sim.stage_a import questions as q
-from redflag_sim.stage_a.backends import AuthorBackend, make_backend, model_spec
+from redflag_sim.stage_a.backends import (
+    AuthorBackend,
+    make_backend,
+    model_spec,
+    router_model_spec,
+)
 from redflag_sim.stage_a.questions import EdgeQuestion
 from redflag_sim.stage_a.scenarios import Scenario
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_TEXT_CHARS = 200_000
+#: Internal triage routing backends; the first is the default. Never shown in the app.
+ROUTING_BACKENDS = ("model", "jev")
 
 
 class AppError(RuntimeError):
@@ -137,6 +144,24 @@ class Service:
         if self._author_factory is not None:
             return self._author_factory()
         return make_backend(self.store.setting("backend"), spec=self.model())
+
+    def _router_author(self, author: AuthorBackend) -> AuthorBackend:
+        """Routing runs on the router model; with an injected author factory (tests) on that author."""
+        if self._author_factory is not None:
+            return author
+        return make_backend(self.store.setting("backend"), spec=router_model_spec())
+
+    def _router(self, author: AuthorBackend):
+        """The triage router. ``routing_backend`` is ``model`` (default) or ``jev``; the latter is used only
+        after a recorded evaluation win, and always falls back to the model router (R50)."""
+        from redflag_sim.intake.routing import FallbackRouter, ModelRouter
+
+        model_router = ModelRouter(self._router_author(author))
+        if (self.store.setting("routing_backend") or ROUTING_BACKENDS[0]) != "jev":
+            return model_router
+        from redflag_sim.intake.jev import JevRouter, ModelReasoner
+
+        return FallbackRouter(JevRouter.from_env(reasoner=ModelReasoner(model_router.backend)), model_router)
 
     @staticmethod
     def _usage(author: AuthorBackend) -> dict[str, int] | None:
@@ -386,8 +411,6 @@ class Service:
     def run_intake_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
         from redflag_sim.intake import author_card, pdf_pages, split_statements
         from redflag_sim.intake.extract import document_text
-        from redflag_sim.intake.routing import ModelRouter
-
         payload = job["payload"]
         if payload.get("pdf"):
             document = document_text(pages=pdf_pages(payload["pdf"]))
@@ -400,7 +423,7 @@ class Service:
         for i, statement in enumerate(statements, start=1):
             jobs.progress(self.store, job["id"], f"Drafting red flag {i} of {len(statements)}")
             item = author_card(statement, author, work / "authors" / statement.id, document=payload["document"],
-                               taken=self._taken_ids(), router=ModelRouter(author))
+                               taken=self._taken_ids(), router=self._router(author))
             self._store_item(payload["submission"], item)
         return self._usage(author), getattr(author, "label", "")
 
@@ -453,7 +476,59 @@ class Service:
                        result.triage if result.card is not None else job["payload"]["triage"], result.reason,
                        status, result.card.id if result.card else None, item["id"])
         if result.card is not None:
-            self._add_card(result.card, triage=result.triage, reason=result.reason, tags=item["tags"])
+            card = result.card
+            if item["tags"]:
+                from redflag_sim.intake.author import routing_tags, with_routing
+                from redflag_sim.intake.routing import Routing
+                from redflag_sim.playbooks import compose
+
+                routing = Routing.from_dict(json.loads(item["tags"]))
+                card = with_routing(card, routing, compose(routing_tags(routing)))
+            self._add_card(card, triage=result.triage, reason=result.reason, tags=item["tags"])
+        return self._usage(author), getattr(author, "label", "")
+
+    # ------------------------------------------------------------------ re-routing (R55)
+    def reroute(self, session: Session, card_id: str, meaning: str) -> int:
+        """The user changed what the red flag means: route it again (a job, since it calls a model)."""
+        self._require(session)
+        self._refuse_while_running(card_id)
+        if self.card_state(card_id) == "excluded":
+            raise NotAllowed("This red flag was excluded.")
+        meaning = (meaning or "").strip()
+        if not meaning or len(meaning) > 2000:
+            raise AppError("Describe the red flag in a sentence or two.")
+        return jobs.submit(self.store, "reroute", card_id=card_id, payload={"meaning": meaning})
+
+    def unanswered_questions(self, card_id: str) -> list[str]:
+        """Keys of playbook questions added by the last re-route and not answered yet."""
+        return list((self.card_tags(card_id) or {}).get("unanswered") or [])
+
+    def run_reroute_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
+        from redflag_sim.intake.author import routing_tags, with_routing
+        from redflag_sim.intake.extract import Statement
+        from redflag_sim.intake.routing import Routing
+        from redflag_sim.playbooks import compose
+
+        card_id, meaning = job["card_id"], job["payload"]["meaning"]
+        card = self.card(card_id)
+        old = self.card_tags(card_id)
+        old_routing = Routing.from_dict(old) if old else None
+        old_keys = {q.key for q in compose(routing_tags(old_routing)).questions}
+        author = self._author()
+        jobs.progress(self.store, job["id"], "Reading the new meaning")
+        routing = self._router(author).route(Statement(card_id, meaning, card.source.citation), card.source.document,
+                                             self.paths.runs / f"reroute_{job['id']}")
+        playbooks = compose(routing_tags(routing))
+        keys_now = [q.key for q in playbooks.questions]
+        still_open = [k for k in (old or {}).get("unanswered") or [] if k in keys_now]
+        unanswered = list(dict.fromkeys(still_open + [k for k in keys_now if k not in old_keys]))
+        record = routing.to_dict() | {"unanswered": unanswered}
+        self.store.run("UPDATE cards SET tags = ? WHERE id = ?", json.dumps(record), card_id)
+        edited = with_routing(card, routing, playbooks)
+        if (edited.tags, edited.playbooks, edited.timeframe) != (card.tags, card.playbooks, card.timeframe):
+            self._save_edit(card_id, replace(edited, version=card.version + 1), {"rerouted": True})
+        self._audit(card_id, "rerouted", self.card(card_id).version,
+                    {"meaning": meaning, "tags": record, "playbooks": playbooks.versions})
         return self._usage(author), getattr(author, "label", "")
 
     # ------------------------------------------------------------------ stage A
@@ -804,7 +879,8 @@ class Service:
     def settings_view(self) -> dict[str, Any]:
         """What the Settings page shows. Keys appear only as "set" / "not set"."""
         return {
-            "keys": {p: ("set" if is_set else "not set") for p, is_set in keys.key_status().items()},
+            "keys": {p: ("set" if is_set else "not set") for p, is_set in keys.key_status().items()
+                     if p not in keys.INTERNAL},
             "model": self.model(),
             "backend": self.store.setting("backend") or "deepagents",
             "prices": self.store.setting("prices", {}),

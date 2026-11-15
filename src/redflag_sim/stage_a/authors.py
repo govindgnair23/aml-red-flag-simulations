@@ -8,6 +8,7 @@ Isolation is enforced by what each author receives and can reach:
 - The example author gets the card and the world API reference.
 - The detector author gets the card plus the names, expected outcomes and target
   conditions of failed examples, never their contents.
+- Each gets only its own role's playbook guidance for the card's tags (``playbooks``).
 
 Code runs only through our sandbox, via the tools in ``tools``.
 """
@@ -21,6 +22,7 @@ from pathlib import Path
 from langchain_core.language_models import BaseChatModel
 
 from redflag_sim.cards import Card, dump_card_text
+from redflag_sim.playbooks import compose, with_guidance
 from redflag_sim.stage_a.backends import AuthorBackend, as_backend
 from redflag_sim.stage_a.examples import (
     ExampleRun,
@@ -83,7 +85,7 @@ def example_author_message(card: Card, feedback: list[str] | None = None) -> str
             "Your previous examples had these problems. Fix them:\n"
             + "\n".join(f"- {item}" for item in feedback)
         )
-    return "\n\n".join(parts)
+    return with_guidance("\n\n".join(parts), compose(card.tags).example_author_guidance())
 
 
 def run_examples(workspace: Path) -> dict[str, ExampleRun]:
@@ -158,7 +160,7 @@ def detector_author_message(
         parts.append("Problems with your last attempt:\n" + "\n".join(f"- {n}" for n in notes))
     if not failures and not notes:
         parts.append("Write the detector.")
-    return "\n\n".join(parts)
+    return with_guidance("\n\n".join(parts), compose(card.tags).detector_author_guidance())
 
 
 def find_detector(workspace: Path) -> Path:
