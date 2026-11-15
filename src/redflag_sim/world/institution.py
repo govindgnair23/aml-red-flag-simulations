@@ -232,6 +232,8 @@ def _teller(raw: Any) -> tuple[frozenset[int], int, int]:
         if name not in DAY_NAMES:
             raise ProfileError(f"teller_hours.days has an unknown day {name!r} (use {', '.join(DAY_NAMES)})")
         days.add(DAY_NAMES.index(name))
+    if not days:
+        raise ProfileError("teller_hours.days must name at least one day")
     open_, close = raw.get("open", 8), raw.get("close", 18)
     for key, value in (("open", open_), ("close", close)):
         if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 24:

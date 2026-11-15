@@ -54,6 +54,9 @@ class RuleContext:
     #: Normal-model contexts cover a whole month and are filtered to the model's
     #: range afterwards, so the account-open check is applied after filtering.
     check_open_date: bool = True
+    #: Normal-model postings the institution profile forbids are dropped by
+    #: ``generate_postings`` instead of raising; intervention postings always raise.
+    enforce_institution: bool = True
 
     def draw(self, name: str, dist: Distribution) -> Any:
         """A draw scoped to this period: ``<scope>/<name>``."""
@@ -74,8 +77,9 @@ class RuleContext:
         return [self.start + timedelta(days=i) for i in range((self.end - self.start).days + 1)]
 
     def business_days(self) -> list[date]:
-        """Days in the period when branches are open (Monday–Saturday)."""
-        return [d for d in self.days() if d.weekday() != 6]
+        """Days in the period when tellers work (the institution's teller days; default Mon–Sat)."""
+        teller_days = self.world.institution.teller_days
+        return [d for d in self.days() if d.weekday() in teller_days]
 
     def pick(self, name: str, options: list[Any]) -> Any:
         """Pick one option by a uniform draw, so the draw survives a change in options."""
@@ -88,6 +92,19 @@ class RuleContext:
         """A time of day in [start_hour, end_hour), to the minute."""
         minute = int(self.draw(name, Uniform(start_hour * 60, end_hour * 60)))
         return datetime.combine(day, time(minute // 60, minute % 60))
+
+    def teller_time(self, name: str, day: date, start_hour: int, end_hour: int) -> datetime:
+        """Like ``time_on``, kept inside the institution's teller hours.
+
+        The window is narrowed to the teller hours (default 08:00–18:00), so the default
+        profile draws exactly what ``time_on`` would; if the two don't overlap, the teller
+        hours are used.
+        """
+        profile = self.world.institution
+        lo, hi = max(start_hour, profile.teller_open), min(end_hour, profile.teller_close)
+        if lo >= hi:
+            lo, hi = profile.teller_open, profile.teller_close
+        return self.time_on(name, day, lo, hi)
 
     def post(
         self,
@@ -103,7 +120,7 @@ class RuleContext:
         return self.world.make_posting(
             account, direction, code, amount, ts,
             key=f"{self.scope}/{name}", evidence=self.evidence,
-            check_open_date=self.check_open_date, **details,
+            check_open_date=self.check_open_date, enforce_institution=self.enforce_institution, **details,
         )
 
 
@@ -201,11 +218,14 @@ class OccasionalCash:
     def propose(self, ctx: RuleContext) -> list[Transaction]:
         if ctx.draw("happens", Uniform(0, 1)) >= self.probability:
             return []
-        day = ctx.pick("day", ctx.business_days())
+        days = ctx.business_days()
+        if not days:
+            return []
+        day = ctx.pick("day", days)
         return [
             ctx.post(
                 "deposit", ctx.account, "credit", "CASH_DEPOSIT",
-                ctx.draw("amount", self.amount), ctx.time_on("time", day, 9, 17),
+                ctx.draw("amount", self.amount), ctx.teller_time("time", day, 9, 17),
             )
         ]
 
@@ -256,6 +276,8 @@ class CashDeposits:
 
     def propose(self, ctx: RuleContext) -> list[Transaction]:
         days = ctx.business_days()
+        if not days:
+            raise WorldInvariantError(f"{self.name}: no teller days between {ctx.start} and {ctx.end}")
         branches = None
         if self.branch_states is not None:
             branches = [b.branch_id for b in ctx.world.branches if b.state in self.branch_states]
@@ -271,7 +293,7 @@ class CashDeposits:
                 ctx.post(
                     f"dep{i}", account, "credit", "CASH_DEPOSIT",
                     ctx.draw(f"dep{i}/amount", self.amount),
-                    ctx.time_on(f"dep{i}/time", ctx.pick(f"dep{i}/day", days), 9, 17),
+                    ctx.teller_time(f"dep{i}/time", ctx.pick(f"dep{i}/day", days), 9, 17),
                     branch_id=ctx.pick(f"dep{i}/branch", branches) if branches else None,
                 )
             )
@@ -292,6 +314,9 @@ class Payments:
         spec = CODES[self.code]
         at_branch = spec.channel in BRANCH_CHANNELS
         days = ctx.business_days() if at_branch else ctx.days()
+        if not days:
+            return []
+        when = ctx.teller_time if at_branch else ctx.time_on
         postings = []
         for i in range(self.count):
             details: dict[str, Any] = {}
@@ -304,7 +329,7 @@ class Payments:
                 ctx.post(
                     f"p{i}", ctx.account, spec.direction, self.code,
                     ctx.draw(f"p{i}/amount", self.amount),
-                    ctx.time_on(f"p{i}/time", ctx.pick(f"p{i}/day", days), 9, 17),
+                    when(f"p{i}/time", ctx.pick(f"p{i}/day", days), 9, 17),
                     **details,
                 )
             )
