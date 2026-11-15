@@ -98,8 +98,17 @@ def _number_or_text(raw: str) -> Any:
 
 
 def _params_snapshot(card: Card) -> dict[str, Any]:
-    """What the examples were written for: parameter values and confirmed scopes."""
-    out: dict[str, Any] = {ref: card.param(ref).value for ref in card.param_refs()}
+    """What the examples were written for: parameter values, precision and margins, and confirmed scopes.
+
+    Precision and margin are included because the example author writes near-misses outside
+    an approximate threshold's margin: a firm → approximate change needs new examples.
+    """
+    out: dict[str, Any] = {}
+    for ref in card.param_refs():
+        p = card.param(ref)
+        out[ref] = p.value
+        if p.precision is not None:
+            out[f"precision:{ref}"] = [p.precision, p.effective_margin]
     for c in card.conditions:
         if c.scope is not None:
             out[f"scope:{c.id}"] = c.scope.to_dict()

@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from functools import cache
@@ -110,9 +111,24 @@ def to_routing(response: Any) -> Routing:
         if not isinstance(answer, dict):
             raise JevError(f"malformed response: no answer for {_question_id(tag)}")
         probs[tag] = _probability(answer.get("noul"), _question_id(tag))
+    # The two answers must agree; otherwise the model router decides (FallbackRouter).
+    if probs[primary] < SECONDARY_MIN:
+        raise JevError("inconsistent response: the primary type's own probability is too low")
+    if any(p > probs[primary] + SECONDARY_MIN for t, p in probs.items() if t != primary):
+        raise JevError("inconsistent response: another type is clearly more likely than the primary")
     rest = sorted((Tag(t, p) for t, p in probs.items() if t != primary and p >= SECONDARY_MIN),
                   key=lambda t: -t.probability)
     return Routing([Tag(primary, probs[primary]), *rest], "", LABEL, model=str(response.get("model", "")))
+
+
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: it would forward the Authorization header to another URL."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+_NO_REDIRECTS = urllib.request.build_opener(_RefuseRedirects)
 
 
 class Transport(Protocol):
@@ -127,12 +143,14 @@ class HttpTransport:
     timeout: float = TIMEOUT_S
 
     def post(self, payload: dict[str, Any], api_key: str) -> dict[str, Any]:
+        if urllib.parse.urlsplit(self.url).scheme != "https":
+            raise JevError("the routing service URL must use https")
         request = urllib.request.Request(
             self.url, data=json.dumps(payload).encode("utf-8"), method="POST",
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with _NO_REDIRECTS.open(request, timeout=self.timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             raise JevError(f"the service answered HTTP {exc.code}") from None

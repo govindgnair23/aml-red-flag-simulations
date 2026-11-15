@@ -189,3 +189,9 @@ def test_drafting_stamps_tags_and_sends_card_author_fragments(fixture_root: Path
     assert item.card.playbooks == {"1A": version(fixture_root / "1A"), "2A": version(fixture_root / "2A")}
     assert item.card.timeframe == (Phase("window", 4), Phase("baseline", 12))
     assert _markers(model.seen_text()) == {"MARK-1A-card_author", "MARK-2A-card_author"}
+
+
+def test_hidden_files_do_not_change_the_version(fixture_root: Path) -> None:
+    before = version(fixture_root / "2A")
+    (fixture_root / "2A" / ".DS_Store").write_bytes(b"\x00\x01finder")
+    assert version(fixture_root / "2A") == before
