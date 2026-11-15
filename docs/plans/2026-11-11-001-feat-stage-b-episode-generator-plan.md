@@ -573,6 +573,24 @@ All 12 of the advisor's findings on the two plans were judged material; the Stag
 
 From finding 12, the model compatibility proposer, re-planning, `report.html` and scenario mapping are cut from v1, and `stage_b/background.py` owns the provider protocol.
 
+## Review changes (2026-11-15, Fable Advisor, merged branches)
+
+The advisor reviewed Units 1–4 after the approval refinements (R62–R66) and type coverage Phase 1 had merged. Fixed on `fix/review-merged-branches`:
+
+1. Stage B now measures through `Card.measure_for` (condition scope) everywhere: episode checks, acceptance and the feasibility probe. A scoped ratio is now checked in the clean window, not exempt.
+2. A verdict inside a margin (`"either"`) is a generator problem in card language, and `run_episode` reports it as not OK. The allocator draws over `usable_range`, which excludes the margin bands, and the probe rejects any draw inside a margin.
+3. Implied co-occurrence. A hit that cites only the slot's evidence is never off-target and never repair feedback. Another card that fires that way is masked from the first attempt. The probe runs the other approved detectors on the built positive and prefers settings that imply nothing; otherwise it records an `implied_co_occurrence` relaxation.
+4. The generator gets its playbook fragments.
+5. The clean window covers all of the evidence customer's accounts, and when extra rows are cited, the cited-row measures must match the slot.
+6. An amount setting allows ±10% (`slot_mismatches`).
+7. Detector errors are reported as `detector_errors` and count towards needs review.
+
+Still open:
+
+- **Unit 7, live (needs approval):** regenerate the repo cards' positive examples under the current contract before using them as Stage B fixtures. The committed funnel positive ignores `outflow_ratio`: asked for 0.82, it builds 0.9.
+- **Unit 8:** connect the re-route's unanswered playbook questions to `_refuse_unanswered` and `approval_blockers`. This is harmless while 1A has no questions.
+- **Unit 6:** the pipeline should pass `detectors=` to `PositiveProbe` and add `(slot, flag)` pairs from `detector_errors` to `cards_needing_review`.
+
 ## Sources and references
 
 - **Origin document:** [docs/brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md](../brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md)
