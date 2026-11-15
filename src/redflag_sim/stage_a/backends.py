@@ -58,8 +58,18 @@ CODEX_PROFILE = "redflag_author"
 TOOL_DESCRIPTIONS = {
     "run_example": "run_example(name): run examples/<name>.py (e.g. name=\"positive\") and report errors or its declared outcome",
     "check_detector": "check_detector(): run detector.sql on a sample of ordinary bank activity",
+    "run_episode": (
+        "run_episode(): build episode.py in the sandbox and check it against slot.json and the cards "
+        "(world invariants, flag tags, settings, the card's conditions, history, arrangement and timing)"
+    ),
 }
-TOOL_COMMANDS = {"run_example": "run-example <name>", "check_detector": "check-detector"}
+TOOL_COMMANDS = {"run_example": "run-example <name>", "check_detector": "check-detector", "run_episode": "run-episode"}
+#: The module whose CLI runs each tool (Codex runs tools as shell commands).
+TOOL_MODULES = {
+    "run_example": "redflag_sim.stage_a.tools",
+    "check_detector": "redflag_sim.stage_a.tools",
+    "run_episode": "redflag_sim.stage_b.tools",
+}
 
 
 class BackendError(RuntimeError):
@@ -126,7 +136,6 @@ class CodexBackend:
         return [arg for setting in settings for arg in ("-c", setting)]
 
     def tools_section(self, tools: Sequence[str]) -> str:
-        command = f"{sys.executable} -m redflag_sim.stage_a.tools"
         lines = [
             "## Your workspace and tools",
             "",
@@ -137,7 +146,10 @@ class CodexBackend:
         ]
         if tools:
             lines += ["Run code only with these commands, from the workspace root:", ""]
-            lines += [f"- `{command} {TOOL_COMMANDS[t]}`: {TOOL_DESCRIPTIONS[t]}" for t in tools]
+            lines += [
+                f"- `{sys.executable} -m {TOOL_MODULES[t]} {TOOL_COMMANDS[t]}`: {TOOL_DESCRIPTIONS[t]}"
+                for t in tools
+            ]
         else:
             lines.append("Do not run any commands.")
         return "\n".join(lines)
@@ -192,7 +204,18 @@ class DeepAgentsBackend:
             """Run detector.sql on a sample of ordinary bank activity."""
             return check_detector_report(workspace)
 
-        available = {"run_example": run_example_tool, "check_detector": check_detector_tool}
+        @tool("run_episode")
+        def run_episode_tool() -> str:
+            """Build episode.py in the sandbox and check it against slot.json and the cards (never runs a detector)."""
+            from redflag_sim.stage_b.tools import run_episode_report
+
+            return run_episode_report(workspace)
+
+        available = {
+            "run_example": run_example_tool,
+            "check_detector": check_detector_tool,
+            "run_episode": run_episode_tool,
+        }
         return [available[t] for t in tools]
 
     def tools_section(self, tools: Sequence[str]) -> str:

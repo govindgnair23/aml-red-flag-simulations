@@ -1,0 +1,151 @@
+"""Feasibility probe: check each slot's settings on the card's own frozen positive example.
+
+Settings are stratified per dimension independently, so a combination can be
+impossible (funnel ``n_states = 5`` with ``n_deposits = 4``). Before a slot is issued,
+each flag's vector is built with the card's positive example (``build(settings)`` in
+the sandbox), measured, compared with what was asked (``settings_mismatches``) and
+judged by the card's oracle. No model and no detector is involved.
+
+On failure the vector is resampled inside its strata, up to ``bound`` times; then each
+dimension's full range is tried (an ``infeasible_stratum`` relaxation); then the
+example's own defaults (``{}``, an ``infeasible_settings`` relaxation). If even the
+defaults fail, the card's positive is broken and ``FeasibilityError`` is raised.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from redflag_sim.cards import Card
+from redflag_sim.stage_a.examples import settings_mismatches
+from redflag_sim.stage_a.oracle import expected_verdict
+from redflag_sim.stage_b.allocate import FlagProfile, resample_settings, strata
+from redflag_sim.stage_b.episode import run_build
+from redflag_sim.stage_b.spec import Allocation, Relaxation, RunSpec, SlotFlag
+from redflag_sim.world.measure import realized_settings
+
+#: Resamples per slot flag inside its strata, and again over the full ranges.
+DEFAULT_BOUND = 5
+
+
+class FeasibilityError(RuntimeError):
+    """A card's positive example cannot be built even with its own defaults."""
+
+
+@dataclass(frozen=True)
+class ProbeOutcome:
+    ok: bool
+    problems: tuple[str, ...] = ()
+
+
+Probe = Callable[[str, dict[str, Any]], ProbeOutcome]
+
+
+def _key(flag_id: str, settings: Mapping[str, Any]) -> str:
+    return json.dumps([flag_id, settings], sort_keys=True)
+
+
+class PositiveProbe:
+    """Builds the card's positive example with a settings vector and judges the result."""
+
+    def __init__(self, cards: Mapping[str, Card], positives: Mapping[str, Path], work_dir: Path) -> None:
+        self.cards = dict(cards)
+        self.positives = dict(positives)
+        self.work_dir = work_dir
+        self._cache: dict[str, ProbeOutcome] = {}
+
+    def __call__(self, flag_id: str, settings: dict[str, Any]) -> ProbeOutcome:
+        key = _key(flag_id, settings)
+        if key in self._cache:
+            return self._cache[key]
+        card = self.cards[flag_id]
+        run = run_build(self.positives[flag_id], self.work_dir / f"{flag_id}_{len(self._cache)}",
+                        settings=settings)
+        if not run.ok or run.world_dir is None:
+            outcome = ProbeOutcome(False, (f"the positive example failed to build: {run.error}",))
+        else:
+            realized = realized_settings(
+                ((d.name, d.measure) for d in card.variation_dimensions if d.measure), run.world_dir
+            )
+            problems = settings_mismatches(card, settings, realized)
+            if settings and not run.meta.get("accepts_settings"):
+                problems.insert(0, "the positive example does not take settings")
+            verdict = expected_verdict(card, realized)
+            if verdict.expected != "fire":
+                failing = ", ".join(verdict.failing) or ", ".join(verdict.undefined) or "undecided"
+                problems.append(f"the card's conditions do not all hold ({failing})")
+            outcome = ProbeOutcome(not problems, tuple(problems))
+        self._cache[key] = outcome
+        return outcome
+
+
+def flag_profile(card: Card, positive: Path, work_dir: Path) -> FlagProfile:
+    """The card's intervention shape (name, replaced rule), read from its positive's built world."""
+    run = run_build(positive, work_dir / f"{card.id}_profile")
+    if not run.ok:
+        raise FeasibilityError(f"{card.id}: the positive example failed to build: {run.error}")
+    return FlagProfile(card, tuple((iv["name"], iv["replace"]) for iv in run.interventions))
+
+
+def _full_strata(card: Card) -> dict[str, list[Any]]:
+    return {d.name: list(strata(d, 1)[0]) for d in card.variation_dimensions}
+
+
+def probe_flag(
+    spec: RunSpec, card: Card, flag: SlotFlag, slot_index: int, probe: Probe, bound: int = DEFAULT_BOUND
+) -> tuple[SlotFlag, list[Relaxation]]:
+    """A feasible version of ``flag`` and any relaxation it needed."""
+    if probe(flag.flag_id, flag.settings).ok:
+        return flag, []
+    for attempt in range(1, bound + 1):
+        settings = resample_settings(spec, card, flag, slot_index, attempt)
+        if probe(flag.flag_id, settings).ok:
+            return replace(flag, settings=settings), []
+    relaxations = [Relaxation(
+        "infeasible_stratum",
+        f"{flag.flag_id} in slot {slot_index}: no feasible settings in its strata after {bound} resample(s); "
+        "used the full ranges",
+        flag.flag_id, slot_index,
+    )]
+    for attempt in range(1, bound + 1):
+        settings = resample_settings(spec, card, flag, slot_index, attempt, relaxed=True)
+        if probe(flag.flag_id, settings).ok:
+            return replace(flag, settings=settings, strata=_full_strata(card)), relaxations
+    outcome = probe(flag.flag_id, {})
+    if not outcome.ok:
+        raise FeasibilityError(
+            f"{flag.flag_id}: the card's positive example fails even with its own defaults: "
+            + "; ".join(outcome.problems)
+        )
+    relaxations.append(Relaxation(
+        "infeasible_settings",
+        f"{flag.flag_id} in slot {slot_index}: no feasible settings in the full ranges; the slot uses the "
+        "example's own defaults",
+        flag.flag_id, slot_index,
+    ))
+    return replace(flag, settings={}, strata={}), relaxations
+
+
+def probe_allocation(
+    spec: RunSpec,
+    profiles: Mapping[str, FlagProfile],
+    allocation: Allocation,
+    probe: Probe,
+    *,
+    bound: int = DEFAULT_BOUND,
+) -> Allocation:
+    """The allocation with every slot flag's settings made feasible (relaxations appended)."""
+    slots = []
+    relaxations = list(allocation.relaxations)
+    for slot in allocation.slots:
+        flags = []
+        for flag in slot.flags:
+            fixed, relaxed = probe_flag(spec, profiles[flag.flag_id].card, flag, slot.index, probe, bound)
+            flags.append(fixed)
+            relaxations.extend(relaxed)
+        slots.append(replace(slot, flags=tuple(flags)))
+    return Allocation(tuple(slots), tuple(relaxations))

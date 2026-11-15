@@ -160,11 +160,15 @@ def evidence_tag(evidence: bool | str | None) -> str | None:
 class World:
     """An in-memory bank: customers, accounts and an append-only ledger."""
 
-    def __init__(self, seed: int) -> None:
+    def __init__(self, seed: int, branch_seed: int | None = None) -> None:
+        """``branch_seed`` draws the branch IDs from a seed of their own, so every world of a
+        Stage B run shares one branch table (default: the world seed, as before)."""
         self.seed = seed
+        self.branch_seed = branch_seed
         self.draws = Draws(seed)
+        branch_draws = self.draws if branch_seed is None else Draws(branch_seed)
         self.branches: list[Branch] = [
-            Branch(self.draws.token(f"branch/{city}/{state}/id", 6), city, state)
+            Branch(branch_draws.token(f"branch/{city}/{state}/id", 6), city, state)
             for city, state in BRANCH_LOCATIONS
         ]
         self._branches_by_id = {b.branch_id: b for b in self.branches}

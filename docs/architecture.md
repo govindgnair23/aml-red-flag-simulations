@@ -46,18 +46,24 @@ STAGE A: once per red flag (offline, approved by a person)
     → Detector author (LLM, sandbox): detect() from the card only; iterates until the examples pass
     → Person approves detector → card + detector frozen and versioned in cards/
 
-STAGE B: per run
-  {approved cards, institution profile, N episodes, targeted flags}
-    → Compatibility (LLM / typed decision): coherent pairs/triples + probability
-    → Coverage allocator (deterministic): flags, combinations, variation settings → N episode slots
-    → Generator agent: one episode script per slot (customers + normal-model rules, then red-flag interventions)
-    → World core: runs the script, enforces invariants, exports CSV + evidence tags
-    → Run ALL approved detectors on each episode
-         intended flags fired on the tagged evidence? unintended flags silent?
-         no → specific failure back to generator (bounded repair)
-    → Export: observable CSVs + answer key
-    → Scorer (later): TMS alerts or investigator output vs answer key
+STAGE B: per run (redflag_sim.stage_b; Plan 2026-11-11-001, Units 1–4 built)
+  {approved cards (list_approved_cards), N episodes, targeted flags, run period, seed}
+    → Coverage allocator (deterministic): flags k times, compatible multi-flag slots with an
+      arrangement (same_customer | linked) and timing (sequential | concurrent), stratified
+      settings, dates → N slots; relaxations named
+    → Feasibility probe: each slot flag's settings built with the card's positive example
+      (sandbox) + settings_mismatches + oracle; resample, relax, report (no model calls)
+    → Generator agent, per slot, ≤ 3 attempts: writes episode.py; its run_episode tool builds,
+      checks invariants and measures each flag (oracle, clean window, history, arrangement,
+      timing); it never runs a detector
+    → After each turn: ALL approved detectors once, six-part acceptance rule
+         accepted | repairable (card-language feedback into the next attempt) |
+         masked (unremovable co-occurrence) | quarantined (disagreement twice) | failed
+    → Combine + final check, bundle, answer key (Units 5–6, planned)
+    → Scorer (Unit 7, planned): TMS alerts or investigator output vs answer key
 ```
+
+The model-written compatibility proposer is deferred: with few approved cards the allocator pairs every combination that passes `check_conflicts`.
 
 ## Components
 
@@ -175,7 +181,7 @@ The exact columns are fixed by Plan 001 (`redflag_sim.world.export.COLUMNS`; a t
 
 ### World core API and invariants (`redflag_sim.world`)
 
-- `World(seed)`; `add_customer(occupation=, onboarded=, type=, name=, country=, expected_monthly_volume=, segment=)`; `open_account(customer, opened=, opening_balance=, product=, branch_id=, allow_overdraft=)`; `post(account, direction, code, amount, ts, key=, counterparty_*=, branch_id=, memo=, evidence=)`; `transfer(src, dst, amount, ts, ...)`; `build()`; `balance(account)`; `draw(name, dist)`.
+- `World(seed, branch_seed=None)` (`branch_seed` draws branch IDs from a seed of their own, so every world in a Stage B run shares one branch table); `add_customer(occupation=, onboarded=, type=, name=, country=, expected_monthly_volume=, segment=)`; `open_account(customer, opened=, opening_balance=, product=, branch_id=, allow_overdraft=)`; `post(account, direction, code, amount, ts, key=, counterparty_*=, branch_id=, memo=, evidence=)`; `transfer(src, dst, amount, ts, ...)`; `build()`; `balance(account)`; `draw(name, dist)`.
 - Postings are validated when made (known code, direction matches code, amount > 0 after rounding, not before the account opened, teller cash only Mon–Sat 08:00–18:00 at a known branch) and applied in `(ts, key)` order on `build()`, where running balances must stay ≥ 0 unless the account opted into overdraft.
 - Amounts are `Decimal`, rounded half up to cents (9999.995 → 10000.00).
 - The opening balance is the account's starting balance, not a transaction row.
@@ -230,6 +236,34 @@ export(world, out_dir)   # redflag_sim.world.export
   - Choose with `REDFLAG_SIM_BACKEND=deepagents|codex` or `redflag-sim stage-a --backend`.
 - **Failure feedback** to the detector author is the example name, expected vs actual outcome, the condition the near-miss targets and an error message if there was one. It never includes example contents.
 - `review.md` lists the conditions, a pass/fail table, each near-miss's transaction diff against the positive (which should be confined to the intervention window), the detector source and the attempt history.
+
+## Stage B implementation (`redflag_sim.stage_b`)
+
+Units 1–4 of Plan 2026-11-11-001 are built: planning, the episode contract, acceptance and the generator loop. Combining episodes, the bundle, scoring and the app pages (Units 5–8) are not built yet.
+
+- **Run spec and slots (`spec`).** `RunSpec(run_id, flag_ids, n_episodes, period_start, period_end, seed, k=None, max_flags=2, min_multi=2, background_size=20, history_months=6)`; `k` defaults to `max(1, floor(N·max_flags/targets))`, capped at 3. A `Slot` has its `SlotFlag`s (flag id, settings, window, strata), `arrangement` (`single | same_customer | linked`), `timing` (`single | sequential | concurrent`), `history_start`, `period_end`, `seed` (per slot, `derive_effective_seed`), `branch_seed` (one per run) and `min_gap_days`. `Allocation` holds the slots and the named `Relaxation`s (`left_out`, `under_placed`, `multi_flag`, `infeasible_stratum`, `infeasible_settings`). All round-trip through JSON.
+- **Allocator (`allocate.allocate`, pure).** A `FlagProfile` is a card plus its positive example's `(intervention name, replaced rule)` pairs (`feasibility.flag_profile` reads them from the built world). Flags are placed round by round, preferring empty slots; a flag joins a slot only if some arrangement and timing passes `check_conflicts` on interventions shaped like the profiles. Then single slots get a second flag until `min_multi` are multi-flag. Multi-flag slots alternate `same_customer`/`linked` and, where allowed, `concurrent`/`sequential`. `concurrent` needs `check_conflicts` to pass on overlapping windows and the cards' measured codes to be disjoint (a measure without a code filter reads every code), so structuring plus funnel is always sequential. Sequential windows are separated by at least the longer card's window (its `days` thresholds summed: funnel 30 + 7). Each flag window is long enough for any setting in range, plus 2 days. Settings are drawn per flag and dimension from as many strata as the flag has placements. Windows are spread across the period, each after `history_months` of history.
+- **Feasibility probe (`feasibility`).** `PositiveProbe` builds the card's positive with a settings vector in the sandbox, then applies `settings_mismatches` and `expected_verdict`. `probe_allocation` resamples a failing vector in its strata (`bound`, default 5), then over the full ranges (an `infeasible_stratum` relaxation), then falls back to the example's defaults `{}` (`infeasible_settings`). If even the defaults fail, it raises `FeasibilityError`.
+- **Episode script contract (`episode`).** Like a parameterized positive: `SEED` (the slot seed), `BRANCH_SEED`, `build(settings=None) -> World` with `World(seed=SEED, branch_seed=BRANCH_SEED)`, and one or more `intervene(..., evidence="<flag id>", settings=...)`. The slot's dates and settings are written into the script. `run_build` runs it under `sandbox.run_script` with `_episode_driver.py`, whose run root holds only the script and the driver; the meta records the seeds and each intervention's name, replaced rule, tag, owner and window.
+- **`run_episode` (`episode.check_episode`).** It reads only the exported CSVs plus the build meta. Per flag, it measures the rows tagged with that flag's id and checks: missing or extra tags; requested vs realized settings; the *clean window* (`count`, `amount` and `span_days` measures with a code filter are re-measured over every row on the evidence accounts inside the flag's window and must match; the funnel `debit_credit_ratio` is recorded both ways and never failed); the oracle, phrased as condition text, with an undefined verdict asking for "an unambiguous setting"; and the window. Per episode, it checks the seeds, history (every customer's activity starts by `history_start` plus 31 days, none before it and none after `period_end`), arrangement (`same_customer`: one customer; `linked`: several customers in one component of the transfer graph) and timing (`sequential`: no overlap and the gap holds; `concurrent`: windows overlap). It never runs a detector.
+- **Tools (`stage_b.tools`).** The generator workspace holds `slot.json`, `cards/<flag>.yaml`, `feedback.md` and `episode.py`. `run_episode` is a LangChain tool on Deep Agents, and `python -m redflag_sim.stage_b.tools run-episode` on Codex (`backends.TOOL_MODULES`). Tests plant a sentinel `detector.sql` and verify on both paths that the script cannot open it under Seatbelt and that it never reaches the tool's output.
+- **Acceptance (`accept.accept_episode`).** It runs every approved detector (`ApprovedDetector`, from `list_approved_cards`) once on an `observable/`-only copy, and applies the six-part rule per targeted flag:
+  1. tags complete;
+  2. settings match;
+  3. settings clean;
+  4. the oracle says fire on the tagged rows *and* on the intended detector's cited rows;
+  5. the hits cite every tagged transaction, with at most `OVERCITATION_SHARE` (0.5) × tagged extra;
+  6. no other detector fires.
+
+  Hits that touch none of a flag's tagged rows are *off-target* (e.g. history). Outcomes:
+  - `accepted`, with `Label`s that carry Jaccard(tagged, cited);
+  - `repairable`;
+  - `masked`: on the last attempt, the targets pass but another detector still fires; that flag is an unverified co-occurrence, not a label;
+  - `quarantined`: the oracle says fire, the intended detector is silent and no off-target hit explains it, for the second time (the first time is repairable, with neutral feedback listing the card's conditions);
+  - `failed`.
+
+  `cards_needing_review` flags a card quarantined in 2+ slots. Feedback comes from a fixed vocabulary plus card text; `record` holds the internal detail.
+- **Generator (`generator.generate_episode`).** At most 3 attempts per slot, each one agent turn (`prompts/generator.md` plus the world API) through the Stage A author backends. Before each attempt, stray files are removed (only `slot.json`, the slot's cards, `episode.py` and `feedback.md` stay). After the turn, the script is copied to `run_dir` (outside the workspace) and built and accepted there, so detectors run once per attempt, never per tool call. The acceptance feedback goes into the next attempt's message and `feedback.md`. An attempt with no `episode.py` fails without any detector run. The result is a `SlotOutcome`: accepted, masked, quarantined or failed, with the attempt history and the accepted script.
 
 ## Local app (R27, R30, R34, R35)
 
@@ -292,14 +326,14 @@ After each run, symlinks the script created anywhere in its root are deleted and
 
 - The detector author sees the card only, never generated episodes.
 - The example author sees the card only, never the detector code.
-- The generator sees cards and detector *results* (which flag fired or didn't, which condition failed), never detector code.
+- The generator sees cards and detector *results*, never detector code. Results reach it only after its turn ends, once per attempt, as fixed-vocabulary feedback in card language (no detector text, file names or hashes). Its own tool, `run_episode`, never runs a detector, and its workspace holds no detector file.
 - Each role gets only its own playbook fragments; detector fragments are general to the type and never carry example or generator hints.
 - Only red flag statements and citations are sent to the opt-in routing service; never card contents, profile values or answers.
 - Evidence tags exist only in the answer key, never in the observable CSVs.
 
 ## Reproducibility
 
-- An episode is its saved script plus a seed derived from `seeding.derive_effective_seed`. Rerunning the script yields identical CSVs.
+- An episode is its saved script plus a seed derived from `seeding.derive_effective_seed`. Rerunning the script yields identical CSVs. A Stage B run is reproduced by script + seed + package version + profile-set hash (recorded in the run manifest, Unit 6).
 - Named draws make results stable under edits: changing one intervention changes only the transactions it governs.
 - Cards and detectors are versioned, and the answer key records which versions validated each episode.
 

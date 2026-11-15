@@ -230,7 +230,7 @@ The bundle layout:
 
 ## Implementation units
 
-- [ ] **Unit 1: Run spec, allocator and feasibility probe**
+- [x] **Unit 1: Run spec, allocator and feasibility probe**
 
 **Goal:** Turn a run request into N reproducible, feasible slots with dates.
 
@@ -270,7 +270,7 @@ The bundle layout:
 
 **Verification:** A constraint matrix passes, and the probe rejects planted infeasible vectors without model calls.
 
-- [ ] **Unit 2: Episode script contract and the `run_episode` tool (no detectors)**
+- [x] **Unit 2: Episode script contract and the `run_episode` tool (no detectors)**
 
 **Goal:** A sandboxed build-and-measure tool that never touches detectors.
 
@@ -321,7 +321,7 @@ The bundle layout:
 
 **Verification:** Fixture episodes measure correctly, and the isolation tests pass under `REDFLAG_SIM_SANDBOX=seatbelt` and `guard`.
 
-- [ ] **Unit 3: Acceptance checker**
+- [x] **Unit 3: Acceptance checker**
 
 **Goal:** Classify an episode as accepted, repairable, masked or quarantined, using the six-part rule.
 
@@ -359,7 +359,7 @@ The bundle layout:
 
 **Verification:** Every branch is covered, and the mutation tests fail as intended.
 
-- [ ] **Unit 4: Generator agent and repair loop**
+- [x] **Unit 4: Generator agent and repair loop**
 
 **Goal:** Turn a slot into an accepted episode, a masked acceptance or a recorded failure, in at most 3 attempts.
 
@@ -390,7 +390,7 @@ The bundle layout:
   - the number of detector runs equals the number of attempts, not the number of tool calls
 - Stray files are cleared.
 
-**Verification:** The offline tests pass. One opt-in live two-flag episode is accepted.
+**Verification:** The offline tests pass. One opt-in live two-flag episode is accepted. *(2026-11-12: the offline tests pass; the opt-in live episode has not been run yet.)*
 
 - [ ] **Unit 5: Background provider, combine and final check**
 

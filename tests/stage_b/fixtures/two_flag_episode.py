@@ -1,0 +1,95 @@
+"""Fixture episode: structuring, then a funnel account, on one customer (sequential).
+
+Tests flip the knobs below (by text replacement) to plant one violation at a time.
+"""
+
+from datetime import date, datetime, time, timedelta
+
+from redflag_sim.world import Fixed, Uniform, World
+from redflag_sim.world.rules import CashDeposits, Payments
+
+SEED = 1111
+BRANCH_SEED = 2222
+
+# Knobs.
+EXTRA_CASH = False          # an untagged cash deposit inside the structuring window
+SPLIT_CUSTOMER = False      # structuring on a second customer
+LINK_TRANSFER = False       # a transfer from the second customer to the first
+STRUCT_TAG = "rf_cash_structuring"
+FUNNEL_START = date(2025, 2, 24)
+FUNNEL_REPLACE = "cash_deposits"
+HISTORY_START = "2024-07-01"
+
+STRUCT_WINDOW = (date(2025, 1, 6), date(2025, 1, 12))
+STRUCT = {"n_deposits": 4, "window_days": 4, "deposit_amount": 9000, "n_accounts": 2, "n_branches": 2}
+FUNNEL = {"n_deposits": 5, "n_states": 2, "deposit_amount": 4000, "window_days": 10,
+          "outflow_channel": "WIRE_OUT", "outflow_ratio": 0.9, "outflow_delay_days": 2}
+
+
+class Structuring:
+    name = "split_cash"
+
+    def propose(self, ctx):
+        branches = ctx.world.branches_in("NY")
+        out = []
+        for i in range(STRUCT["n_deposits"]):
+            day = ctx.start + timedelta(days=i)
+            out.append(ctx.post(f"dep{i}", ctx.accounts[i % 2], "credit", "CASH_DEPOSIT",
+                                STRUCT["deposit_amount"], datetime.combine(day, time(11, 0)),
+                                branch_id=branches[i % 2].branch_id))
+        return out
+
+
+class Funnel:
+    name = "out_of_area_cash"
+
+    def propose(self, ctx):
+        states = ("TX", "CA")
+        out = []
+        last = ctx.start
+        for i, offset in enumerate((0, 2, 4, 7, 9)):
+            day = ctx.start + timedelta(days=offset)
+            last = day
+            branch = ctx.world.branches_in(states[i % 2])[0]
+            out.append(ctx.post(f"dep{i}", ctx.account, "credit", "CASH_DEPOSIT", FUNNEL["deposit_amount"],
+                                datetime.combine(day, time(10, 0)), branch_id=branch.branch_id))
+        total = FUNNEL["deposit_amount"] * FUNNEL["n_deposits"] * FUNNEL["outflow_ratio"]
+        out.append(ctx.post("wire", ctx.account, "debit", "WIRE_OUT", total,
+                            datetime.combine(last + timedelta(days=2), time(12, 0)),
+                            counterparty_name="Harbor Property Services", counterparty_country="US"))
+        return out
+
+
+RULES = (
+    Payments(name="salary", code="PAYROLL", count=2, amount=Fixed(3000)),
+    Payments(name="rent", code="BILL_PAY", count=1, amount=Fixed(1600)),
+    Payments(name="card_spend", code="CARD_PURCHASE", count=12, amount=Fixed(40)),
+    CashDeposits(count=1, amount=Uniform(100, 200), branch_states=("NY",), name="cash_deposits"),
+)
+
+
+def _customer(world, occupation):
+    customer = world.add_customer(occupation=occupation, onboarded="2023-01-09", expected_monthly_volume=6000)
+    home = world.branches_in("NY")[0].branch_id
+    for opened in ("2023-01-10", "2023-02-14"):
+        world.open_account(customer, opened=opened, opening_balance=30000, branch_id=home)
+    world.apply_normal_model(customer, start=HISTORY_START, end="2025-06-30", rules=RULES)
+    return customer
+
+
+def build(settings=None):
+    world = World(seed=SEED, branch_seed=BRANCH_SEED)
+    main = _customer(world, "restaurant manager")
+    struct_owner = _customer(world, "nurse") if SPLIT_CUSTOMER else main
+    world.intervene(struct_owner, window=STRUCT_WINDOW, rule=Structuring(), replace="cash_deposits",
+                    evidence=STRUCT_TAG, name="split_cash", settings=STRUCT)
+    if EXTRA_CASH:
+        world.post(world.accounts_of(main)[0], "credit", "CASH_DEPOSIT", 500,
+                   "2025-01-10 15:00:00", branch_id=world.branches_in("NY")[0].branch_id)
+    if LINK_TRANSFER:
+        world.transfer(world.accounts_of(struct_owner)[0], world.accounts_of(main)[0], 2500,
+                       "2025-01-20 09:30:00")
+    funnel_end = FUNNEL_START + timedelta(days=38)
+    world.intervene(main, window=(FUNNEL_START, funnel_end), rule=Funnel(), replace=FUNNEL_REPLACE,
+                    evidence="rf_funnel_account", name="out_of_area_cash", settings=FUNNEL)
+    return world
