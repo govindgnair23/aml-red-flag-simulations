@@ -221,3 +221,14 @@ def test_report_text_is_generator_facing(tmp_path, cards):
     text = report.format()
     assert "rf_cash_structuring" in text and "n_deposits" in text
     assert "detector" not in text.lower()
+
+
+def test_mechanical_times_are_reported_in_generator_language(tmp_path, cards):
+    report = _run(tmp_path, cards, FIXED_CLOCK="True")
+    assert report.built, report.error
+    problems = [p for p in report.problems if "times look computed" in p]
+    assert len(problems) == 1
+    assert problems[0].startswith("Flag rf_cash_structuring: CASH_DEPOSIT")
+    assert "same time of day (11:00)" in problems[0]
+    assert "detector" not in problems[0].lower()
+    assert not report.ok

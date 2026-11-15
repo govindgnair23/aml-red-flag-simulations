@@ -23,6 +23,7 @@ OUTFLOW_SHARE = None        # build the wire at this share instead of the settin
 TAGGED_BILL_PAY = False     # a tagged bill payment in the funnel (outside c4's scope)
 EXTRA_ATM = False           # an untagged ATM withdrawal inside the funnel window
 OTHER_ACCOUNT_CASH = False  # an untagged cash deposit on the customer's other account in the funnel window
+FIXED_CLOCK = False         # every structuring deposit at 11:00 (a mechanical-times tell)
 
 STRUCT_WINDOW = (date(2025, 1, 6), date(2025, 1, 12))
 STRUCT = {"n_deposits": 4, "window_days": 4, "deposit_amount": 9000, "n_accounts": 2, "n_branches": 2}
@@ -38,9 +39,9 @@ class Structuring:
         out = []
         for i in range(STRUCT["n_deposits"]):
             day = ctx.start + timedelta(days=i)
+            when = datetime.combine(day, time(11, 0)) if FIXED_CLOCK else ctx.time_on(f"dep{i}/time", day, 9, 17)
             out.append(ctx.post(f"dep{i}", ctx.accounts[i % 2], "credit", "CASH_DEPOSIT",
-                                STRUCT["deposit_amount"], datetime.combine(day, time(11, 0)),
-                                branch_id=branches[i % 2].branch_id))
+                                STRUCT["deposit_amount"], when, branch_id=branches[i % 2].branch_id))
         return out
 
 
@@ -56,7 +57,7 @@ class Funnel:
             last = day
             branch = ctx.world.branches_in(states[i % 2])[0]
             out.append(ctx.post(f"dep{i}", ctx.account, "credit", "CASH_DEPOSIT", FUNNEL["deposit_amount"],
-                                datetime.combine(day, time(10, 0)), branch_id=branch.branch_id))
+                                ctx.time_on(f"dep{i}/time", day, 9, 12), branch_id=branch.branch_id))
         share = FUNNEL["outflow_ratio"] if OUTFLOW_SHARE is None else OUTFLOW_SHARE
         total = FUNNEL["deposit_amount"] * FUNNEL["n_deposits"] * share
         out.append(ctx.post("wire", ctx.account, "debit", "WIRE_OUT", total,

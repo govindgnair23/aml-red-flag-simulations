@@ -17,7 +17,7 @@ PARTIAL_TAG = False    # also tag an ordinary card purchase in the window
 HISTORY_BURST = False  # an untagged structuring burst in the prior history
 FUNNEL_NOISE = False   # an untagged funnel-account pattern in the prior history
 BIG_AFTER = False      # an untagged $10,500 cash deposit the day after the window
-DEPOSITS = [(0, "11:00"), (1, "11:00"), (2, "11:00"), (3, "11:00")]  # (day offset, time)
+DEPOSITS = [(0, "10:12"), (1, "14:47"), (2, "11:05"), (3, "15:31")]  # (day offset, time)
 
 WINDOW = (date(2025, 3, 3), date(2025, 3, 9))
 SETTINGS = {"n_deposits": 4, "window_days": 4, "deposit_amount": 9000, "n_accounts": 2, "n_branches": 2}

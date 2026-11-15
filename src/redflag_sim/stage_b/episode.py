@@ -22,7 +22,7 @@ import shutil
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -33,6 +33,7 @@ from redflag_sim.stage_a.examples import settings_mismatches
 from redflag_sim.stage_a.oracle import expected_verdict
 from redflag_sim.stage_b.spec import Slot, SlotFlag
 from redflag_sim.world.measure import branch_states, measure, measure_rows, read_csv
+from redflag_sim.world.realism import mechanical_times
 
 _DRIVER = Path(__file__).with_name("_episode_driver.py")
 BUILD_TIMEOUT = 120.0
@@ -304,6 +305,8 @@ def check_flag(
             f"Flag {fid}: {len(outside)} tagged transaction(s) fall outside its window "
             f"{flag.window_start}..{flag.window_end}"
         )
+    problems += [f"Flag {fid}: {p}" for p in
+                 mechanical_times((r["code"], datetime.fromisoformat(r["ts"])) for r in tagged)]
     days = sorted(_day(r) for r in tagged)
     return FlagReport(
         flag_id=fid,

@@ -41,4 +41,5 @@ CASH_DEPOSIT credit CASH · CASH_WITHDRAWAL debit CASH · ATM_WITHDRAWAL debit A
 - No posting before the account opened; accounts not opened before the customer was onboarded.
 - Teller cash (CASH channel) only Monday–Saturday 08:00–18:00, at a known branch (defaults to the account's home branch). Other channels take no `branch_id`.
 - Running balances, applied in timestamp order, never go below 0 unless the account has `allow_overdraft=True`. Money must arrive before it leaves.
+- ATM withdrawals (`ATM_WITHDRAWAL`) on one account add up to at most $1,000 per calendar day. Move larger sums over more days or through another channel.
 - Evidence tags and flag ids must never appear in names or memos.
