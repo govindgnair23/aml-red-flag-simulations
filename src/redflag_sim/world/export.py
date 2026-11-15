@@ -5,6 +5,7 @@ Layout::
     <out_dir>/observable/{customers,accounts,transactions,branches}.csv   # shareable
     <out_dir>/answer/evidence.csv                                         # never shared
     <out_dir>/answer/settings.json     intervention name -> declared settings (never shared)
+    <out_dir>/answer/institution.json  the institution profile the world was built under
 
 Nothing about evidence, roles or internal draw keys reaches ``observable/``.
 """
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from redflag_sim.world.core import World, WorldInvariantError
+from redflag_sim.world.institution import Profile
 
 COLUMNS: dict[str, tuple[str, ...]] = {
     "customers": (
@@ -118,4 +120,16 @@ def export(world: World, out_dir: Path | str) -> ExportPaths:
     settings_path = answer_dir / "settings.json"
     settings = {iv.name: iv.settings for iv in world.interventions}
     settings_path.write_text(json.dumps(settings, indent=2, sort_keys=True), encoding="utf-8")
+    write_institution_record(world.institution, answer_dir)
     return ExportPaths(observable_dir=observable_dir, evidence=evidence_path, settings=settings_path)
+
+
+def write_institution_record(profile: Profile, answer_dir: Path) -> Path:
+    """``answer/institution.json``: version, hash and full content of the profile (R77).
+
+    Inside the sandbox this file is the script's word; the parent rewrites it after its re-check.
+    """
+    path = Path(answer_dir) / "institution.json"
+    record = {"version": profile.version, "sha256": profile.sha256(), "profile": profile.to_dict()}
+    path.write_text(json.dumps(record, indent=2, sort_keys=True), encoding="utf-8")
+    return path
