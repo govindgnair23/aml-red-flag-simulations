@@ -17,6 +17,10 @@ st.write(
     "detector, then tests the detector on dozens of variations around every number in the sentence and on "
     "ordinary bank activity. **What happens next:** you review a few examples and answer any edge questions."
 )
+if not service().institution_confirmed():
+    st.warning("Set up the institution first: checks start once you have confirmed its settings.")
+    st.page_link("pages/institution.py", label="Set up your institution", icon="🏦")
+    st.stop()
 card_id = card_picker()
 if card_id is None or wrong_step(card_id, ("meaning_approved", "needs_attention")):
     st.stop()

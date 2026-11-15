@@ -26,7 +26,15 @@ st.markdown(
     "6. **Approve**."
 )
 
+if not service().institution_confirmed():
+    st.warning(
+        "**Step 1: set up your institution.** Say which transaction types you offer, your limits and teller "
+        "hours, so the test data stays believable for you. Checks start once you have done this."
+    )
+    st.page_link("pages/institution.py", label="Set up your institution", icon="🏦")
+
 cards = service().cards()
+unrunnable = service().unrunnable_cards()
 st.subheader("Your red flags")
 if not cards:
     st.info("No red flags yet. Start with **Add red flags**.")
@@ -34,6 +42,11 @@ for c in cards:
     cols = st.columns([3, 3, 2])
     cols[0].markdown(f"**{c['id']}** (version {c['version']})")
     cols[1].write(STATE_WORDS.get(c["state"], c["state"]) + (" (a check is running)" if c["job"] else ""))
+    if c["id"] in unrunnable:
+        cols[1].caption("Can't run at this institution: " + " ".join(unrunnable[c["id"]]))
+    advice = service().recheck_advised(c["id"]) if c["state"] == "approved" else None
+    if advice:
+        cols[1].caption(advice)
     target = next_page(c["id"], c["state"])
     if target and cols[2].button(f"Next: {target[1]}", key=f"next_{c['id']}"):
         st.session_state["card_id"] = c["id"]
