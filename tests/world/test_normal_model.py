@@ -238,3 +238,16 @@ def test_intervention_breach_is_not_dropped() -> None:
                     rule=Payments(name="cash_out", code="ATM_WITHDRAWAL", count=3, amount=Fixed(500)))
     with pytest.raises(WorldInvariantError, match="institution profile: "):
         world.build()
+
+
+SWITCHABLE = [c for c in CODES if c not in ("PAYROLL", "BILL_PAY", "CARD_PURCHASE", "ACH_CREDIT", "ACH_DEBIT")]
+
+
+@pytest.mark.parametrize("off", [(c,) for c in SWITCHABLE if not c.startswith("INTERNAL")]
+                         + [("INTERNAL_TRANSFER_IN", "INTERNAL_TRANSFER_OUT"), tuple(SWITCHABLE)])
+def test_background_worlds_build_with_any_type_switched_off(tmp_path, off) -> None:
+    from redflag_sim.stage_a.tools import BACKGROUND_SEEDS, background_worlds
+
+    profile = _profile(offered=[c for c in CODES if c not in off])
+    for observable in background_worlds(tmp_path, seeds=BACKGROUND_SEEDS, institution=profile):
+        assert not set(off) & {line.split(",")[6] for line in (observable / "transactions.csv").read_text().splitlines()[1:]}

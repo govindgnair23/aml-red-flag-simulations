@@ -46,7 +46,12 @@ from redflag_sim.stage_a.backends import (
 )
 from redflag_sim.stage_a.questions import EdgeQuestion
 from redflag_sim.stage_a.scenarios import Scenario
-from redflag_sim.world.institution import Profile, load_profile, save_profile
+from redflag_sim.world.institution import (
+    Profile,
+    ProfileError,
+    load_profile,
+    save_profile,
+)
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_TEXT_CHARS = 200_000
@@ -906,15 +911,35 @@ class Service:
     def save_institution(self, session: Session, profile: Profile) -> int:
         """Save a changed profile as the next version (R78). Returns the new version."""
         self._require(session)
-        if self.store.one("SELECT id FROM jobs WHERE state IN ('queued', 'running') LIMIT 1"):
-            raise NotAllowed("A check is running; wait for the running check to finish, then save.")
+        self._refuse_institution_change()
         old = self.institution() if self.paths.institution.is_file() else None
         if old is not None and old.sha256() == profile.sha256():
             raise NotAllowed("Nothing to save: nothing changed.")
-        version = (old.version if old is not None else 0) + 1
+        return self._write_institution(profile, old, "institution_saved")
+
+    def reset_institution(self, session: Session) -> int:
+        """Replace the saved profile (even an unreadable one) with the defaults, as the next version."""
+        self._require(session)
+        self._refuse_institution_change()
+        try:
+            old = self.institution() if self.paths.institution.is_file() else None
+        except ProfileError:
+            old = None
+        return self._write_institution(Profile.default(), old, "institution_reset")
+
+    def _refuse_institution_change(self) -> None:
+        if self.store.one("SELECT id FROM jobs WHERE state IN ('queued', 'running') LIMIT 1"):
+            raise NotAllowed("A check is running; wait for the running check to finish, then save.")
+
+    def _write_institution(self, profile: Profile, old: Profile | None, event: str) -> int:
+        """Save ``profile`` as the next version. Versions never repeat (R77, R78): the counter in the
+        store survives a missing or unreadable file."""
+        last = max(self.store.setting("institution_version", 0), old.version if old is not None else 0)
+        version = last + 1
         new = profile.with_version(version)
         save_profile(new, self.paths.institution)
-        self._audit("institution", "institution_saved", version, {
+        self.store.set_setting("institution_version", version)
+        self._audit("institution", event, version, {
             "old": old.to_dict() if old is not None else None,
             "new": new.to_dict(),
             "saved_by": getpass.getuser(),

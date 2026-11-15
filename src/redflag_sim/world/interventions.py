@@ -136,16 +136,47 @@ def _within_profile(world: World, background: list[Transaction], fixed: list[Tra
         key = (txn.account_id, txn.ts.date(), txn.code)
         used[key] = used.get(key, Decimal(0)) + txn.amount
     kept = []
+    lost_income: set[str] = set()
     for txn in sorted(background, key=lambda t: (t.ts, t.key)):
         ctype = owner_type[txn.account_id]
-        if posting_problem(profile, txn.code, txn.amount, txn.ts, ctype,
-                           branch_channel=txn.channel in BRANCH_CHANNELS):
-            continue
         cap = profile.limit(txn.code, ctype).daily
         key = (txn.account_id, txn.ts.date(), txn.code)
         total = used.get(key, Decimal(0)) + txn.amount
-        if cap is not None and total > cap:
+        if posting_problem(profile, txn.code, txn.amount, txn.ts, ctype,
+                           branch_channel=txn.channel in BRANCH_CHANNELS) or (cap is not None and total > cap):
+            if txn.direction == "credit":
+                lost_income.add(txn.account_id)
             continue
         used[key] = total
+        kept.append(txn)
+    if lost_income:
+        kept = _yield_to_balance(world, kept, fixed, lost_income)
+    return kept
+
+
+def _yield_to_balance(
+    world: World, background: list[Transaction], fixed: list[Transaction], accounts: set[str]
+) -> list[Transaction]:
+    """On accounts whose background income the profile removed, drop background debits that
+    would overdraw them (e.g. no teller cash: a business's supplier wires shrink), so a profile
+    never turns everyday activity into an overdraft the script author didn't write.
+
+    Only runs when the profile dropped a credit, so the default profile's worlds are unchanged.
+    """
+    by_id = {a.account_id: a for a in world.accounts}
+    balance = {a: by_id[a].opening_balance for a in accounts}
+    is_background = {id(t) for t in background}
+    kept = []
+    for txn in sorted([*background, *fixed], key=lambda t: (t.ts, t.key)):
+        mine = txn.account_id in accounts
+        if id(txn) not in is_background:
+            if mine:
+                balance[txn.account_id] += txn.amount if txn.direction == "credit" else -txn.amount
+            continue
+        if mine and txn.direction == "debit" and not by_id[txn.account_id].allow_overdraft \
+                and balance[txn.account_id] - txn.amount < 0:
+            continue
+        if mine:
+            balance[txn.account_id] += txn.amount if txn.direction == "credit" else -txn.amount
         kept.append(txn)
     return kept

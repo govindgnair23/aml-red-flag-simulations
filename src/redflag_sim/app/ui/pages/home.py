@@ -4,6 +4,7 @@ from redflag_sim.app.ui.common import (
     STATE_WORDS,
     act,
     example_cards_dir,
+    institution_problem,
     next_page,
     require_session,
     service,
@@ -26,6 +27,8 @@ st.markdown(
     "6. **Approve**."
 )
 
+if institution_problem():
+    st.stop()
 if not service().institution_confirmed():
     st.warning(
         "**Step 1: set up your institution.** Say which transaction types you offer, your limits and teller "

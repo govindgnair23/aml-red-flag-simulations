@@ -210,3 +210,27 @@ def test_codex_tools_get_the_active_profile_inside_the_workspace(fake_codex, tmp
     copy = Path(call["institution_env"])
     assert copy.parent == workspace.resolve()
     assert load_profile(copy) == Profile.from_dict(data)
+
+
+def test_codex_detector_author_gets_no_profile_copy(fake_codex, tmp_path: Path, monkeypatch) -> None:
+    """The detector author must never see the institution profile (R76), on Codex too."""
+    from redflag_sim.institution_runtime import INSTITUTION_ENV
+    from redflag_sim.stage_a.tools import ensure_background
+    from redflag_sim.world.institution import Profile, save_profile
+
+    outside = tmp_path / "home" / "institution.yaml"
+    save_profile(Profile.default(), outside)
+    monkeypatch.setenv(INSTITUTION_ENV, str(outside))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "detector.sql").write_text("SELECT 1 WHERE FALSE")
+    ensure_background(workspace)  # the parent builds the background before the author runs
+    set_plan, read_log = fake_codex
+    set_plan([[{"tool": ["check-detector"]}, {"reply": "ok"}]])
+
+    make_backend().run(system_prompt="S", message="T", workspace=workspace, tools=["check_detector"])
+
+    (call,) = read_log()
+    assert call["institution_env"] is None
+    assert not list(workspace.glob("*institution*"))
+    assert "institution" not in call["tool_output"][0].lower()

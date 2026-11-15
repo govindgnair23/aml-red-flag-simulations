@@ -186,3 +186,26 @@ def test_recheck_is_advised_when_a_new_profile_makes_skipped_variants_buildable(
     service.store.run("UPDATE stage_a SET summary = ? WHERE card_id = ?", __import__("json").dumps(summary), CARD)
     assert "Run the check again" in service.recheck_advised(CARD)
     assert service.card_state(CARD) == "approved"
+
+
+def test_reset_saves_the_defaults_as_the_next_version_and_audits(fresh):
+    from redflag_sim.app import jobs
+    from redflag_sim.app.service import NotAllowed
+
+    service, session = fresh
+    service.save_institution(session, _p2p(3000))
+    service.save_institution(session, _p2p(4000))
+    service.paths.institution.write_text("offered: [broken\n")
+    assert service.reset_institution(session) == 3
+    assert service.institution() == Profile.default().with_version(3)
+    assert [r["event"] for r in service.audit("institution")][-1] == "institution_reset"
+    jobs.submit(service.store, "diagnostic_sleep", payload={"seconds": 0})
+    with pytest.raises(NotAllowed):
+        service.reset_institution(session)
+
+
+def test_versions_never_repeat_even_if_the_file_goes_missing(fresh):
+    service, session = fresh
+    service.save_institution(session, _p2p(3000))
+    service.paths.institution.unlink()
+    assert service.save_institution(session, _p2p(4000)) == 2

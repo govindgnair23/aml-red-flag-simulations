@@ -467,3 +467,13 @@ def test_meaning_warns_when_a_range_runs_past_a_limit(ui) -> None:
     text = _text(at)
     assert "Episodes at this institution will avoid those amounts" in text
     assert "narrow" not in text.lower()
+
+
+@pytest.mark.parametrize("page", ["home", "meaning"])
+def test_a_corrupt_profile_points_to_the_institution_page(ui, page) -> None:
+    service, _ = ui
+    service.paths.institution.parent.mkdir(parents=True, exist_ok=True)
+    service.paths.institution.write_text("limits: {ATM_WITHDRAWAL: {trust: {daily: 5}}}\n")
+    at = _app(page, card="rf_funnel_account")
+    assert "can't be read" in _text(at)
+    assert any("institution" in link.label.lower() for link in at.get("page_link"))

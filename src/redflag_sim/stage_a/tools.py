@@ -109,10 +109,16 @@ def background_worlds(
     return dirs
 
 
-def ensure_background(workspace: Path) -> Path:
-    """The workspace's cached background world, rebuilt when the institution profile changed."""
-    profile = active_profile()
+def ensure_background(workspace: Path, *, rebuild_if_stale: bool = True) -> Path:
+    """The workspace's cached background world, rebuilt when the institution profile changed.
+
+    The parent calls it before the detector author runs. The author's own tool passes
+    ``rebuild_if_stale=False`` and uses that cache as it is, so it never needs the profile.
+    """
     root = workspace / BACKGROUND_DIR
+    if not rebuild_if_stale and (root / "observable").is_dir():
+        return root / "observable"
+    profile = active_profile()
     observable = root / "observable"
     marker = root / ".institution.sha256"
     stale = not marker.is_file() or marker.read_text(encoding="utf-8") != profile.sha256()
@@ -132,7 +138,7 @@ def check_detector_report(workspace: Path) -> str:
     try:
         card = load_card(workspace / "card.yaml")
         result = run_detector(
-            detector, ensure_background(workspace), flag_id=card.id, scratch_dir=workspace / ".scratch"
+            detector, ensure_background(workspace, rebuild_if_stale=False), flag_id=card.id, scratch_dir=workspace / ".scratch"
         )
     except Exception as exc:  # noqa: BLE001 -- report to the author instead of aborting its run
         return f"ERROR: {type(exc).__name__}: {exc}"

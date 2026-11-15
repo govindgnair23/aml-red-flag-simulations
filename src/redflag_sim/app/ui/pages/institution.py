@@ -26,8 +26,7 @@ try:
     current = service().institution()
 except ProfileError as exc:
     st.error(f"The saved institution settings can't be read: {exc}. Fix the file or start again from the defaults.")
-    if st.button("Start again from the defaults"):
-        service().paths.institution.unlink(missing_ok=True)
+    if st.button("Start again from the defaults") and act(service().reset_institution, session):
         st.rerun()
     st.stop()
 
