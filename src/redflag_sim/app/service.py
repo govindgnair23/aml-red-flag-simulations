@@ -35,6 +35,8 @@ from redflag_sim.cards import (
     set_status,
     unanswered,
 )
+from redflag_sim.institution_cards import unrunnable
+from redflag_sim.institution_runtime import active_profile
 from redflag_sim.stage_a import questions as q
 from redflag_sim.stage_a.backends import (
     AuthorBackend,
@@ -884,6 +886,20 @@ class Service:
             audit=self.audit(card_id),
         )
 
+    # ------------------------------------------------------------------ institution
+    def unrunnable_cards(self) -> dict[str, list[str]]:
+        """Approved cards this institution can't run, with plain reasons (R80)."""
+        institution = active_profile(self.paths)
+        out = {}
+        for row in self.store.all("SELECT id FROM cards WHERE state = 'approved' ORDER BY id"):
+            try:
+                reasons = unrunnable(self.card(row["id"]), institution)
+            except (CardError, OSError):
+                continue
+            if reasons:
+                out[row["id"]] = reasons
+        return out
+
     # ------------------------------------------------------------------ settings
     def settings_view(self) -> dict[str, Any]:
         """What the Settings page shows. Keys appear only as "set" / "not set"."""
@@ -933,17 +949,22 @@ def list_approved_cards(paths: AppPaths | None = None) -> list[ApprovedCard]:
     """Approved cards whose files still match what was approved (the run guard used by Stage B).
 
     A card is returned only if its state is approved, its ``card.yaml`` version is the
-    approved version and the SHA-256 of ``detector.sql`` matches the hash recorded at approval.
+    approved version, the SHA-256 of ``detector.sql`` matches the hash recorded at approval,
+    and the institution profile offers the types its conditions count (R80).
     """
     paths = paths or AppPaths.default()
     store = Store(paths.db)
+    institution = active_profile(paths)
     out = []
     for row in store.all("SELECT * FROM cards WHERE state = 'approved' ORDER BY id"):
         card_dir = paths.card_dir(row["id"])
         detector = card_dir / "detector.sql"
         try:
-            version = load_card(card_dir).version
+            card = load_card(card_dir)
         except (CardError, OSError):
+            continue
+        version = card.version
+        if unrunnable(card, institution):  # R80: Stage B leaves it out; the card stays approved
             continue
         if version != row["approved_version"] or not detector.is_file():
             continue

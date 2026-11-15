@@ -158,7 +158,7 @@ def probe_flag(
     feasible one does, the first is kept with an ``implied_co_occurrence`` relaxation.
     """
     fallback: tuple[dict[str, Any], tuple[str, ...]] | None = None
-    candidates = [flag.settings] + [resample_settings(spec, card, flag, slot_index, a) for a in range(1, bound + 1)]
+    candidates = [flag.settings] + [resample_settings(spec, card, flag, slot_index, a, institution=institution) for a in range(1, bound + 1)]
     for settings in candidates:
         outcome = probe(flag.flag_id, settings)
         if outcome.ok and not outcome.implies:
@@ -180,7 +180,7 @@ def probe_flag(
         flag.flag_id, slot_index,
     )]
     for attempt in range(1, bound + 1):
-        settings = resample_settings(spec, card, flag, slot_index, attempt, relaxed=True)
+        settings = resample_settings(spec, card, flag, slot_index, attempt, relaxed=True, institution=institution)
         if probe(flag.flag_id, settings).ok:
             return replace(flag, settings=settings, strata=_full_strata(card)), relaxations
     outcome = probe(flag.flag_id, {})

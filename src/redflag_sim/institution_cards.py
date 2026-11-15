@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Any
 
 from redflag_sim.cards import Card
+from redflag_sim.cards.scope import CODE_WORDS
 from redflag_sim.world.codes import CODES
 from redflag_sim.world.institution import CUSTOMER_TYPES, PLAIN_NAMES, Profile, dollars
 from redflag_sim.world.money import to_cents
@@ -87,3 +88,55 @@ def variant_forbidden(card: Card, profile: Profile, settings: Mapping[str, Any])
                     f"{PLAIN_NAMES[code]} ({code}) for every customer type")
     return None
 
+
+def _condition_codes(card: Card, condition_id: str) -> set[str]:
+    """The codes a condition can count: its scope's codes, else its linked dimensions' measures."""
+    scope = card.scope_of(condition_id)
+    if scope is not None and scope.codes:
+        return set(scope.codes)
+    codes: set[str] = set()
+    for d in card.variation_dimensions:
+        if not d.measure or not any(ref.partition(".")[0] == condition_id for ref in d.params):
+            continue
+        code, direction = d.measure.get("code"), d.measure.get("direction")
+        if code:
+            codes.add(code)
+        elif direction:
+            codes |= {c for c, spec in CODES.items() if spec.direction == direction}
+    if not codes and scope is not None and scope.direction:
+        codes = {c for c, spec in CODES.items() if spec.direction == scope.direction}
+    return codes
+
+
+def unrunnable(card: Card, profile: Profile) -> list[str]:
+    """Plain reasons the card can't run here: a condition every type of which is switched off (R80)."""
+    reasons = []
+    for i, condition in enumerate(card.conditions, start=1):
+        codes = _condition_codes(card, condition.id)
+        if codes and not codes & profile.offered:
+            kinds = ", ".join(CODE_WORDS[c] for c in CODES if c in codes)
+            reasons.append(f"Condition {i} counts only {kinds}, which this institution doesn't offer.")
+    return reasons
+
+
+def range_conflicts(card: Card, profile: Profile) -> list[str]:
+    """Warnings for amount ranges that run past a limit. Episodes avoid those values; the card is
+    unchanged (the profile never shapes a card, which the detector author sees)."""
+    out = []
+    for d in card.variation_dimensions:
+        code = (d.measure or {}).get("code")
+        if d.range is None or (d.measure or {}).get("stat") != "amount" or code not in profile.offered:
+            continue
+        top = to_cents(d.range[1])
+        name = CODE_WORDS[code]
+        per_txn = [profile.limit(code, t).per_transaction for t in CUSTOMER_TYPES]
+        daily = [profile.limit(code, t).daily for t in CUSTOMER_TYPES]
+        capped_txn = [c for c in per_txn if c is not None and top > c]
+        if capped_txn:
+            out.append(f"{d.name} goes up to {dollars(top)}, over the {dollars(min(capped_txn))} per transaction "
+                       f"limit on {name}. Episodes at this institution will avoid those amounts.")
+        elif all(c is not None and top > c for c in daily):
+            cap = min(c for c in daily if c is not None)
+            out.append(f"{d.name} goes up to {dollars(top)}, over the {dollars(cap)} a day per account limit on "
+                       f"{name} for every customer type. Episodes at this institution will avoid those amounts.")
+    return out

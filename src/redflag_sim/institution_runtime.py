@@ -13,6 +13,7 @@ import os
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from redflag_sim.world.codes import BRANCH_CHANNELS, CODES
 from redflag_sim.world.export import write_institution_record
@@ -26,16 +27,19 @@ from redflag_sim.world.institution import (
     posting_problem,
 )
 
+if TYPE_CHECKING:
+    from redflag_sim.app.store import AppPaths
+
 #: Path of the profile YAML to build under (the app worker sets it to a per-job snapshot).
 INSTITUTION_ENV = "REDFLAG_SIM_INSTITUTION"
 #: The file name the drivers read inside the sandbox (``work/inputs/``).
 INPUT_NAME = "institution.json"
 
 
-def active_profile() -> Profile:
+def active_profile(paths: AppPaths | None = None) -> Profile:
     """The profile every build uses: ``REDFLAG_SIM_INSTITUTION`` if set, else the app's saved
-    profile if there is one, else the default. A named or saved file that is missing or
-    malformed raises ``ProfileError`` (builds fail closed rather than falling back)."""
+    profile if there is one (``paths``, default the app home), else the default. A named or
+    saved file that is missing or malformed raises ``ProfileError`` (builds fail closed)."""
     raw = os.environ.get(INSTITUTION_ENV, "").strip()
     if raw:
         path = Path(raw).expanduser()
@@ -44,7 +48,7 @@ def active_profile() -> Profile:
         return load_profile(path)
     from redflag_sim.app.store import AppPaths
 
-    saved = AppPaths.default().institution
+    saved = (paths or AppPaths.default()).institution
     if saved.is_file():
         return load_profile(saved)
     return Profile.default()
