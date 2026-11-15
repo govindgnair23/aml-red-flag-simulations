@@ -216,7 +216,7 @@ class Slot:
 class Relaxation:
     """A constraint the allocator or the feasibility probe could not meet, named for the report."""
 
-    kind: str  # left_out | under_placed | multi_flag | infeasible_stratum | infeasible_settings
+    kind: str  # left_out | under_placed | multi_flag | infeasible_stratum | infeasible_settings | implied_co_occurrence
     detail: str
     flag_id: str | None = None
     slot_index: int | None = None

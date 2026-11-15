@@ -171,6 +171,7 @@ def test_cited_rows_must_satisfy_the_oracle_too(tmp_path, approved):
 
 def test_mutation_dropping_the_cited_rows_oracle_is_caught(tmp_path, approved, monkeypatch):
     monkeypatch.setattr(accept, "cited_verdict", lambda *args, **kwargs: "fire")
+    monkeypatch.setattr(accept, "slot_mismatches", lambda *args, **kwargs: [])  # the drift check also catches it
     lenient = [replace(approved[0], detector=FIXTURES / "structuring_lenient.sql"), approved[1]]
     _, result = _check(tmp_path, lenient, BIG_AFTER=True)
     assert result.status == "accepted"  # what test_cited_rows_must_satisfy_the_oracle_too rejects

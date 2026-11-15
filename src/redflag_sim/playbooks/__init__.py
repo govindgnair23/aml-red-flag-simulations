@@ -58,9 +58,11 @@ class Playbook:
 
 
 def version(directory: Path) -> str:
-    """A content hash over every file in the playbook directory (names and bytes)."""
+    """A content hash over the playbook's own files (names and bytes); hidden files are ignored."""
     digest = hashlib.sha256()
-    for path in sorted(p for p in directory.rglob("*") if p.is_file()):
+    files = (p for p in directory.rglob("*")
+             if p.is_file() and not any(part.startswith(".") for part in p.relative_to(directory).parts))
+    for path in sorted(files):
         digest.update(path.relative_to(directory).as_posix().encode("utf-8") + b"\0")
         digest.update(path.read_bytes() + b"\0")
     return digest.hexdigest()[:16]

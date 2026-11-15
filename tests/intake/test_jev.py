@@ -157,3 +157,35 @@ def test_malformed_answers_raise(response) -> None:
 def test_reasons_never_name_tags_or_the_service() -> None:
     for tag, reason in FIXED_REASONS.items():
         assert tag not in reason.split() and "jev" not in reason.lower() and "type" not in reason.lower(), tag
+
+
+@pytest.mark.parametrize("nouls", [
+    {"1A": 0.05, "3A": 0.9},   # the primary's own yes/no answer says no
+    {"1A": 0.4, "3A": 0.95},   # another type is clearly more likely than the primary
+])
+def test_inconsistent_answers_raise_so_the_model_router_decides(nouls) -> None:
+    with pytest.raises(JevError, match="inconsistent"):
+        to_routing(_answers("1A", 0.8, nouls))
+
+
+def test_consistent_answers_still_map() -> None:
+    routing = to_routing(_answers("1A", 0.8, {"1A": 0.7, "3A": 0.8}))
+    assert routing.primary.code == "1A"
+
+
+def test_plain_http_url_is_refused_before_sending_the_key() -> None:
+    from redflag_sim.intake.jev import HttpTransport
+
+    with pytest.raises(JevError, match="https"):
+        HttpTransport(url="http://example.invalid/route").post({}, "secret-key")
+
+
+def test_redirects_are_refused() -> None:
+    import urllib.error
+    import urllib.request
+
+    from redflag_sim.intake.jev import _RefuseRedirects
+
+    req = urllib.request.Request("https://example.invalid/a", headers={"Authorization": "Bearer k"})
+    with pytest.raises(urllib.error.HTTPError):
+        _RefuseRedirects().redirect_request(req, None, 302, "Found", {}, "https://elsewhere.invalid/")

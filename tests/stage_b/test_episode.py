@@ -88,14 +88,26 @@ def test_untagged_cash_inside_the_structuring_window_is_a_clean_window_mismatch(
     assert not report.ok
 
 
-def test_funnel_all_debits_ratio_records_both_values_without_failing(tmp_path, cards):
+def test_scoped_funnel_ratio_is_measured_on_scoped_debits_and_checked_in_the_window(tmp_path, cards):
     report = _run(tmp_path, cards)
     funnel = report.flag("rf_funnel_account")
-    both = funnel.exempt["outflow_ratio"]
-    assert both["tagged"] == pytest.approx(0.9, abs=0.01)
-    # Ordinary debits and credits in the window move the ratio; it is recorded, never failed.
+    # c4 has a confirmed scope (wires, cash and ATM withdrawals, P2P), so the ratio is no longer exempt.
+    assert "outflow_ratio" not in funnel.exempt
+    assert funnel.realized["outflow_ratio"] == pytest.approx(0.9, abs=0.01)
+    assert "outflow_ratio" in funnel.window
+    if funnel.window["outflow_ratio"] != funnel.realized["outflow_ratio"]:
+        assert any(p.startswith("outflow_ratio:") for p in funnel.clean_mismatches)
+
+
+def test_unscoped_ratio_stays_exempt(tmp_path, cards):
+    funnel_card = cards["rf_funnel_account"]
+    c4 = funnel_card.condition("c4")
+    unscoped = replace(funnel_card, conditions=tuple(
+        replace(c, scope=None) if c.id == "c4" else c for c in funnel_card.conditions))
+    assert c4.scope is not None
+    report = _run(tmp_path, {**cards, "rf_funnel_account": unscoped})
+    both = report.flag("rf_funnel_account").exempt["outflow_ratio"]
     assert both["window"] is not None and both["window"] != both["tagged"]
-    assert not funnel.clean_mismatches
 
 
 def test_missing_and_extra_tags_are_reported(tmp_path, cards):
@@ -169,10 +181,10 @@ def test_wrong_seeds_are_reported(tmp_path, cards):
 
 
 def test_settings_mismatch_and_oracle_failure_are_in_card_language(tmp_path, cards, structuring_card):
-    asked = {**STRUCT, "deposit_amount": 9500}
+    asked = {**STRUCT, "deposit_amount": 10500}
     slot = _slot()
     report = _run(tmp_path, cards, slot=replace(slot, flags=(replace(slot.flags[0], settings=asked), slot.flags[1])))
-    assert any("deposit_amount: asked for 9500, built 9000" in p for p in report.problems)
+    assert any("deposit_amount: asked for amounts around 10500" in p and "built 9000" in p for p in report.problems)
     big = _script(tmp_path).read_text().replace('"deposit_amount": 9000', '"deposit_amount": 10000')
     script = tmp_path / "big.py"
     script.write_text(big)

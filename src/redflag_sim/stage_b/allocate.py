@@ -14,7 +14,9 @@ Steps, in order (relaxations are named, never silent):
    with gaps at least as long as the longer card's window.
 4. **Settings.** Per flag and dimension, the range is split into as many strata as
    the flag has placements; each placement draws from its own stratum (assigned by a
-   seeded permutation, independently per dimension).
+   seeded permutation, independently per dimension). The range first loses each
+   approximate threshold's margin band (``usable_range``): inside it the card doesn't
+   say whether the red flag is present, so it can't be labelled (R64).
 5. **Dates.** Windows are spread across the period, each at least ``history_months``
    after its start, and the slot's history starts ``history_months`` before its first
    window.
@@ -212,8 +214,38 @@ def value_kind(d: VariationDimension) -> str:
     return "decimal"
 
 
-def strata(d: VariationDimension, n: int) -> list[list[Any]]:
-    """``n`` strata covering the dimension: ``[low, high]`` bounds, or lists of allowed values."""
+#: How far a built value may sit from the requested one, by measure stat (as ``settings_mismatches``).
+_MATCH_TOLERANCE = {"outflow_delay_days": 1.0, "debit_credit_ratio": 0.01}
+
+
+def usable_range(card: Card, d: VariationDimension) -> tuple[float, float] | None:
+    """The dimension's range without the margin bands of its approximate thresholds (R64).
+
+    A value is kept clear of ``value ± margin`` by the match tolerance plus one step, so a
+    build that lands within tolerance of the setting is still outside the margin. Only the
+    firing side is kept (``>=``/``>``: above the band, ``<=``/``<``: below it). ``None``
+    when nothing is left; the caller then uses the full range and the feasibility probe
+    rejects the draws that land in a margin.
+    """
+    if d.range is None:
+        return None
+    lo, hi = float(d.range[0]), float(d.range[1])
+    stat = (d.measure or {}).get("stat")
+    step = (1.0 if value_kind(d) == "int" else 0.01) + _MATCH_TOLERANCE.get(stat or "", 0.0)
+    for ref in d.params:
+        p = card.param(ref)
+        margin = p.effective_margin
+        if not margin or not isinstance(p.value, int | float):
+            continue
+        if p.comparison in (">=", ">"):
+            lo = max(lo, float(p.value) + margin + step)
+        elif p.comparison in ("<=", "<"):
+            hi = min(hi, float(p.value) - margin - step)
+    return (lo, hi) if lo <= hi else None
+
+
+def strata(d: VariationDimension, n: int, bounds: tuple[float, float] | None = None) -> list[list[Any]]:
+    """``n`` strata covering the dimension (or ``bounds`` inside it): ``[low, high]`` bounds, or value lists."""
     kind = value_kind(d)
     if kind == "values":
         values = list(d.values or ())
@@ -222,7 +254,7 @@ def strata(d: VariationDimension, n: int) -> list[list[Any]]:
             chunk = values[j * len(values) // n:(j + 1) * len(values) // n]
             out.append(chunk or [values[j % len(values)]])
         return out
-    lo, hi = d.range  # type: ignore[misc]
+    lo, hi = bounds or d.range  # type: ignore[misc]
     if kind == "int":
         lo_i, hi_i = math.ceil(lo), math.floor(hi)
         count = hi_i - lo_i + 1
@@ -260,7 +292,10 @@ def resample_settings(
     rng = _rng(spec, f"resample/{slot_index}/{flag.flag_id}/{attempt}/{int(relaxed)}")
     out = {}
     for d in card.variation_dimensions:
-        stratum = strata(d, 1)[0] if relaxed or d.name not in flag.strata else flag.strata[d.name]
+        if relaxed or d.name not in flag.strata:
+            stratum = strata(d, 1, usable_range(card, d))[0]
+        else:
+            stratum = flag.strata[d.name]
         out[d.name] = draw_value(d, stratum, rng)
     return out
 
@@ -350,7 +385,7 @@ def _settings(
         bounds: dict[int, dict[str, list[Any]]] = {i: {} for i in placements}
         for d in profiles[flag].card.variation_dimensions:
             rng = _rng(spec, f"settings/{flag}/{d.name}")
-            layers = strata(d, len(placements))
+            layers = strata(d, len(placements), usable_range(profiles[flag].card, d))
             order = rng.permutation(len(placements))
             for j, i in enumerate(placements):
                 stratum = layers[int(order[j])]

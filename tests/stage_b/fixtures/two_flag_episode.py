@@ -19,6 +19,10 @@ STRUCT_TAG = "rf_cash_structuring"
 FUNNEL_START = date(2025, 2, 24)
 FUNNEL_REPLACE = "cash_deposits"
 HISTORY_START = "2024-07-01"
+OUTFLOW_SHARE = None        # build the wire at this share instead of the setting's
+TAGGED_BILL_PAY = False     # a tagged bill payment in the funnel (outside c4's scope)
+EXTRA_ATM = False           # an untagged ATM withdrawal inside the funnel window
+OTHER_ACCOUNT_CASH = False  # an untagged cash deposit on the customer's other account in the funnel window
 
 STRUCT_WINDOW = (date(2025, 1, 6), date(2025, 1, 12))
 STRUCT = {"n_deposits": 4, "window_days": 4, "deposit_amount": 9000, "n_accounts": 2, "n_branches": 2}
@@ -53,10 +57,14 @@ class Funnel:
             branch = ctx.world.branches_in(states[i % 2])[0]
             out.append(ctx.post(f"dep{i}", ctx.account, "credit", "CASH_DEPOSIT", FUNNEL["deposit_amount"],
                                 datetime.combine(day, time(10, 0)), branch_id=branch.branch_id))
-        total = FUNNEL["deposit_amount"] * FUNNEL["n_deposits"] * FUNNEL["outflow_ratio"]
+        share = FUNNEL["outflow_ratio"] if OUTFLOW_SHARE is None else OUTFLOW_SHARE
+        total = FUNNEL["deposit_amount"] * FUNNEL["n_deposits"] * share
         out.append(ctx.post("wire", ctx.account, "debit", "WIRE_OUT", total,
                             datetime.combine(last + timedelta(days=2), time(12, 0)),
                             counterparty_name="Harbor Property Services", counterparty_country="US"))
+        if TAGGED_BILL_PAY:
+            out.append(ctx.post("bill", ctx.account, "debit", "BILL_PAY", 1500,
+                                datetime.combine(last + timedelta(days=1), time(9, 0))))
         return out
 
 
@@ -92,4 +100,9 @@ def build(settings=None):
     funnel_end = FUNNEL_START + timedelta(days=38)
     world.intervene(main, window=(FUNNEL_START, funnel_end), rule=Funnel(), replace=FUNNEL_REPLACE,
                     evidence="rf_funnel_account", name="out_of_area_cash", settings=FUNNEL)
+    if EXTRA_ATM:
+        world.post(world.accounts_of(main)[0], "debit", "ATM_WITHDRAWAL", 400, "2025-03-06 18:00:00")
+    if OTHER_ACCOUNT_CASH:
+        world.post(world.accounts_of(main)[1], "credit", "CASH_DEPOSIT", 4000, "2025-03-01 10:30:00",
+                   branch_id=world.branches_in("TX")[0].branch_id)
     return world

@@ -6,6 +6,13 @@ each flag's vector is built with the card's positive example (``build(settings)`
 the sandbox), measured, compared with what was asked (``settings_mismatches``) and
 judged by the card's oracle. No model and no detector is involved.
 
+When the pipeline passes the other approved detectors, each is also run on the built
+positive (the pipeline does this, never the generator). A detector whose hits cite only
+the flag's own evidence means those settings make the slot *imply* another red flag
+(funnel deposits that also look structured): the probe resamples to avoid it, and if no
+vector avoids it the slot keeps an ``implied_co_occurrence`` relaxation; acceptance masks
+that flag rather than asking the generator to repair it.
+
 On failure the vector is resampled inside its strata, up to ``bound`` times; then each
 dimension's full range is tried (an ``infeasible_stratum`` relaxation); then the
 example's own defaults (``{}``, an ``infeasible_settings`` relaxation). If even the
@@ -21,10 +28,14 @@ from pathlib import Path
 from typing import Any
 
 from redflag_sim.cards import Card
-from redflag_sim.stage_a.examples import settings_mismatches
 from redflag_sim.stage_a.oracle import expected_verdict
-from redflag_sim.stage_b.allocate import FlagProfile, resample_settings, strata
-from redflag_sim.stage_b.episode import run_build
+from redflag_sim.stage_b.allocate import (
+    FlagProfile,
+    resample_settings,
+    strata,
+    usable_range,
+)
+from redflag_sim.stage_b.episode import measured, run_build, slot_mismatches
 from redflag_sim.stage_b.spec import Allocation, Relaxation, RunSpec, SlotFlag
 from redflag_sim.world.measure import realized_settings
 
@@ -40,6 +51,8 @@ class FeasibilityError(RuntimeError):
 class ProbeOutcome:
     ok: bool
     problems: tuple[str, ...] = ()
+    #: Other approved cards whose detector fires on this flag's own evidence with these settings.
+    implies: tuple[str, ...] = ()
 
 
 Probe = Callable[[str, dict[str, Any]], ProbeOutcome]
@@ -52,10 +65,18 @@ def _key(flag_id: str, settings: Mapping[str, Any]) -> str:
 class PositiveProbe:
     """Builds the card's positive example with a settings vector and judges the result."""
 
-    def __init__(self, cards: Mapping[str, Card], positives: Mapping[str, Path], work_dir: Path) -> None:
+    def __init__(
+        self,
+        cards: Mapping[str, Card],
+        positives: Mapping[str, Path],
+        work_dir: Path,
+        detectors: Mapping[str, Path] | None = None,
+    ) -> None:
         self.cards = dict(cards)
         self.positives = dict(positives)
         self.work_dir = work_dir
+        #: Every approved detector by flag id (pipeline side only; never reaches a model).
+        self.detectors = dict(detectors or {})
         self._cache: dict[str, ProbeOutcome] = {}
 
     def __call__(self, flag_id: str, settings: dict[str, Any]) -> ProbeOutcome:
@@ -68,19 +89,36 @@ class PositiveProbe:
         if not run.ok or run.world_dir is None:
             outcome = ProbeOutcome(False, (f"the positive example failed to build: {run.error}",))
         else:
-            realized = realized_settings(
-                ((d.name, d.measure) for d in card.variation_dimensions if d.measure), run.world_dir
-            )
-            problems = settings_mismatches(card, settings, realized)
+            realized = realized_settings(measured(card), run.world_dir)
+            problems = slot_mismatches(card, settings, realized)
             if settings and not run.meta.get("accepts_settings"):
                 problems.insert(0, "the positive example does not take settings")
             verdict = expected_verdict(card, realized)
-            if verdict.expected != "fire":
+            if verdict.expected == "either":
+                problems.append(f"inside an approximate threshold's margin ({', '.join(verdict.within_margin)})")
+            elif verdict.expected != "fire":
                 failing = ", ".join(verdict.failing) or ", ".join(verdict.undefined) or "undecided"
                 problems.append(f"the card's conditions do not all hold ({failing})")
-            outcome = ProbeOutcome(not problems, tuple(problems))
+            implies = self._implies(flag_id, run.world_dir) if not problems else ()
+            outcome = ProbeOutcome(not problems, tuple(problems), implies)
         self._cache[key] = outcome
         return outcome
+
+
+    def _implies(self, flag_id: str, world_dir: Path) -> tuple[str, ...]:
+        from redflag_sim.detect import run_detector
+        from redflag_sim.stage_b.accept import implied
+        from redflag_sim.world.measure import evidence_rows
+
+        evidence = {r["txn_id"] for r in evidence_rows(world_dir)}
+        out = []
+        for other, detector in sorted(self.detectors.items()):
+            if other == flag_id:
+                continue
+            result = run_detector(detector, world_dir / "observable", flag_id=other)
+            if result.ok and any(implied(h.txn_ids, evidence) for h in result.hits):
+                out.append(other)
+        return tuple(out)
 
 
 def flag_profile(card: Card, positive: Path, work_dir: Path) -> FlagProfile:
@@ -92,19 +130,33 @@ def flag_profile(card: Card, positive: Path, work_dir: Path) -> FlagProfile:
 
 
 def _full_strata(card: Card) -> dict[str, list[Any]]:
-    return {d.name: list(strata(d, 1)[0]) for d in card.variation_dimensions}
+    return {d.name: list(strata(d, 1, usable_range(card, d))[0]) for d in card.variation_dimensions}
 
 
 def probe_flag(
     spec: RunSpec, card: Card, flag: SlotFlag, slot_index: int, probe: Probe, bound: int = DEFAULT_BOUND
 ) -> tuple[SlotFlag, list[Relaxation]]:
-    """A feasible version of ``flag`` and any relaxation it needed."""
-    if probe(flag.flag_id, flag.settings).ok:
-        return flag, []
-    for attempt in range(1, bound + 1):
-        settings = resample_settings(spec, card, flag, slot_index, attempt)
-        if probe(flag.flag_id, settings).ok:
-            return replace(flag, settings=settings), []
+    """A feasible version of ``flag`` and any relaxation it needed.
+
+    In its strata, a vector that implies no other approved red flag is preferred; when every
+    feasible one does, the first is kept with an ``implied_co_occurrence`` relaxation.
+    """
+    fallback: tuple[dict[str, Any], tuple[str, ...]] | None = None
+    candidates = [flag.settings] + [resample_settings(spec, card, flag, slot_index, a) for a in range(1, bound + 1)]
+    for settings in candidates:
+        outcome = probe(flag.flag_id, settings)
+        if outcome.ok and not outcome.implies:
+            return (flag if settings is flag.settings else replace(flag, settings=settings)), []
+        if outcome.ok and fallback is None:
+            fallback = (settings, outcome.implies)
+    if fallback is not None:
+        settings, implies = fallback
+        return replace(flag, settings=settings), [Relaxation(
+            "implied_co_occurrence",
+            f"{flag.flag_id} in slot {slot_index}: every feasible setting also meets {', '.join(implies)}; "
+            "that flag is masked in this slot",
+            flag.flag_id, slot_index,
+        )]
     relaxations = [Relaxation(
         "infeasible_stratum",
         f"{flag.flag_id} in slot {slot_index}: no feasible settings in its strata after {bound} resample(s); "
