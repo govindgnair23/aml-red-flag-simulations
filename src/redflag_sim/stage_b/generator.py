@@ -143,8 +143,12 @@ def generate_episode(
     *,
     run_dir: Path | None = None,
     max_attempts: int = MAX_ATTEMPTS,
+    institution: Profile | None = None,
 ) -> SlotOutcome:
-    """Turn a slot into an accepted (or masked) episode, a quarantine or a failure, in at most ``max_attempts``."""
+    """Turn a slot into an accepted (or masked) episode, a quarantine or a failure, in at most ``max_attempts``.
+
+    ``institution`` is the run's profile (resolved once per run); None resolves the active one.
+    """
     by_id = {d.flag_id: d for d in approved}
     cards = {f: by_id[f].card for f in slot.flag_ids}
     run_dir = run_dir or workspace.parent / f".{workspace.name}.pipeline"
@@ -153,7 +157,7 @@ def generate_episode(
     workspace.mkdir(parents=True, exist_ok=True)
     prepare_workspace(workspace, slot, cards)
     backend = as_backend(author)
-    prompt = system_prompt()
+    prompt = system_prompt(institution)
     feedback: list[str] = []
     disagreements: Counter[str] = Counter()
     attempts: list[AttemptRecord] = []
@@ -176,7 +180,7 @@ def generate_episode(
             attempt_dir.mkdir(parents=True, exist_ok=True)
             frozen = attempt_dir / SCRIPT_FILE
             shutil.copyfile(script, frozen)  # the agent can't change what is judged
-            report = run_episode(frozen, slot, cards, attempt_dir / "build")
+            report = run_episode(frozen, slot, cards, attempt_dir / "build", institution=institution)
             result = accept_episode(report, approved, attempt=number, max_attempts=max_attempts,
                                     prior_disagreements=disagreements, work_dir=attempt_dir / "accept")
         disagreements.update(result.disagreements)
