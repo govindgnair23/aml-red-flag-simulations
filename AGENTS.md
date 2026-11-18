@@ -78,6 +78,7 @@ Some of this layout is still being built (see the active plan). The old code liv
 - `uv run redflag-sim app`: start the local app (the user-facing way to draft, check and approve cards)
 - `uv run redflag-sim stage-a cards/<flag_id>`: Stage A for one card (developer CLI; live model calls)
 - `uv run redflag-sim intake <file.pdf|file.txt>`: draft cards from a document (developer CLI; live model calls)
+- `uv run redflag-sim run <spec.json>`: a Stage B run from a run spec, under the app's guards (developer CLI; live model calls)
 
 ## Coding conventions
 
