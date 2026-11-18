@@ -157,19 +157,15 @@ def _intake(args: argparse.Namespace) -> int:
     return 0
 
 
-if __name__ == "__main__":
-    sys.exit(main())
-
-
 def _run_stage_b(args: argparse.Namespace) -> int:
     """Stage B from the command line, under the same guards as the app: a confirmed institution
     profile and cards approved in the app (``list_approved_cards``)."""
     import json
 
-    from redflag_sim.app.service import list_approved_cards
+    from redflag_sim.app.service import Service, list_approved_cards
     from redflag_sim.app.store import AppPaths, Store
     from redflag_sim.institution_runtime import active_profile
-    from redflag_sim.stage_a.backends import make_backend
+    from redflag_sim.stage_a.backends import BackendError, make_backend
     from redflag_sim.stage_b.accept import ApprovedDetector
     from redflag_sim.stage_b.pipeline import RunError, run_stage_b
     from redflag_sim.stage_b.spec import RunSpec
@@ -181,13 +177,26 @@ def _run_stage_b(args: argparse.Namespace) -> int:
     spec = RunSpec.from_dict(json.loads(args.spec.read_text(encoding="utf-8")))
     approved = [ApprovedDetector.from_approved(a) for a in list_approved_cards(paths)]
     backend = make_backend(args.backend)
-    run_dir = args.run_dir or paths.runs / f"stage_b_{spec.run_id}"
+    run_dir = (args.run_dir or paths.runs / f"stage_b_{spec.run_id}").expanduser().resolve()
+    if not run_dir.is_relative_to(Path.home().resolve()):
+        # The sandboxes deny model code reads under the home folder only; run data (answer files,
+        # detector results) must stay where they can't be read.
+        print(f"The run directory must be inside your home folder: {run_dir}")
+        return 2
     try:
         result = run_stage_b(spec, approved, backend, run_dir, institution=active_profile(paths),
-                             model=getattr(backend, "spec", "") or "", backend=backend.label, on_progress=print)
+                             model=getattr(backend, "spec", "") or "", backend=backend.label, on_progress=print,
+                             unavailable=Service(paths).unrunnable_cards())
     except RunError as exc:
         print(f"Can't run: {exc}")
         return 2
+    except BackendError as exc:
+        print(f"The model call failed: {exc}\nRun the same command again to resume; finished episodes are kept.")
+        return 1
     print(f"{spec.run_id}: {result.status}, {len(result.accepted)} of {len(result.records)} episodes; "
           f"see {(result.bundle_dir or run_dir) / 'report.md'}")
     return 0 if result.status != "failed" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

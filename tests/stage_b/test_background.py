@@ -69,3 +69,11 @@ def test_stage_a_background_worlds_use_the_provider(tmp_path, monkeypatch):
     dirs = stage_a_tools.background_worlds(tmp_path, seeds=(1, 2), institution=Profile.default())
     assert len(dirs) == 2 and all((d / "transactions.csv").is_file() for d in dirs)
     assert calls == [(9, date(2025, 2, 1), date(2025, 7, 31))] * 2
+
+
+def test_stage_b_background_customers_differ_from_each_other(tmp_path):
+    tables = _build(tmp_path, size=12)
+    assert len({c["onboarded_date"] for c in tables["customers"]}) >= 10
+    assert len({a["opened_date"] for a in tables["accounts"]}) >= 10
+    assert len({a["opening_balance"] for a in tables["accounts"]}) >= 10
+    assert all(a["opened_date"] < START.isoformat() for a in tables["accounts"])

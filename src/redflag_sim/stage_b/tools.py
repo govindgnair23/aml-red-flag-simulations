@@ -26,11 +26,14 @@ from pathlib import Path
 from redflag_sim.cards import Card, load_card
 from redflag_sim.stage_b.episode import EpisodeReport, run_episode
 from redflag_sim.stage_b.spec import Slot
+from redflag_sim.world.institution import Profile
 
 SLOT_FILE = "slot.json"
 CARDS_DIR = "cards"
 SCRIPT_FILE = "episode.py"
 FEEDBACK_FILE = "feedback.md"
+#: The run's institution profile, so the generator's own checks use the profile it is judged under.
+PROFILE_FILE = "institution.json"
 RUNS_DIR = ".runs"
 
 
@@ -45,8 +48,11 @@ def load_slot_cards(workspace: Path, slot: Slot) -> dict[str, Card]:
 def run_episode_in(workspace: Path) -> EpisodeReport:
     """Build and check ``episode.py`` against ``slot.json``; the build lands under ``.runs/``."""
     slot = load_slot(workspace)
+    profile_file = workspace / PROFILE_FILE
+    institution = Profile.from_dict(json.loads(profile_file.read_text(encoding="utf-8"))) \
+        if profile_file.is_file() else None
     return run_episode(workspace / SCRIPT_FILE, slot, load_slot_cards(workspace, slot),
-                       workspace / RUNS_DIR / "episode")
+                       workspace / RUNS_DIR / "episode", institution=institution)
 
 
 def run_episode_report(workspace: Path) -> str:

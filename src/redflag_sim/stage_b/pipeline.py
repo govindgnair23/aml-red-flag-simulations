@@ -22,8 +22,9 @@ State has one writer: this function. ``run.json`` is written last.
 from __future__ import annotations
 
 import json
+import os
 import shutil
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -90,16 +91,26 @@ def card_record(det: ApprovedDetector) -> dict[str, Any]:
 
 
 # ----------------------------------------------------------------------------- guard
-def guard(spec: RunSpec, approved: Sequence[ApprovedDetector], institution: Profile) -> tuple[RunSpec, list[Relaxation]]:
-    """The spec narrowed to the cards this institution can run, and the cards left out."""
+def guard(
+    spec: RunSpec,
+    approved: Sequence[ApprovedDetector],
+    institution: Profile,
+    unavailable: Mapping[str, Sequence[str]] | None = None,
+) -> tuple[RunSpec, list[Relaxation]]:
+    """The spec narrowed to the cards this institution can run, and the cards left out.
+
+    ``unavailable``: approved cards the institution can't run, with reasons
+    (``Service.unrunnable_cards``); ``list_approved_cards`` leaves them out of ``approved``.
+    """
+    unavailable = unavailable or {}
     by_id = {d.flag_id: d for d in approved}
-    missing = [f for f in spec.flag_ids if f not in by_id]
+    missing = [f for f in spec.flag_ids if f not in by_id and f not in unavailable]
     if missing:
         raise RunError(f"not approved (or changed since approval): {', '.join(missing)}")
     left_out = []
     keep = []
     for flag_id in spec.flag_ids:
-        reasons = unrunnable(by_id[flag_id].card, institution)
+        reasons = list(unavailable[flag_id]) if flag_id in unavailable else unrunnable(by_id[flag_id].card, institution)
         if reasons:
             left_out.append(Relaxation("not_available", f"{flag_id}: not available at this institution. "
                                        + " ".join(reasons), flag_id))
@@ -162,6 +173,13 @@ class SlotRecord:
         return cls(**values)
 
 
+def write_json(path: Path, value: Any) -> None:
+    """Write JSON atomically (temp file, then rename), so a kill mid-write can't leave a partial file."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(value, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def _built_world(attempt_dir: Path) -> Path:
     found = sorted((attempt_dir / "build").glob("**/out/world"))
     if not found:
@@ -192,8 +210,12 @@ def record_outcome(outcome: SlotOutcome, slot_dir: Path) -> SlotRecord:
         script=script,
         world=world,
     )
-    (slot_dir / "outcome.json").write_text(json.dumps(record.to_dict(), indent=2, sort_keys=True), encoding="utf-8")
+    write_json(slot_dir / "outcome.json", record.to_dict())
     return record
+
+
+def _changed(at_start: Sequence[dict[str, Any]], approved: Sequence[ApprovedDetector]) -> list[str]:
+    return [c["flag_id"] for c, d in zip(at_start, approved, strict=True) if c != card_record(d)]
 
 
 # ------------------------------------------------------------------------------- run
@@ -219,14 +241,14 @@ def _pin(path: Path, value: Any, what: str) -> None:
         if path.read_text(encoding="utf-8") != text:
             raise RunError(f"this run directory was started with a different {what}; start a new run instead")
         return
-    path.write_text(text, encoding="utf-8")
+    write_json(path, value)
 
 
 def _load_allocation(path: Path, make: Callable[[], Allocation]) -> Allocation:
     if path.is_file():
         return Allocation.from_dict(json.loads(path.read_text(encoding="utf-8")))
     allocation = make()
-    path.write_text(json.dumps(allocation.to_dict(), indent=2, sort_keys=True), encoding="utf-8")
+    write_json(path, allocation.to_dict())
     return allocation
 
 
@@ -244,18 +266,20 @@ def run_stage_b(
     model: str = "",
     backend: str = "",
     on_progress: Callable[[str], None] | None = None,
+    unavailable: Mapping[str, Sequence[str]] | None = None,
 ) -> RunResult:
     """Take ``spec`` to a bundle under ``run_dir/bundle`` (resumable: finished slots are kept)."""
     progress = on_progress or (lambda _msg: None)
     profile = institution if institution is not None else active_profile()
-    run_dir.mkdir(parents=True, exist_ok=True)
-    _pin(run_dir / "spec.json", spec.to_dict(), "run spec")
-    _pin(run_dir / "institution.json", {"version": profile.version, "sha256": profile.sha256()}, "institution profile")
-    narrowed, left_out = guard(spec, approved, profile)
+    narrowed, left_out = guard(spec, approved, profile, unavailable)
     cards_at_start = [card_record(d) for d in approved]
     stale = [c["flag_id"] for c, d in zip(cards_at_start, approved, strict=True) if c["detector_sha256"] != d.sha256]
     if stale:
         raise RunError(f"changed since approval: {', '.join(stale)}")
+    # Pinned only once the guard has passed, so a refused start leaves nothing behind.
+    run_dir.mkdir(parents=True, exist_ok=True)
+    _pin(run_dir / "spec.json", spec.to_dict(), "run spec")
+    _pin(run_dir / "institution.json", {"version": profile.version, "sha256": profile.sha256()}, "institution profile")
     _pin(run_dir / "cards.json", cards_at_start, "set of approved cards")
 
     progress("Planning the episodes")
@@ -264,7 +288,11 @@ def run_stage_b(
     relaxations = (*left_out, *allocation.relaxations)
     workspaces = workspaces or run_dir / "workspaces"
     records: list[SlotRecord] = []
+    changed: list[str] = []
     for slot in allocation.slots:
+        changed = _changed(cards_at_start, approved)
+        if changed:
+            break  # don't spend model calls on episodes a changed card would judge
         slot_dir = run_dir / "slots" / slot.slot_id
         done = slot_dir / "outcome.json"
         if done.is_file():
@@ -286,7 +314,7 @@ def run_stage_b(
     cuts: dict[str, Path] = {}
     branch_seed = allocation.slots[0].branch_seed if allocation.slots else 0
     background_seed = derive_effective_seed(spec.seed, {"purpose": "background"}, spec.run_id, 0)
-    if accepted:
+    if accepted and not changed:
         progress("Adding background customers and combining")
         bg_dir = build_background(run_dir / "background", seed=background_seed, size=spec.background_size,
                                   start=spec.period_start, end=spec.period_end, institution=profile,
@@ -308,11 +336,10 @@ def run_stage_b(
                                  tuple(m["flag_id"] for m in r.masked)) for r in accepted]
             checks = final_check(combined, cuts, approved, expected, run_dir / "check")
             problems += [p for c in checks for p in c.problems]
-    else:
+    elif not changed:
         problems.append("No episode was accepted.")
 
-    changed = [c["flag_id"] for c, now in zip(cards_at_start, (card_record(d) for d in approved), strict=True)
-               if c != now]
+    changed = changed or _changed(cards_at_start, approved)
     if changed:
         problems.append(f"These cards changed during the run: {', '.join(changed)}. Approve them again and "
                         "start a new run.")
@@ -323,6 +350,11 @@ def run_stage_b(
     manifest = bundle.manifest(spec, approved, profile, status=status, model=model, backend=backend,
                                branch_seed=branch_seed, background_seed=background_seed)
     bundle_dir = None
+    for stale_output in (run_dir / "bundle", run_dir / "report.md"):
+        if stale_output.is_dir():
+            shutil.rmtree(stale_output)
+        elif stale_output.exists():
+            stale_output.unlink()
     if status != FAILED and combined is not None:
         progress("Writing the bundle")
         bundle_dir = bundle.write_bundle(run_dir / "bundle", run_dir=run_dir, manifest=manifest, combined=combined,
@@ -336,5 +368,5 @@ def run_stage_b(
                   "problems": problems, "bundle": "bundle" if bundle_dir else None,
                   "institution": {"version": profile.version, "sha256": profile.sha256()},
                   "finished": datetime.now(UTC).isoformat(timespec="seconds")}
-    (run_dir / "run.json").write_text(json.dumps(run_record, indent=2, sort_keys=True), encoding="utf-8")
+    write_json(run_dir / "run.json", run_record)
     return RunResult(run_dir, status, tuple(records), bundle_dir, tuple(problems), tuple(relaxations), tuple(checks))

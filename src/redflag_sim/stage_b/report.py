@@ -95,6 +95,6 @@ def render(
              f"{bg_txns} transactions"),
             f"- Combined data: {len(tables['customers'])} customers, {len(tables['transactions'])} transactions"])
     out += _section("Institution profile", [
-        f"- Version {profile.version} (sha256 {profile.sha256()[:12]}); every build in this run used it.",
+        f"- Version {profile.version} (sha256 {profile.sha256()[:12]}); every build in this run used it, and the generator checked its episodes against it.",
         "- Profile set: not used (background customers come from the default provider)."])
     return "\n".join(out)

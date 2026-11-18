@@ -46,13 +46,19 @@ from redflag_sim.stage_b.accept import (
 )
 from redflag_sim.stage_b.episode import run_episode
 from redflag_sim.stage_b.spec import Slot
-from redflag_sim.stage_b.tools import CARDS_DIR, FEEDBACK_FILE, SCRIPT_FILE, SLOT_FILE
+from redflag_sim.stage_b.tools import (
+    CARDS_DIR,
+    FEEDBACK_FILE,
+    PROFILE_FILE,
+    SCRIPT_FILE,
+    SLOT_FILE,
+)
 from redflag_sim.world.institution import Profile
 
 PROMPTS = Path(__file__).with_name("prompts")
 MAX_ATTEMPTS = 3
 #: What survives between attempts; everything else in the workspace is removed.
-KEEP = frozenset({SLOT_FILE, CARDS_DIR, SCRIPT_FILE, FEEDBACK_FILE})
+KEEP = frozenset({SLOT_FILE, CARDS_DIR, SCRIPT_FILE, FEEDBACK_FILE, PROFILE_FILE})
 NO_SCRIPT = f"No {SCRIPT_FILE} was written in the workspace root. Write it and check it with run_episode."
 
 
@@ -89,8 +95,12 @@ class SlotOutcome:
         return self.status in (ACCEPTED, MASKED)
 
 
-def prepare_workspace(workspace: Path, slot: Slot, cards: Mapping[str, Card]) -> None:
-    """Write the slot spec and the slot flags' cards (YAML only) into the workspace."""
+def prepare_workspace(
+    workspace: Path, slot: Slot, cards: Mapping[str, Card], institution: Profile | None = None
+) -> None:
+    """Write the slot spec, the slot flags' cards (YAML only) and the run's profile into the workspace."""
+    if institution is not None:
+        (workspace / PROFILE_FILE).write_text(json.dumps(institution.to_dict(), sort_keys=True), encoding="utf-8")
     (workspace / CARDS_DIR).mkdir(parents=True, exist_ok=True)
     (workspace / SLOT_FILE).write_text(json.dumps(slot.to_dict(), indent=2), encoding="utf-8")
     for flag_id in slot.flag_ids:
@@ -155,7 +165,7 @@ def generate_episode(
     if run_dir.resolve().is_relative_to(workspace.resolve()):
         raise ValueError("run_dir must be outside the generator's workspace")
     workspace.mkdir(parents=True, exist_ok=True)
-    prepare_workspace(workspace, slot, cards)
+    prepare_workspace(workspace, slot, cards, institution)
     backend = as_backend(author)
     prompt = system_prompt(institution)
     feedback: list[str] = []

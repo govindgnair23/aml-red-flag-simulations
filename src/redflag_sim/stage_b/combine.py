@@ -130,6 +130,9 @@ def combine(sources: Sequence[Source], out_dir: Path, *, tags: Iterable[str] = (
             leak_tags.add(row["tag"])
     assert branches is not None
     tables["branches"] = branches
+    # Sorted by ID, so row position says nothing about which customers are an episode's subjects.
+    tables["customers"].sort(key=lambda r: r["customer_id"])
+    tables["accounts"].sort(key=lambda r: r["account_id"])
     tables["transactions"].sort(key=lambda r: (r["ts"], r["txn_id"]))
     _check_keys(tables)
     try:

@@ -252,3 +252,93 @@ def test_the_run_command_is_refused_until_the_institution_is_confirmed(tmp_path,
     monkeypatch.setattr(pipeline, "run_stage_b", lambda *a, **k: pytest.fail("the run must not start"))
     assert cli.main(["run", str(spec)]) == 2
     assert "Confirm the institution settings" in capsys.readouterr().out
+
+
+def test_a_card_change_stops_the_run_before_more_model_calls(tmp_path, cards_root):
+    approved = _approved(cards_root)
+    calls = []
+
+    def tampering(slot, *args, **kwargs):
+        calls.append(slot.index)
+        if slot.index == 0:
+            detector = cards_root / FLAGS[0] / "detector.sql"
+            detector.write_text(detector.read_text() + "\n-- edited\n")
+        return generator.generate_episode(slot, *args, **kwargs)
+
+    result = _run(tmp_path / "run", approved, generate=tampering)
+    assert calls == [0] and result.status == FAILED
+    assert not (tmp_path / "run" / "bundle").exists()
+
+
+def test_a_refused_start_pins_nothing(tmp_path, cards_root):
+    approved = _approved(cards_root)
+    with pytest.raises(RunError):
+        run_stage_b(_spec(flag_ids=(*FLAGS, "rf_other")), approved, FixtureAuthor(), tmp_path / "run",
+                    institution=Profile.default(), planner=singles)
+    assert not (tmp_path / "run").exists()
+
+
+def test_approved_cards_the_institution_cant_run_are_left_out_not_refused(cards_root):
+    approved = _approved(cards_root)
+    reasons = ["Condition 2 counts only person-to-person transfers in, which this institution doesn't offer."]
+    narrowed, left_out = guard(_spec(flag_ids=(*FLAGS, "rf_p2p_inflows")), approved, Profile.default(),
+                               {"rf_p2p_inflows": reasons})
+    assert narrowed.flag_ids == FLAGS
+    assert [(r.kind, r.flag_id) for r in left_out] == [("not_available", "rf_p2p_inflows")]
+    assert reasons[0] in left_out[0].detail
+
+
+def test_the_generator_workspace_holds_the_runs_profile(finished):
+    result, _ = finished
+    saved = json.loads((result.run_dir / "workspaces" / "slot_000" / "institution.json").read_text())
+    assert Profile.from_dict(saved).sha256() == Profile.default().sha256()
+
+
+def test_combined_rows_are_sorted_by_id(finished):
+    result, _ = finished
+    for folder in [result.bundle_dir / "observable", *(result.bundle_dir / "investigator").iterdir()]:
+        for table, key in (("customers", "customer_id"), ("accounts", "account_id")):
+            ids = [line.split(",")[0] for line in (folder / f"{table}.csv").read_text().splitlines()[1:]]
+            assert ids == sorted(ids), (folder, table)
+
+
+def test_a_masked_two_flag_episode_reaches_the_bundle(tmp_path, cards_root):
+    import importlib.util
+
+    from redflag_sim.stage_b.accept import MASKED, AcceptResult, Label, Masked
+    from redflag_sim.stage_b.generator import AttemptRecord, SlotOutcome
+    from redflag_sim.world.export import export
+    from redflag_sim.world.measure import read_csv
+
+    approved = _approved(cards_root)
+    slots = (_single(0, 3333), _double(1, 1111))
+
+    def fake(slot, approved, workspace, author, *, run_dir, institution):
+        if len(slot.flags) == 1:
+            return generator.generate_episode(slot, approved, workspace, author, run_dir=run_dir,
+                                              institution=institution)
+        spec = importlib.util.spec_from_file_location("two_flag", FIXTURES / "two_flag_episode.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        world_dir = run_dir / "attempt_1" / "build" / "sandbox" / "work" / "out" / "world"
+        export(module.build(), world_dir)
+        shutil.copyfile(FIXTURES / "two_flag_episode.py", run_dir / "episode.py")
+        tags: dict[str, list[str]] = {}
+        for row in read_csv(world_dir / "answer" / "evidence.csv"):
+            tags.setdefault(row["tag"], []).append(row["txn_id"])
+        labels = tuple(Label(f, 1, "0" * 64, tuple(sorted(t)), (), (), "2025-01-06", "2025-04-03", {"x": 1}, 0.9)
+                       for f, t in sorted(tags.items()))
+        result = AcceptResult(MASKED, labels=labels, masked=(Masked("rf_other", "another red flag fired"),),
+                              record={"attempt": 1})
+        return SlotOutcome(slot, MASKED, (AttemptRecord(1, MASKED, ()),), result, run_dir / "episode.py")
+
+    result = run_stage_b(_spec(n_episodes=2), approved, FixtureAuthor(), tmp_path / "run",
+                         institution=Profile.default(), planner=lambda *a: Allocation(slots), generate=fake)
+    assert result.status == COMPLETE, result.problems
+    answer = result.bundle_dir / "answer"
+    key = [line.split(",")[:2] for line in (answer / "answer_key.csv").read_text().splitlines()[1:]]
+    assert key == [["episode_001", FLAGS[0]], ["episode_002", FLAGS[0]], ["episode_002", FLAGS[1]]]
+    assert (answer / "masked.csv").read_text().splitlines()[1] == "episode_002,rf_other,another red flag fired"
+    episodes = (answer / "episodes.csv").read_text().splitlines()
+    assert episodes[2].split(",")[2:4] == ["same_customer", "sequential"]
+    assert "episode_002: rf_other" in (result.bundle_dir / "report.md").read_text()

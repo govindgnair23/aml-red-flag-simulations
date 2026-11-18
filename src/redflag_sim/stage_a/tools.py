@@ -91,13 +91,13 @@ def background_worlds(
     Each seed draws its own customers, amounts and timing; a detector must stay
     silent on all of them. Returns the observable directories.
     """
-    from redflag_sim.stage_b.background import build_background
+    from redflag_sim.stage_b.background import DefaultBackground, build_background
 
     profile = institution or active_profile()
     start, end = BACKGROUND_PERIOD
     return [
         build_background(out_dir / f"seed_{seed}", seed=seed, size=BACKGROUND_SIZE, start=start, end=end,
-                         institution=profile) / "observable"
+                         institution=profile, provider=DefaultBackground()) / "observable"
         for seed in seeds
     ]
 
