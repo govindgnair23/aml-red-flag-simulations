@@ -6,7 +6,8 @@ Layout::
                            (the only folder that goes to the monitoring system)
     investigator/<episode_id>/   the same tables cut to the episode plus a background sample,
                            and candidates.md (plain meanings of every approved card)
-    answer/                answer_key.csv, masked.csv, episodes.csv, evidence.csv, candidates.csv,
+    answer/                ground_truth.csv and HOW_TO_EVALUATE.md (for people scoring their own system),
+                           answer_key.csv, masked.csv, episodes.csv, evidence.csv, candidates.csv,
                            institution.json (never shared with the system under test)
     scripts/<episode_id>.py      each episode's script (its seed is in answer/episodes.csv)
     manifest.json          format version, spec, cards, package version, institution, profile set
@@ -29,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from redflag_sim.stage_b.accept import ApprovedDetector
+from redflag_sim.stage_b.ground_truth import write_ground_truth
 from redflag_sim.stage_b.spec import RunSpec
 from redflag_sim.world.export import COLUMNS, write_institution_record
 from redflag_sim.world.institution import Profile
@@ -214,6 +216,7 @@ def write_bundle(
     _csv(answer / "episodes.csv", EPISODE_COLUMNS, episodes)
     _csv(answer / "evidence.csv", EVIDENCE_COLUMNS, [list(row) for row in combined.evidence])
     _csv(answer / "candidates.csv", CANDIDATE_COLUMNS, sorted(([c, f] for f, c in ids.items())))
+    write_ground_truth(answer, records, combined, approved, ids)
     write_institution_record(profile, answer)
     (out_dir / "manifest.json").write_text(json.dumps(dict(manifest), indent=2, sort_keys=True), encoding="utf-8")
     return out_dir

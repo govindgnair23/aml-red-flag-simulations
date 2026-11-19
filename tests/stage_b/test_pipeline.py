@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import shutil
 from datetime import date
@@ -132,7 +133,8 @@ def test_four_slots_and_two_cards_run_end_to_end(finished):
             [f"{t}.csv" for t in COLUMNS] + ["candidates.md"])
     assert sorted(p.name for p in (bundle / "scripts").iterdir()) == [f"{e}.py" for e in episodes]
     assert sorted(p.name for p in (bundle / "answer").iterdir()) == [
-        "answer_key.csv", "candidates.csv", "episodes.csv", "evidence.csv", "institution.json", "masked.csv"]
+        "HOW_TO_EVALUATE.md", "answer_key.csv", "candidates.csv", "episodes.csv", "evidence.csv",
+        "ground_truth.csv", "institution.json", "masked.csv"]
     key = (bundle / "answer" / "answer_key.csv").read_text().splitlines()
     assert len(key) == 1 + 3
     report = (bundle / "report.md").read_text()
@@ -339,6 +341,40 @@ def test_a_masked_two_flag_episode_reaches_the_bundle(tmp_path, cards_root):
     key = [line.split(",")[:2] for line in (answer / "answer_key.csv").read_text().splitlines()[1:]]
     assert key == [["episode_001", FLAGS[0]], ["episode_002", FLAGS[0]], ["episode_002", FLAGS[1]]]
     assert (answer / "masked.csv").read_text().splitlines()[1] == "episode_002,rf_other,another red flag fired"
+    with (answer / "ground_truth.csv").open() as handle:
+        truth = list(csv.DictReader(handle))
+    assert [(t["episode_id"], t["red_flag"], t["status"], t["only_flag_in_episode"]) for t in truth] == [
+        ("episode_001", "Cash structuring", "label", "yes"),
+        ("episode_002", "Cash structuring", "label", "no"),
+        ("episode_002", "Funnel account", "label", "no"),
+        ("episode_002", "Other", "masked (don't score)", "no"),
+    ]
+    assert truth[2]["window_end"] == "2025-04-03" and truth[2]["alerts_count_until"] == "2025-05-03"
+    assert truth[3]["evidence_txn_ids"] == "" and truth[3]["customer_ids"]
     episodes = (answer / "episodes.csv").read_text().splitlines()
     assert episodes[2].split(",")[2:4] == ["same_customer", "sequential"]
     assert "episode_002: rf_other" in (result.bundle_dir / "report.md").read_text()
+
+
+def test_the_ground_truth_matches_the_answer_key_and_explains_itself(finished):
+    result, _ = finished
+    answer = result.bundle_dir / "answer"
+    with (answer / "ground_truth.csv").open() as handle:
+        truth = list(csv.DictReader(handle))
+    with (answer / "answer_key.csv").open() as handle:
+        key = list(csv.DictReader(handle))
+    candidates = dict(line.split(",") for line in (answer / "candidates.csv").read_text().splitlines()[1:])
+    assert len(truth) == len(key) == 3
+    for t, k in zip(truth, key, strict=True):
+        assert (t["episode_id"], t["flag_id"], t["evidence_txn_ids"]) == (k["episode_id"], k["flag_id"],
+                                                                           k["evidence_txn_ids"])
+        assert candidates[t["candidate_id"]] == t["flag_id"]
+        assert t["status"] == "label" and t["only_flag_in_episode"] == "yes"
+        assert int(t["n_evidence_txns"]) == len(t["evidence_txn_ids"].split(";"))
+        assert t["citation"].startswith("31 CFR") and "deposits" in t["statement"]
+        assert t["statement"].startswith("A customer breaks cash")
+    guide = (answer / "HOW_TO_EVALUATE.md").read_text()
+    assert "Never load it into the system you are testing" in guide
+    assert "3 episode(s) and 3 labelled red flag(s)" in guide
+    assert "| Cash structuring (`rf_cash_structuring`) |" in guide and "| 3 | 3 |" in guide
+    assert "alerts_count_until" in guide and "masked (don't score)" in guide
