@@ -459,7 +459,26 @@ The bundle layout:
 
 **Verification:** A fixture bundle is complete. An opt-in live run (10 episodes, 2 prototype cards) meets its coverage, or reports exactly what it relaxed.
 
-- [ ] **Unit 7: Scoring (TMS and investigator)**
+- [x] **Unit 7: Ground truth for self-evaluation** *(revised 2026-11-18)*
+
+**Goal:** Every bundle carries a ground truth that a person can score their own monitoring system or AI investigator against, without any scoring code from us.
+
+**Why revised:** there is no real monitoring system or AI investigator to evaluate yet (user, 2026-11-18). What's needed now is the ground truth in a separate file, plus the matching rules in writing. The scorer is deferred (below).
+
+**Files:**
+- Create: `src/redflag_sim/stage_b/ground_truth.py`: `ground_truth.csv` and `HOW_TO_EVALUATE.md` in `answer/`.
+- Modify: `src/redflag_sim/stage_b/bundle.py` writes them.
+- Test: `tests/stage_b/test_pipeline.py`
+
+**Approach:**
+- `answer/ground_truth.csv`: one row per (episode, red flag), CSV only. Columns: `episode_id`, `red_flag` (plain name), `flag_id`, `candidate_id`, `status` (`label` or `masked (don't score)`), `only_flag_in_episode`, `customer_ids`, `account_ids`, `evidence_txn_ids` (`;`-separated), `n_evidence_txns`, `window_start`, `window_end`, `alerts_count_until` (`window_end` + 30 days), `citation`, `statement`.
+- `answer/HOW_TO_EVALUATE.md`: never load `answer/` into the system under test; the alert-matching rule (customer or account, date within `window_start`..`alerts_count_until`); recall per red flag, headline on single-flag episodes and an upper bound on all; background alerts listed apart and not read as false positives; investigator precision, recall, F1 and evidence overlap per episode, with masked flags ignored; a worked example; this run's labelled counts per red flag.
+
+**Deferred: the scorer.** `redflag-sim score tms|investigator <bundle> <file>` (the original Unit 7: alert and answer file formats, readable errors on malformed files, hand-computed fixtures) waits until there is a real system to score. It should implement exactly the rules in `HOW_TO_EVALUATE.md`.
+
+<details><summary>Original Unit 7 (scoring), kept for when the scorer is built</summary>
+
+**Unit 7 (original): Scoring (TMS and investigator)**
 
 **Goal:** Recall, precision and F1 reports from alerts or investigator answers.
 
@@ -492,6 +511,8 @@ The bundle layout:
 - Malformed files give readable errors.
 
 **Verification:** Scores on hand-built fixtures match exactly.
+
+</details>
 
 - [ ] **Unit 8: App integration (runs and results pages)**
 
