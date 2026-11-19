@@ -394,7 +394,7 @@ The bundle layout:
 
 > **Note for Units 5–8 (plan 2026-11-15-002, institution profile).** Resolve the profile once per run (`institution_runtime.active_profile`) and pass it to the allocator (`allocate(..., institution=)`), the feasibility probe (`PositiveProbe(..., institution=)`) and every build. The run record and manifest store the profile's version and sha256 (and the full profile, as each build's `answer/institution.json` does). `list_approved_cards()` already leaves out cards the institution can't run. The Stage B run entry point (app page or job) must be refused until the institution is confirmed (`Service.institution_confirmed()`), like `start_stage_a`.
 
-- [ ] **Unit 5: Background provider, combine and final check**
+- [x] **Unit 5: Background provider, combine and final check**
 
 **Goal:** One verified run dataset, plus investigator cuts.
 
@@ -426,7 +426,7 @@ The bundle layout:
 
 **Verification:** A fixture run passes the final check, and the planted failures are caught.
 
-- [ ] **Unit 6: Run pipeline, bundle and report**
+- [x] **Unit 6: Run pipeline, bundle and report**
 
 **Goal:** `run_stage_b(spec)` takes a spec to a finished bundle, resumable per slot.
 

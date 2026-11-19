@@ -449,6 +449,8 @@ def check_episode(slot: Slot, cards: Mapping[str, Card], run: BuildRun) -> Episo
     return EpisodeReport(slot, True, world_dir=world_dir, flags=tuple(reports), issues=tuple(issues), meta=run.meta)
 
 
-def run_episode(script: Path, slot: Slot, cards: Mapping[str, Card], out_dir: Path) -> EpisodeReport:
+def run_episode(
+    script: Path, slot: Slot, cards: Mapping[str, Card], out_dir: Path, *, institution: Profile | None = None
+) -> EpisodeReport:
     """Build ``script`` in the sandbox and check it against ``slot``. Never runs a detector."""
-    return check_episode(slot, cards, run_build(script, out_dir))
+    return check_episode(slot, cards, run_build(script, out_dir, institution=institution))

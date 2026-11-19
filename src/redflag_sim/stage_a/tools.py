@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
+from datetime import date
 from pathlib import Path
 
 from redflag_sim.cards import load_card
@@ -77,36 +78,28 @@ def background_world(out_dir: Path, seed: int = 20260930, institution: Profile |
 
 #: Seeds of the background worlds a detector must stay silent on (R32).
 BACKGROUND_SEEDS = (20260930, 20261001, 20261002, 20261003, 20261004)
-RETAIL_OCCUPATIONS = ("nurse", "teacher", "electrician", "accountant", "chef", "driver")
-BUSINESSES = ("hardware store", "restaurant", "dental practice")
+#: Six retail customers and three small businesses, active February to July 2025.
+BACKGROUND_SIZE = 9
+BACKGROUND_PERIOD = (date(2025, 2, 1), date(2025, 7, 31))
 
 
 def background_worlds(
     out_dir: Path, seeds: tuple[int, ...] = BACKGROUND_SEEDS, institution: Profile | None = None
 ) -> list[Path]:
-    """Several worlds of ordinary activity: retail customers plus small businesses.
+    """Several worlds of ordinary activity from the Stage B background provider.
 
     Each seed draws its own customers, amounts and timing; a detector must stay
     silent on all of them. Returns the observable directories.
     """
-    from redflag_sim.world.rules import DEFAULT_SMALL_BUSINESS_RULES
+    from redflag_sim.stage_b.background import DefaultBackground, build_background
 
     profile = institution or active_profile()
-    dirs = []
-    for seed in seeds:
-        world = World(seed=seed, institution=profile)
-        for i, occupation in enumerate(RETAIL_OCCUPATIONS):
-            customer = world.add_customer(occupation=occupation, onboarded="2025-01-01")
-            world.open_account(customer, opened="2025-01-02", opening_balance=2_500 + 500 * i)
-            world.apply_normal_model(customer, start="2025-02-01", end="2025-07-31")
-        for industry in BUSINESSES:
-            business = world.add_customer(occupation=industry, onboarded="2024-06-01", type="business",
-                                          segment="small_business")
-            world.open_account(business, opened="2024-06-03", opening_balance=40_000, product="business_checking")
-            world.apply_normal_model(business, start="2025-02-01", end="2025-07-31",
-                                     rules=DEFAULT_SMALL_BUSINESS_RULES)
-        dirs.append(export(world, out_dir / f"seed_{seed}").observable_dir)
-    return dirs
+    start, end = BACKGROUND_PERIOD
+    return [
+        build_background(out_dir / f"seed_{seed}", seed=seed, size=BACKGROUND_SIZE, start=start, end=end,
+                         institution=profile, provider=DefaultBackground()) / "observable"
+        for seed in seeds
+    ]
 
 
 def ensure_background(workspace: Path, *, rebuild_if_stale: bool = True) -> Path:
