@@ -14,6 +14,8 @@ from dataclasses import dataclass
 DEFAULT_TOKENS = {
     "stage_a": {"input_tokens": 600_000, "output_tokens": 60_000, "minutes": (5, 25)},
     "intake": {"input_tokens": 60_000, "output_tokens": 12_000, "minutes": (1, 5)},  # per red flag
+    # Per episode: up to three generator attempts, each an agent session that builds and repairs a script.
+    "stage_b": {"input_tokens": 900_000, "output_tokens": 90_000, "minutes": (3, 15)},
 }
 
 

@@ -88,7 +88,7 @@ def test_a_save_is_refused_while_a_job_runs_and_when_nothing_changed(fresh):
     with pytest.raises(NotAllowed, match="nothing changed"):
         service.save_institution(session, _p2p(3000))
     jobs.submit(service.store, "diagnostic_sleep", payload={"seconds": 0})
-    with pytest.raises(NotAllowed, match="wait for the running check to finish"):
+    with pytest.raises(NotAllowed, match="wait for it to finish"):
         service.save_institution(session, _p2p(5000))
 
 

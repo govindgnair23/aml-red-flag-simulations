@@ -2,7 +2,7 @@
 
 Card *content* stays in ``<home>/workspace/cards/<id>/card.yaml`` (plus examples and
 detector). Card *state* (where it is in the approval flow), jobs, answers, Stage A
-summaries and the audit trail live in ``<home>/app.sqlite``. ``home`` defaults to the
+summaries, Stage B runs and the audit trail live in ``<home>/app.sqlite``. ``home`` defaults to the
 platform data directory (``~/Library/Application Support/redflag-sim`` on macOS),
 which the OS sandbox denies to model-written code.
 """
@@ -96,6 +96,16 @@ CREATE TABLE IF NOT EXISTS audit (
     card_version INTEGER NOT NULL,
     record TEXT NOT NULL,
     created TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs (
+    run_id TEXT PRIMARY KEY,
+    spec TEXT NOT NULL,
+    run_dir TEXT NOT NULL,
+    job_id INTEGER,
+    status TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '{}',
+    created TEXT NOT NULL,
+    finished TEXT
 );
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,

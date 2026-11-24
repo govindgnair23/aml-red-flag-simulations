@@ -5,8 +5,8 @@ change goes through the state machine (``state``), and every human decision thro
 ``Session`` that ``open_session`` issued after the launch-token and Host/Origin
 checks. Approval exists only as ``approve(session, card_id)``.
 
-Model work (intake, Stage A) runs as jobs in the worker process (``jobs``). The
-``run_*_job`` methods are what the worker executes.
+Model work (intake, Stage A, Stage B runs) runs as jobs in the worker process (``jobs``).
+The ``run_*_job`` methods are what the worker executes.
 """
 
 from __future__ import annotations
@@ -17,10 +17,11 @@ import secrets
 import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from redflag_sim.app import jobs, keys, security
+from redflag_sim.app import downloads, jobs, keys, security
 from redflag_sim.app.estimate import Estimate, estimate
 from redflag_sim.app.evidence_pack import build_pack, sha256_file
 from redflag_sim.app.state import RUNNABLE, InvalidTransition, transition
@@ -57,6 +58,13 @@ MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_TEXT_CHARS = 200_000
 #: Internal triage routing backends; the first is the default. Never shown in the app.
 ROUTING_BACKENDS = ("model", "jev")
+#: The most episodes one run may plan (v1).
+MAX_EPISODES = 25
+#: A run's status: ``queued``/``running`` while its job is, then ``complete``, ``short``, ``failed`` or ``stopped``.
+RUN_ACTIVE = ("queued", "running")
+RESUMABLE = ("failed", "stopped")
+FINISHED = ("complete", "short")
+STOPPED_MESSAGE = "The app stopped during this run. Finished episodes are kept; resume to finish the rest."
 
 
 class AppError(RuntimeError):
@@ -131,7 +139,10 @@ class Service:
         token: str | None = None,
         port: int | None = None,
         author_factory: AuthorFactory | None = None,
+        stage_b_overrides: Mapping[str, Any] | None = None,
     ) -> None:
+        """``stage_b_overrides``: extra ``run_stage_b`` arguments (``planner``, ``generate``,
+        ``background``) for offline tests; the app never sets them."""
         self.paths = paths or AppPaths.default()
         self.paths.ensure()
         self.store = Store(self.paths.db)
@@ -139,6 +150,7 @@ class Service:
         self._port = port if port is not None else security.expected_port()
         self._sessions: set[str] = set()
         self._author_factory = author_factory
+        self._stage_b_overrides: dict[str, Any] = dict(stage_b_overrides or {})
 
     # ------------------------------------------------------------------ sessions
     def open_session(self, token: str | None, headers: Mapping[str, str]) -> Session:
@@ -305,8 +317,26 @@ class Service:
         return edited
 
     def unanswered(self, card_id: str) -> list[str]:
-        """What Meaning still has to ask (a scope, firm or approximate), in plain words."""
-        return [text for _, text in unanswered(self.card(card_id))]
+        """What Meaning still has to ask (a scope, firm or approximate, and playbook questions a
+        re-route left open), in plain words."""
+        return [text for _, text in unanswered(self.card(card_id))] + self._open_playbook_questions(card_id)
+
+    def _open_playbook_questions(self, card_id: str) -> list[str]:
+        """The text of each playbook question the last re-route left unanswered (its key if the
+        playbook no longer has it)."""
+        keys_open = self.unanswered_questions(card_id)
+        if not keys_open:
+            return []
+        from redflag_sim.intake.author import routing_tags
+        from redflag_sim.intake.routing import Routing
+        from redflag_sim.playbooks import PlaybookError, compose
+
+        try:
+            routing = Routing.from_dict(self.card_tags(card_id) or {})
+            texts = {x.key: x.text for x in compose(routing_tags(routing)).questions}
+        except (KeyError, TypeError, ValueError, PlaybookError):
+            texts = {}
+        return [texts.get(k, k) for k in keys_open]
 
     def _refuse_unanswered(self, card_id: str, doing: str) -> None:
         missing = self.unanswered(card_id)
@@ -726,6 +756,245 @@ class Service:
         summary = self.stage_a_summary(card_id) or {}
         return [EdgeQuestion.from_dict(d) for d in summary.get("questions", [])]
 
+    # ------------------------------------------------------------------ stage B runs
+    def runnable_cards(self) -> list[ApprovedCard]:
+        """Approved cards a run can use now: unchanged since approval and runnable at this institution."""
+        unavailable = self.unrunnable_cards()
+        return [c for c in list_approved_cards(self.paths) if c.card_id not in unavailable]
+
+    def estimate_run(self, n_episodes: int) -> Estimate:
+        """The cost of ``n_episodes``, measured per episode from finished first runs (not resumptions)."""
+        history = []
+        for row in self.store.all("SELECT payload, input_tokens, output_tokens FROM jobs WHERE kind = 'stage_b' "
+                                  "AND state = 'done' AND model LIKE ?", f"%{self.model()}"):
+            payload = json.loads(row["payload"])
+            n = int(payload.get("n_episodes") or 0)
+            if n < 1 or payload.get("resume") or not row["input_tokens"]:
+                continue
+            history.append({"input_tokens": row["input_tokens"] // n,
+                            "output_tokens": (row["output_tokens"] or 0) // n})
+        return estimate("stage_b", self.model(), history, self.store.setting("prices", {}),
+                        units=max(1, int(n_episodes)))
+
+    def _refuse_active_run(self) -> None:
+        if self.store.one("SELECT id FROM jobs WHERE kind = 'stage_b' AND state IN ('queued', 'running') LIMIT 1"):
+            raise NotAllowed("A run is already queued or running. Wait for it to finish, then start the next one.")
+
+    def _refuse_unusable_flags(self, flag_ids: list[str]) -> None:
+        runnable = {c.card_id for c in self.runnable_cards()}
+        unavailable = self.unrunnable_cards()
+        approved = {r["id"] for r in self.store.all("SELECT id FROM cards WHERE state = 'approved'")}
+        problems = []
+        for flag_id in flag_ids:
+            if flag_id in runnable:
+                continue
+            if flag_id in unavailable:
+                problems.append(f"{flag_id} can't run at this institution: " + " ".join(unavailable[flag_id]))
+            elif flag_id in approved:
+                problems.append(f"{flag_id} changed since it was approved; check and approve it again.")
+            else:
+                problems.append(f"{flag_id} can't be used: it isn't approved.")
+        if problems:
+            raise NotAllowed(" ".join(problems))
+
+    def start_run(self, session: Session, *, flag_ids: list[str], n_episodes: int, period_start: date,
+                  period_end: date, max_flags: int = 2) -> str:
+        """Check the request, record the run and queue its job. Returns the new ``run_id``."""
+        from redflag_sim.stage_b.spec import RunSpec, SpecError
+
+        self._require(session)
+        if not self.institution_confirmed():
+            raise NotAllowed("Set up the institution first.")
+        self._refuse_active_run()
+        flag_ids = list(dict.fromkeys(flag_ids or []))
+        if not flag_ids:
+            raise AppError("Choose at least one red flag.")
+        if not 1 <= int(n_episodes) <= MAX_EPISODES:
+            raise AppError(f"Choose at least 1 and at most {MAX_EPISODES} episodes.")
+        if not 1 <= int(max_flags) <= 3:
+            raise AppError("An episode can have 1 to 3 red flags.")
+        if period_end <= period_start:
+            raise AppError("The test period ends before it starts.")
+        self._refuse_unusable_flags(flag_ids)
+        run_id = new_run_id()
+        try:
+            spec = RunSpec(run_id=run_id, flag_ids=tuple(flag_ids), n_episodes=int(n_episodes),
+                           period_start=period_start, period_end=period_end, seed=secrets.randbelow(2**31),
+                           max_flags=int(max_flags))
+        except SpecError as exc:
+            raise AppError(str(exc)) from None
+        run_dir = self.paths.runs / f"stage_b_{run_id}"
+        self.store.run("INSERT INTO runs(run_id, spec, run_dir, status, created) VALUES (?, ?, ?, 'queued', ?)",
+                       run_id, json.dumps(spec.to_dict()), str(run_dir), now())
+        job_id = jobs.submit(self.store, "stage_b",
+                             payload={"run_id": run_id, "n_episodes": spec.n_episodes, "resume": False})
+        self.store.run("UPDATE runs SET job_id = ? WHERE run_id = ?", job_id, run_id)
+        self._audit(run_id, "run_started", 0, {"spec": spec.to_dict(), "by": getpass.getuser()})
+        return run_id
+
+    def resume_run(self, session: Session, run_id: str) -> int:
+        """Queue a new job for a failed or stopped run; finished episodes are kept. Returns the job id."""
+        self._require(session)
+        if not self.institution_confirmed():
+            raise NotAllowed("Set up the institution first.")
+        row = self.run(run_id)
+        if row["status"] not in RESUMABLE:
+            raise NotAllowed("Only a run that stopped or failed can be resumed.")
+        self._refuse_active_run()
+        pinned = Path(row["run_dir"]) / "institution.json"
+        if pinned.is_file():
+            then = json.loads(pinned.read_text(encoding="utf-8")).get("sha256")
+            if then != active_profile(self.paths).sha256():
+                raise NotAllowed("This run was started with different institution settings, so it can't be "
+                                 "resumed. Start a new run instead.")
+        job_id = jobs.submit(self.store, "stage_b",
+                             payload={"run_id": run_id, "n_episodes": row["spec"]["n_episodes"], "resume": True})
+        self.store.run("UPDATE runs SET job_id = ?, status = 'queued', finished = NULL WHERE run_id = ?",
+                       job_id, run_id)
+        self._audit(run_id, "run_resumed", 0, {"by": getpass.getuser(), "job": job_id})
+        return job_id
+
+    def run_stage_b_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
+        from redflag_sim.stage_a.backends import BackendError
+        from redflag_sim.stage_b.accept import ApprovedDetector
+        from redflag_sim.stage_b.pipeline import RunError, run_stage_b
+        from redflag_sim.stage_b.spec import RunSpec
+
+        run_id = job["payload"]["run_id"]
+        row = self.run(run_id)
+        self.store.run("UPDATE runs SET status = 'running' WHERE run_id = ?", run_id)
+        spec = RunSpec.from_dict(row["spec"])
+        author = self._author()
+        model = getattr(author, "spec", "") or self.model()
+        approved = [ApprovedDetector.from_approved(a) for a in list_approved_cards(self.paths)]
+        try:
+            result = run_stage_b(
+                spec, approved, author, Path(row["run_dir"]), institution=active_profile(self.paths),
+                model=model, backend=getattr(author, "label", ""),
+                on_progress=lambda text: jobs.progress(self.store, job["id"], text),
+                unavailable=self.unrunnable_cards(), **self._stage_b_overrides,
+            )
+        except RunError as exc:
+            message = f"This run can't go on: {exc}."
+            self._end_run(run_id, "failed", {"message": message})
+            raise AppError(message) from None
+        except BackendError as exc:
+            message = f"The model call failed: {exc}. Finished episodes are kept; resume to finish the rest."
+            self._end_run(run_id, "stopped", {"message": message})
+            raise AppError(message) from None
+        except Exception as exc:
+            self._end_run(run_id, "failed", {"message": f"Something went wrong: {type(exc).__name__}: {exc}. "
+                                                        "Finished episodes are kept; resume to try again."})
+            raise
+        self.finish_run(run_id, result)
+        return self._usage(author), model
+
+    @staticmethod
+    def _run_summary(result) -> dict[str, Any]:
+        """What a finished run made and what went wrong, in plain words (stored on the run row)."""
+        from redflag_sim.stage_b.accept import cards_needing_review
+        from redflag_sim.stage_b.report import RELAXATION_WORDS
+
+        planned = len(result.records)
+        run_json = result.run_dir / "run.json"
+        if run_json.is_file():
+            planned = int(json.loads(run_json.read_text(encoding="utf-8")).get("slots", planned))
+        quarantined = []
+        masked = []
+        for r in result.records:
+            if not r.accepted:
+                why = "; ".join(r.reasons) or "no reason recorded"
+                quarantined.append(f"{r.episode_id} ({', '.join(r.slot.flag_ids)}): {r.status}. {why}")
+            masked += [f"{r.episode_id}: {m['flag_id']} is not scored ({m['reason']})" for m in r.masked]
+        review = cards_needing_review(
+            [(r.slot.index, f) for r in result.records for f in (*r.quarantined_flags, *r.detector_errors)])
+        return {
+            "accepted": len(result.accepted),
+            "planned": planned,
+            "relaxations": [f"{RELAXATION_WORDS.get(x.kind, x.kind)}: {x.detail}" for x in result.relaxations],
+            "quarantined": quarantined,
+            "masked": masked,
+            "needs_review": list(review),
+            "problems": list(result.problems),
+            "message": " ".join(result.problems),
+        }
+
+    def finish_run(self, run_id: str, result) -> None:
+        """Record a ``RunResult`` on the run row (from the job, or from ``redflag-sim run``)."""
+        self._end_run(run_id, result.status, self._run_summary(result))
+
+    def _end_run(self, run_id: str, status: str, summary: dict[str, Any]) -> None:
+        self.store.run("UPDATE runs SET status = ?, summary = ?, finished = ? WHERE run_id = ?",
+                       status, json.dumps(summary), now(), run_id)
+        self._audit(run_id, "run_finished", 0, {"status": status})
+
+    def record_cli_run(self, spec, run_dir: Path) -> None:
+        """``redflag-sim run`` records its run too (no job), so the app lists it."""
+        self.store.run(
+            "INSERT INTO runs(run_id, spec, run_dir, status, created) VALUES (?, ?, ?, 'running', ?) "
+            "ON CONFLICT(run_id) DO UPDATE SET status = 'running', finished = NULL, job_id = NULL",
+            spec.run_id, json.dumps(spec.to_dict()), str(run_dir), now())
+
+    def end_cli_run(self, run_id: str, status: str, message: str) -> None:
+        self._end_run(run_id, status, {"message": message})
+
+    def _sync_run(self, row: dict[str, Any]) -> dict[str, Any]:
+        """A queued or running run whose job is gone (the app stopped, or the job failed outside the
+        pipeline) reads ``stopped`` and can be resumed."""
+        if row["status"] in RUN_ACTIVE and row["job_id"] is not None:
+            job = self.store.one("SELECT state, error FROM jobs WHERE id = ?", row["job_id"])
+            if job is not None and job["state"] == "running" and row["status"] == "queued":
+                self.store.run("UPDATE runs SET status = 'running' WHERE run_id = ?", row["run_id"])
+                row["status"] = "running"
+            elif job is None or job["state"] in ("failed", "done"):
+                closed = job is None or job["error"] in ("", jobs.CRASH_MESSAGE, jobs.CLOSED_MESSAGE)
+                message = STOPPED_MESSAGE if closed else f"{job['error']} Finished episodes are kept; resume " \
+                                                         "to finish the rest."
+                self._end_run(row["run_id"], "stopped", {"message": message})
+                row = self.store.one("SELECT * FROM runs WHERE run_id = ?", row["run_id"]) or row
+        out = dict(row)
+        out["spec"] = json.loads(row["spec"]) if isinstance(row["spec"], str) else row["spec"]
+        out["summary"] = json.loads(row["summary"] or "{}") if isinstance(row["summary"], str) else row["summary"]
+        out["message"] = out["summary"].get("message", "")
+        return out
+
+    def runs(self) -> list[dict[str, Any]]:
+        """Every run, newest first."""
+        return [self._sync_run(r) for r in self.store.all("SELECT * FROM runs ORDER BY created DESC, run_id DESC")]
+
+    def run(self, run_id: str) -> dict[str, Any]:
+        row = self.store.one("SELECT * FROM runs WHERE run_id = ?", run_id)
+        if row is None:
+            raise AppError(f"There is no run {run_id!r}.")
+        return self._sync_run(row)
+
+    def _bundle_dir(self, run_id: str) -> Path | None:
+        row = self.run(run_id)
+        bundle = Path(row["run_dir"]) / "bundle"
+        return bundle if row["status"] in FINISHED and bundle.is_dir() else None
+
+    def run_report(self, run_id: str) -> str:
+        """The run's ``report.md`` (in the bundle, or in the run directory when no bundle was written)."""
+        run_dir = Path(self.run(run_id)["run_dir"])
+        for path in (run_dir / "bundle" / "report.md", run_dir / "report.md"):
+            if path.is_file():
+                return path.read_text(encoding="utf-8")
+        return ""
+
+    def run_download(self, session: Session, run_id: str, kind: str, *, confirmed: bool = False) -> tuple[str, bytes]:
+        """One of the three zips (``downloads.KINDS``); the answer key needs ``confirmed``. Audited."""
+        self._require(session)
+        if kind not in downloads.KINDS:
+            raise AppError("Unknown download.")
+        if kind == "answer" and not confirmed:
+            raise NotAllowed("Please confirm that you will keep the answer key away from the system being tested.")
+        bundle = self._bundle_dir(run_id)
+        if bundle is None:
+            raise NotAllowed("This run hasn't finished with test data to download.")
+        data = downloads.zip_folder(bundle, kind)
+        self._audit(run_id, "run_downloaded", 0, {"kind": kind})
+        return downloads.download_filename(run_id, kind), data
+
     # ------------------------------------------------------------------ answers
     def answers(self, card_id: str, version: int | None = None) -> list[dict[str, Any]]:
         version = self.card(card_id).version if version is None else version
@@ -929,7 +1198,7 @@ class Service:
 
     def _refuse_institution_change(self) -> None:
         if self.store.one("SELECT id FROM jobs WHERE state IN ('queued', 'running') LIMIT 1"):
-            raise NotAllowed("A check is running; wait for the running check to finish, then save.")
+            raise NotAllowed("A check or a test-data run is running; wait for it to finish, then save.")
 
     def _write_institution(self, profile: Profile, old: Profile | None, event: str) -> int:
         """Save ``profile`` as the next version. Versions never repeat (R77, R78): the counter in the
@@ -1047,6 +1316,11 @@ class Service:
 
     def recover_jobs(self) -> int:
         return jobs.recover(self.store)
+
+
+def new_run_id() -> str:
+    """``run_<UTC timestamp>_<4 random hex>``: unique, and says nothing about the red flags."""
+    return f"run_{datetime.now(UTC):%Y%m%dT%H%M%SZ}_{secrets.token_hex(2)}"
 
 
 def _institution_ref(profile: Profile) -> dict[str, Any]:
