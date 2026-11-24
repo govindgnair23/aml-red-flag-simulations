@@ -514,46 +514,81 @@ The bundle layout:
 
 </details>
 
-- [ ] **Unit 8: App integration (runs and results pages)**
+- [ ] **Unit 8: App integration (runs and results pages)** *(revised 2026-11-24)*
 
-**Goal:** Start a run, watch progress, download the right files and score, all in the app.
+**Goal:** A non-technical user starts a run in the app, sees the cost first, watches it progress, resumes it after a stop, and downloads three separate files: the monitoring-system data, the investigator pack and the private answer key with the ground truth. There's no scoring in the app: the scorer is deferred with Unit 7.
 
-**Requirements:** R27, R35, R14, R15
+**Requirements:** R27, R35. R14 and R15 are met by the ground truth and `HOW_TO_EVALUATE.md` (Unit 7), not by an upload.
 
-**Dependencies:** Units 6–7
+**Dependencies:** Units 6–7 (merged)
 
 **Files:**
-- Modify: `src/redflag_sim/app/jobs.py`: kind `stage_b`, with progress per slot.
-- Modify: `src/redflag_sim/app/store.py`: a `runs` table via `SCHEMA` and `ADDED_COLUMNS`.
-- Modify: `src/redflag_sim/app/service.py`: `estimate_run`, `start_run(session, spec)`, `runs()`, `run_summary`, `run_download(kind)`, `score_run(session, run_id, kind, file)`.
-- Modify: `src/redflag_sim/app/estimate.py`: per slot × N × expected attempts.
-- Create: `src/redflag_sim/app/ui/pages/runs.py`, `src/redflag_sim/app/ui/pages/results.py`
-- Test: `tests/app/test_runs_service.py`, `tests/app/test_runs_pages.py` (AppTest)
+- Modify: `src/redflag_sim/app/store.py`: a `runs` table in `SCHEMA`.
+- Modify: `src/redflag_sim/app/jobs.py`: kind `stage_b` in `execute`'s handler table; the module docstring lists it.
+- Modify: `src/redflag_sim/app/estimate.py`: `DEFAULT_TOKENS["stage_b"]`, per episode.
+- Modify: `src/redflag_sim/app/service.py`: the run methods below.
+- Modify: `src/redflag_sim/cli.py`: `redflag-sim run` records its run in the `runs` table too, so the app lists CLI runs (the guards stay as they are).
+- Create: `src/redflag_sim/app/downloads.py`: builds the three zips from a bundle (pure and deterministic).
+- Create: `src/redflag_sim/app/ui/pages/runs.py` ("Create test data") and `src/redflag_sim/app/ui/pages/results.py` ("Results"); register both in `app/ui/Home.py` after Approve.
+- Test: `tests/app/test_runs_service.py`, `tests/app/test_downloads.py`, `tests/app/test_runs_pages.py` (AppTest)
+
+**Interfaces:**
+- `runs` table: `run_id TEXT PRIMARY KEY`, `spec TEXT` (JSON from `RunSpec.to_dict`), `run_dir TEXT`, `job_id INTEGER` (the latest job), `status TEXT` (`queued`, `running`, `complete`, `short`, `failed` or `stopped`), `summary TEXT` (JSON: episodes accepted out of planned, relaxations, quarantines and cards needing review, in plain words), `created TEXT`, `finished TEXT`.
+- `Service.runnable_cards() -> list[ApprovedCard]`: `list_approved_cards(self.paths)` minus `unrunnable_cards()`.
+- `Service.estimate_run(n_episodes: int) -> Estimate`: `estimate("stage_b", ...)` with `units=n_episodes`. History comes from finished `stage_b` jobs, divided by each run's episode count so it's per episode.
+- `Service.start_run(session, *, flag_ids, n_episodes, period_start, period_end, max_flags=2) -> str`: validates, builds the `RunSpec`, inserts the row, submits the job and returns `run_id`.
+- `Service.resume_run(session, run_id) -> int`: a new `stage_b` job for the same run directory. Allowed only when the run is `failed` or `stopped`.
+- `Service.run_stage_b_job(job) -> tuple[usage, model]`: calls `pipeline.run_stage_b` with `institution=active_profile(self.paths)`, `unavailable=self.unrunnable_cards()`, `on_progress=lambda m: jobs.progress(...)`, and the run directory `self.paths.runs / f"stage_b_{run_id}"`. It then stores the status and summary from `RunResult`.
+- `Service.runs() -> list[dict]`, `Service.run(run_id) -> dict`, `Service.run_report(run_id) -> str` (the bundle's `report.md`).
+- `Service.run_download(session, run_id, kind, *, confirmed=False) -> tuple[str, bytes]`: `kind` is `monitoring`, `investigator` or `answer`. `answer` without `confirmed=True` raises `NotAllowed`. Returns a filename and the zip bytes, and the download is recorded in the audit.
+- `downloads.zip_folder(bundle_dir, kind) -> bytes`. What each zip holds:
+  - `monitoring`: `observable/` only (the four tables plus `data_dictionary.md`).
+  - `investigator`: `investigator/` only.
+  - `answer`: `answer/`, `scripts/`, `manifest.json` and `report.md`.
 
 **Approach:**
-- **Three downloads:**
-  - "Data for your monitoring system": `observable/` only
-  - "Investigator test pack"
-  - "Answer key — keep private", behind a confirmation explaining why it must never go into the TMS
-- All state-changing calls take a `Session`.
-- Starting a run is refused if a targeted card isn't in `list_approved_cards`. Once the type coverage plan adds profile checks, it is also refused while a profile re-check is pending, or when a card's checked profile set doesn't match.
-- Quarantines and short runs are explained in plain language. A card flagged for review links to its page.
-- The audit records run start and finish.
-- v1 caps a run at 25 episodes.
+- **The start form.**
+  - The red flags to include: a multiselect of `runnable_cards()` by plain name. Cards that can't run are listed with the reason from `unrunnable_cards()`.
+  - The number of episodes, 1 to 25 (`MAX_EPISODES = 25`).
+  - The test period, defaulting to the six full months before today.
+  - At most how many red flags one episode may have (1–3, default 2), with a one-line explanation.
+  - The estimate (`estimate_run(...).describe()`) is shown above the start button and updates with the episode count.
+  - The seed is drawn by the service and recorded. `run_id` is `run_<UTC timestamp>_<4 random hex>`, which says nothing about the red flags.
+- **Refusals in plain words:** no session; the institution not confirmed; no card chosen; a chosen card no longer runnable, or its detector changed (re-read at start, and again by `pipeline.guard` in the job); a run already queued or running (one run at a time in v1); more than 25 episodes; a period that ends before it starts.
+- **Unanswered playbook questions (from line 614):** `approval_blockers` and `_refuse_unanswered` also cover questions a re-route left unanswered. A card with open questions can't be approved, so it never reaches the run form.
+- **Progress:** the Runs page polls with `st.fragment(run_every="3s")`, like `check.py`. It shows the job's progress line (`Planning the episodes`, `Episode 3 of 10`, ...) and a list of earlier runs with their status.
+- **A stop or crash:** when `jobs.recover` fails the job, the run row reads `stopped`, with "The app stopped during this run. Finished episodes are kept; resume to finish the rest." and a **Resume** button. A `RunError` from the job is `failed`, and its message is shown as is (the pipeline's messages are already plain). A `BackendError` is `stopped` and can be resumed.
+- **The Results page** (picked from finished runs):
+  - A plain summary: episodes made out of planned, what was relaxed, quarantined or masked and why, and each card flagged for review with a link to its Approve page.
+  - The three downloads, each with one line on who it's for:
+    1. **Data for your monitoring system** (`monitoring`).
+    2. **Investigator test pack** (`investigator`).
+    3. **Answer key — keep private** (`answer`), behind a checkbox: "I understand this file shows which customers have which red flags. Loading it into the system being tested would make the test meaningless." The download button appears only once it's ticked.
+  - A short "How to score your system" note pointing to `HOW_TO_EVALUATE.md` inside the answer key.
+- **Audit:** run started, resumed, finished (with status) and each download (kind only).
 
-**Patterns to follow:** `app/service.start_stage_a`, `run_stage_a_job`, `estimate_stage_a`; `app/ui/pages/check.py` with `st.fragment(run_every=…)`.
+**Patterns to follow:** `app/service.start_stage_a`, `run_stage_a_job`, `estimate_stage_a`; `app/ui/pages/check.py` (`st.fragment(run_every=…)`, `job_status`); `act` for refusals shown as messages.
+
+**Review focus:**
+- **The monitoring zip must not reveal the answer.** `manifest.json` names the targeted red flags, `scripts/` builds them and `report.md` describes them, so all three go only in the answer zip. The test asserts that the monitoring zip's file list is exactly `observable/`.
+- **A card's detector changing between the form and the job.** The job's guard refuses it, and the run row shows the plain message, not a traceback.
+- **Two clicks on Start.** The second is refused while the first run is queued.
+- **Resuming after the institution changed.** The pipeline's pin refuses it ("started with a different institution profile"). The page says to start a new run.
+- **A huge period or 25 episodes with no price set.** The estimate says the cost is unknown, as for Stage A, rather than showing $0.
 
 **Test scenarios:**
-- A run without a session is refused.
-- A run with a card whose detector hash changed is refused, with a plain message.
-- The estimate is shown before start.
-- Progress updates as slots finish.
-- The observable zip has no `answer/` path.
-- The answer key needs the confirmation.
-- A malformed alerts file gives a readable error.
-- A worker crash leads to the crash message, and a restart resumes.
+- `start_run` without a session, before the institution is confirmed, with no cards, with 26 episodes and with a reversed period: each is refused with its message, and no row or job is created.
+- A card whose detector hash changed after approval isn't offered, and `start_run` naming it is refused.
+- With a fake author and `FixtureAuthor`, `run_pending` takes a 2-episode run to `complete`: the row has a summary and the bundle exists.
+- The progress text changes as slots finish (recorded through `jobs.progress`).
+- A worker killed mid-run (`jobs.recover`) leaves the run `stopped`. `resume_run` finishes it without regenerating finished slots (the slot outcome files are unchanged).
+- `resume_run` on a complete run is refused.
+- `zip_folder("monitoring")` holds only `observable/...` entries. `investigator` holds only `investigator/...`. `answer` holds `answer/ground_truth.csv`, `answer/HOW_TO_EVALUATE.md`, `manifest.json` and `scripts/`. Zipping twice gives identical bytes.
+- `run_download("answer")` without `confirmed` is refused. With it, the download is audited.
+- A run started from the CLI appears in `runs()`.
+- AppTest: the estimate is visible before Start; the answer-key button is absent until the box is ticked; a `stopped` run shows Resume; a card flagged for review links to its page.
 
-**Verification:** AppTests pass. A manual opt-in walk-through goes from start to bundle to scored dummy alerts.
+**Verification:** `uv run pytest` and `uv run ruff check .` pass. A manual walk-through in the app (opt-in and paid, so only with approval) goes from the form to a finished run to the three downloads.
 
 ## System-wide impact
 
@@ -565,7 +600,7 @@ The bundle layout:
   - Slot failures are contained.
   - Run-level failures (guard, final check, hash change) stop the run with a plain message, keeping the slot artifacts.
 - **State lifecycle risks:** one writer per run row and directory; resumable runs; delete-run removes both and writes an audit row.
-- **API surface parity:** the CLI and the app share `pipeline.run_stage_b` and `score.py`.
+- **API surface parity:** the CLI and the app share `pipeline.run_stage_b` and record runs in the same `runs` table. Scoring code (`score.py`) is deferred with Unit 7.
 - **Integration coverage:** the final check, crash-resume, the tool isolation under seatbelt and the download separation need the fixture end-to-end test and the opt-in live run.
 
 ## Risks and dependencies
@@ -578,7 +613,7 @@ The bundle layout:
 ## Documentation and operational notes
 
 - `docs/architecture.md`: the Stage B flow, the acceptance rule, masking, the bundle, scoring, the background provider ownership, and the reproducibility tuple.
-- `docs/user_guide.md`: running a test, which file goes where, keeping the answer key private, uploading alerts.
+- `docs/user_guide.md`: running a test, which file goes where, keeping the answer key private, scoring with `HOW_TO_EVALUATE.md`.
 - `/ce:compound` after the first live run: generator behavior, quarantine causes, the clean-window repair rate.
 
 ## Review changes (2026-11-12, Fable Advisor)
@@ -611,7 +646,7 @@ The advisor reviewed Units 1–4 after the approval refinements (R62–R66) and 
 Still open:
 
 - **Unit 7, live (needs approval):** regenerate the repo cards' positive examples under the current contract before using them as Stage B fixtures. The committed funnel positive ignores `outflow_ratio`: asked for 0.82, it builds 0.9.
-- **Unit 8:** connect the re-route's unanswered playbook questions to `_refuse_unanswered` and `approval_blockers`. This is harmless while 1A has no questions.
+- **Unit 8:** connect the re-route's unanswered playbook questions to `_refuse_unanswered` and `approval_blockers`. This is harmless while 1A has no questions. *(Now part of Unit 8's approach.)*
 - **Unit 6:** the pipeline should pass `detectors=` to `PositiveProbe` and add `(slot, flag)` pairs from `detector_errors` to `cards_needing_review`.
 
 ## Sources and references
