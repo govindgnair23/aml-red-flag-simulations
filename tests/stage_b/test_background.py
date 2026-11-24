@@ -77,3 +77,32 @@ def test_stage_b_background_customers_differ_from_each_other(tmp_path):
     assert len({a["opened_date"] for a in tables["accounts"]}) >= 10
     assert len({a["opening_balance"] for a in tables["accounts"]}) >= 10
     assert all(a["opened_date"] < START.isoformat() for a in tables["accounts"])
+
+
+def test_seeds_that_once_overdrew_a_business_now_build(tmp_path):
+    """Regression: about 1 business account in 120 went below zero over a year (zero-drift cash flow)."""
+    from redflag_sim.seeding import derive_effective_seed
+
+    for seed in (25, 36, 50):
+        background_seed = derive_effective_seed(seed, {"purpose": "background"}, "r", 0)
+        build_background(tmp_path / f"bg{seed}", seed=background_seed, size=20, start=START, end=END,
+                         institution=Profile.default(), branch_seed=2222)
+
+
+def test_small_businesses_take_in_more_than_they_pay_out(tmp_path):
+    """Ordinary small businesses are profitable on average, so their balances don't drift to zero."""
+    from decimal import Decimal
+
+    from redflag_sim.world.rules import DEFAULT_SMALL_BUSINESS_RULES
+
+    world = World(seed=7, branch_seed=2222)
+    accounts = []
+    for i in range(30):
+        business = world.add_customer(occupation="restaurant", onboarded="2023-01-02", type="business",
+                                      segment="small_business")
+        accounts.append(world.open_account(business, opened="2023-01-03", opening_balance=1_000_000,
+                                           product="business_checking"))
+        world.apply_normal_model(business, start=START, end=END, rules=DEFAULT_SMALL_BUSINESS_RULES)
+    nets = [(world.balance(a) - Decimal(1_000_000)) / 12 for a in accounts]
+    assert sum(nets) / len(nets) > 1_000
+    assert sum(n < 0 for n in nets) <= 3
