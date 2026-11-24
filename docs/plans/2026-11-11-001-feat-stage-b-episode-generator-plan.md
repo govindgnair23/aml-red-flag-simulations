@@ -514,7 +514,7 @@ The bundle layout:
 
 </details>
 
-- [ ] **Unit 8: App integration (runs and results pages)** *(revised 2026-11-24)*
+- [x] **Unit 8: App integration (runs and results pages)** *(revised 2026-11-24)*
 
 **Goal:** A non-technical user starts a run in the app, sees the cost first, watches it progress, resumes it after a stop, and downloads three separate files: the monitoring-system data, the investigator pack and the private answer key with the ground truth. There's no scoring in the app: the scorer is deferred with Unit 7.
 
@@ -647,6 +647,7 @@ Still open:
 
 - **Unit 7, live (needs approval):** regenerate the repo cards' positive examples under the current contract before using them as Stage B fixtures. The committed funnel positive ignores `outflow_ratio`: asked for 0.82, it builds 0.9.
 - **Unit 8:** connect the re-route's unanswered playbook questions to `_refuse_unanswered` and `approval_blockers`. This is harmless while 1A has no questions. *(Now part of Unit 8's approach.)*
+- **Background provider (found in Unit 8, 2026-11-24):** about 1 seed in 20 makes `DefaultBackground` overdraw a small business's account (`WorldInvariantError` from `staff_payroll` or `supplier_payments`, e.g. seeds 25, 36 and 50 with run id `r`, 20 customers, July 2024–June 2025). The background seed is pinned by the run's seed and id, so such a run fails at the background step every time, and resuming it can't help. The Unit 8 tests pin the run id and seed.
 - **Unit 6:** the pipeline should pass `detectors=` to `PositiveProbe` and add `(slot, flag)` pairs from `detector_errors` to `cards_needing_review`.
 
 ## Sources and references
