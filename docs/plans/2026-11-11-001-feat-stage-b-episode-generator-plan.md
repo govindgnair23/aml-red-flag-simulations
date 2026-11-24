@@ -647,7 +647,7 @@ Still open:
 
 - **Unit 7, live (needs approval):** regenerate the repo cards' positive examples under the current contract before using them as Stage B fixtures. The committed funnel positive ignores `outflow_ratio`: asked for 0.82, it builds 0.9.
 - **Unit 8:** connect the re-route's unanswered playbook questions to `_refuse_unanswered` and `approval_blockers`. This is harmless while 1A has no questions. *(Now part of Unit 8's approach.)*
-- **Background provider (found in Unit 8, 2026-11-24):** about 1 seed in 20 makes `DefaultBackground` overdraw a small business's account (`WorldInvariantError` from `staff_payroll` or `supplier_payments`, e.g. seeds 25, 36 and 50 with run id `r`, 20 customers, July 2024–June 2025). The background seed is pinned by the run's seed and id, so such a run fails at the background step every time, and resuming it can't help. The Unit 8 tests pin the run id and seed.
+- ~~**Background provider (found in Unit 8, 2026-11-24):**~~ *Fixed on the same branch.* About 1 seed in 20 made `DefaultBackground` overdraw a small business's account, because the small-business rules had no drift (mean monthly net −$52). The card settlement median is now $2,200 (about +$3,000 a month); 300 seeds build with no overdraft. The Unit 8 tests still pin the run id and seed, for reproducibility.
 - **Unit 6:** the pipeline should pass `detectors=` to `PositiveProbe` and add `(slot, flag)` pairs from `detector_errors` to `cards_needing_review`.
 
 ## Sources and references
