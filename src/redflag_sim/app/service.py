@@ -17,7 +17,7 @@ import secrets
 import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +63,31 @@ MAX_EPISODES = 25
 #: A run's status: ``queued``/``running`` while its job is, then ``complete``, ``short``, ``failed`` or ``stopped``.
 RUN_ACTIVE = ("queued", "running")
 RESUMABLE = ("failed", "stopped")
+#: Episodes get this much ordinary history before their red flag, inside the test period
+#: (``RunSpec.history_months``), and the red flags need room after it.
+HISTORY_MONTHS = 6
+MIN_PERIOD_MONTHS = HISTORY_MONTHS + 1
+#: Exceptions from these packages are the model provider being unreachable or refusing a
+#: call: the run stops and can be resumed, like a ``BackendError``.
+MODEL_PROVIDER_PACKAGES = ("openai", "anthropic", "httpx", "httpcore", "google", "ollama", "groq", "mistralai")
+
+
+def default_period(today: date) -> tuple[date, date]:
+    """The twelve full months before ``today``: six of history, then six for the red flags."""
+    end = today.replace(day=1) - timedelta(days=1)
+    return _month_start(end, 11), end
+
+
+def _month_start(end: date, months_back: int) -> date:
+    month = end.month - months_back
+    year = end.year + (month - 1) // 12
+    return date(year, (month - 1) % 12 + 1, 1)
+
+
+def _is_model_provider_error(exc: BaseException) -> bool:
+    if isinstance(exc, ConnectionError | TimeoutError):
+        return True
+    return any(cls.__module__.split(".")[0] in MODEL_PROVIDER_PACKAGES for cls in type(exc).__mro__)
 FINISHED = ("complete", "short")
 STOPPED_MESSAGE = "The app stopped during this run. Finished episodes are kept; resume to finish the rest."
 
@@ -815,6 +840,13 @@ class Service:
             raise AppError("An episode can have 1 to 3 red flags.")
         if period_end <= period_start:
             raise AppError("The test period ends before it starts.")
+        from redflag_sim.stage_b.allocate import first_window_day
+
+        if period_end < first_window_day(period_start, HISTORY_MONTHS) + timedelta(days=27):
+            raise AppError(
+                f"The test period is too short. Each episode needs {HISTORY_MONTHS} months of ordinary account "
+                "history inside the period before its red flag, and the red flags need room after that. Choose a "
+                f"period of at least {MIN_PERIOD_MONTHS} months (12 is the default).")
         self._refuse_unusable_flags(flag_ids)
         run_id = new_run_id()
         try:
@@ -840,6 +872,8 @@ class Service:
         row = self.run(run_id)
         if row["status"] not in RESUMABLE:
             raise NotAllowed("Only a run that stopped or failed can be resumed.")
+        if row["summary"].get("resumable") is False:
+            raise NotAllowed("Resuming can't fix what stopped this run. Start a new run instead.")
         self._refuse_active_run()
         pinned = Path(row["run_dir"]) / "institution.json"
         if pinned.is_file():
@@ -857,6 +891,7 @@ class Service:
     def run_stage_b_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
         from redflag_sim.stage_a.backends import BackendError
         from redflag_sim.stage_b.accept import ApprovedDetector
+        from redflag_sim.stage_b.allocate import AllocationError
         from redflag_sim.stage_b.pipeline import RunError, run_stage_b
         from redflag_sim.stage_b.spec import RunSpec
 
@@ -878,11 +913,21 @@ class Service:
             message = f"This run can't go on: {exc}."
             self._end_run(run_id, "failed", {"message": message})
             raise AppError(message) from None
+        except AllocationError as exc:
+            message = (f"This run can't be planned: {exc}. Start a new run with a longer test period "
+                       "or fewer episodes.")
+            self._end_run(run_id, "failed", {"message": message, "resumable": False})
+            raise AppError(message) from None
         except BackendError as exc:
             message = f"The model call failed: {exc}. Finished episodes are kept; resume to finish the rest."
             self._end_run(run_id, "stopped", {"message": message})
             raise AppError(message) from None
         except Exception as exc:
+            if _is_model_provider_error(exc):
+                message = (f"Couldn't reach the AI model ({type(exc).__name__}: {exc}). Check your internet "
+                           "connection, then resume: finished episodes are kept.")
+                self._end_run(run_id, "stopped", {"message": message})
+                raise AppError(message) from None
             self._end_run(run_id, "failed", {"message": f"Something went wrong: {type(exc).__name__}: {exc}. "
                                                         "Finished episodes are kept; resume to try again."})
             raise

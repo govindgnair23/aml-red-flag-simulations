@@ -1,8 +1,15 @@
-from datetime import date, datetime, timedelta
+from datetime import datetime
 
 import streamlit as st
 
-from redflag_sim.app.service import FINISHED, MAX_EPISODES, RESUMABLE, RUN_ACTIVE
+from redflag_sim.app.service import (
+    FINISHED,
+    MAX_EPISODES,
+    MIN_PERIOD_MONTHS,
+    RESUMABLE,
+    RUN_ACTIVE,
+    default_period,
+)
 from redflag_sim.app.ui.common import (
     act,
     institution_problem,
@@ -38,13 +45,6 @@ if not service().institution_confirmed():
     st.stop()
 
 
-def _six_full_months(today: date) -> tuple[date, date]:
-    end = today.replace(day=1) - timedelta(days=1)
-    month = end.month - 5
-    year = end.year + (month - 1) // 12
-    return date(year, (month - 1) % 12 + 1, 1), end
-
-
 runs = service().runs()
 active = next((r for r in runs if r["status"] in RUN_ACTIVE and r["job_id"] is not None), None)
 
@@ -69,9 +69,10 @@ if active is None:
         st.caption(f"Can't be used: **{plain_name(flag_id)}**. {reason}")
     n_episodes = st.number_input("How many episodes", min_value=1, max_value=MAX_EPISODES, value=10, step=1,
                                  help=f"At most {MAX_EPISODES} per run. Each episode is one customer story.")
-    period = st.date_input("Test period", value=_six_full_months(datetime.now().astimezone().date()),
-                           help="The months the test transactions fall in. By default, the six full months "
-                                "before today.")
+    period = st.date_input("Test period", value=default_period(datetime.now().astimezone().date()),
+                           help="The months the test transactions fall in. Each episode starts with six months "
+                                "of ordinary activity, then its red flag, so choose at least "
+                                f"{MIN_PERIOD_MONTHS} months. By default, the twelve full months before today.")
     max_flags = st.number_input("At most how many red flags one episode may have", min_value=1, max_value=3,
                                 value=2, step=1)
     st.caption("Some episodes combine red flags on one customer or on linked customers, as real cases often do; "
@@ -117,7 +118,7 @@ for r in runs:
     cols[1].write(words)
     if r["message"] and r["status"] in RESUMABLE:
         cols[1].caption(r["message"])
-    resumable = r["status"] in RESUMABLE and r["job_id"] is not None
+    resumable = r["status"] in RESUMABLE and r["job_id"] is not None and summary.get("resumable", True)
     if (resumable and cols[2].button("Resume", key=f"resume_{r['run_id']}")
             and act(service().resume_run, session, r["run_id"])):
         st.rerun()

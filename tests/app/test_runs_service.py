@@ -377,3 +377,58 @@ def test_unanswered_playbook_questions_block_confirming_running_and_approval(tmp
         service.confirm_meaning(session, card_id)
     service.store.run("UPDATE cards SET state = 'behavior_review' WHERE id = ?", card_id)
     assert "Answer on Meaning: Who sends the money?" in service.approval_blockers(card_id)
+
+
+# ------------------------------------------------------------------ period and error fixes (2026-11-26)
+def test_a_period_with_no_room_after_the_history_is_refused_and_creates_nothing(runs):
+    service, session = runs
+    with pytest.raises(AppError, match="at least 7 months"):
+        _start(service, session, period_start=date(2026, 5, 1), period_end=date(2026, 10, 31))
+    _nothing_created(service)
+
+
+def test_the_default_period_is_twelve_full_months_and_leaves_room_for_the_history():
+    from redflag_sim.app.service import default_period
+
+    start, end = default_period(date(2026, 11, 26))
+    assert (start, end) == (date(2025, 11, 1), date(2026, 10, 31))
+
+
+def test_a_run_that_cannot_be_planned_fails_without_offering_a_resume(runs):
+    from redflag_sim.stage_b.allocate import AllocationError
+
+    service, session = runs
+
+    def too_short(*args, **kwargs):
+        raise AllocationError("the run period is too short: slot 0 needs 7 days, but only 0 are left")
+
+    service._stage_b_overrides["planner"] = too_short
+    run_id = _start(service, session)
+    jobs.run_pending(service)
+    row = service.run(run_id)
+    assert row["status"] == "failed"
+    assert "longer test period" in row["message"] and "resume" not in row["message"].lower()
+    assert row["summary"]["resumable"] is False
+    with pytest.raises(NotAllowed, match="Start a new run"):
+        service.resume_run(session, run_id)
+
+
+def test_a_connection_error_from_the_model_provider_stops_the_run_so_it_can_be_resumed(runs):
+    import httpx
+    import openai
+
+    service, session = runs
+
+    def unreachable(slot, *args, **kwargs):
+        raise openai.APIConnectionError(request=httpx.Request("POST", "https://api.example.invalid"))
+
+    service._stage_b_overrides["generate"] = unreachable
+    run_id = _start(service, session)
+    jobs.run_pending(service)
+    row = service.run(run_id)
+    assert row["status"] == "stopped"
+    assert "couldn't reach the ai model" in row["message"].lower() and "resume" in row["message"].lower()
+    service._stage_b_overrides.pop("generate")
+    service.resume_run(session, run_id)
+    jobs.run_pending(service)
+    assert service.run(run_id)["status"] == "complete"
