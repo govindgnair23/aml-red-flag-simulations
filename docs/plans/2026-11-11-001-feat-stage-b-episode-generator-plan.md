@@ -550,14 +550,14 @@ The bundle layout:
 - **The start form.**
   - The red flags to include: a multiselect of `runnable_cards()` by plain name. Cards that can't run are listed with the reason from `unrunnable_cards()`.
   - The number of episodes, 1 to 25 (`MAX_EPISODES = 25`).
-  - The test period, defaulting to the six full months before today.
+  - The test period, defaulting to the twelve full months before today. *(Fixed 2026-11-26: six months always failed, because each episode's six months of history sit inside the period. A period under seven months is now refused at start.)*
   - At most how many red flags one episode may have (1–3, default 2), with a one-line explanation.
   - The estimate (`estimate_run(...).describe()`) is shown above the start button and updates with the episode count.
   - The seed is drawn by the service and recorded. `run_id` is `run_<UTC timestamp>_<4 random hex>`, which says nothing about the red flags.
 - **Refusals in plain words:** no session; the institution not confirmed; no card chosen; a chosen card no longer runnable, or its detector changed (re-read at start, and again by `pipeline.guard` in the job); a run already queued or running (one run at a time in v1); more than 25 episodes; a period that ends before it starts.
 - **Unanswered playbook questions (from line 614):** `approval_blockers` and `_refuse_unanswered` also cover questions a re-route left unanswered. A card with open questions can't be approved, so it never reaches the run form.
 - **Progress:** the Runs page polls with `st.fragment(run_every="3s")`, like `check.py`. It shows the job's progress line (`Planning the episodes`, `Episode 3 of 10`, ...) and a list of earlier runs with their status.
-- **A stop or crash:** when `jobs.recover` fails the job, the run row reads `stopped`, with "The app stopped during this run. Finished episodes are kept; resume to finish the rest." and a **Resume** button. A `RunError` from the job is `failed`, and its message is shown as is (the pipeline's messages are already plain). A `BackendError` is `stopped` and can be resumed.
+- **A stop or crash:** when `jobs.recover` fails the job, the run row reads `stopped`, with "The app stopped during this run. Finished episodes are kept; resume to finish the rest." and a **Resume** button. A `RunError` from the job is `failed`, and its message is shown as is (the pipeline's messages are already plain). A `BackendError` is `stopped` and can be resumed. *(Fixed 2026-11-26: a provider exception such as `openai.APIConnectionError` is also `stopped`, and a run that can't be planned is `failed` with no Resume.)*
 - **The Results page** (picked from finished runs):
   - A plain summary: episodes made out of planned, what was relaxed, quarantined or masked and why, and each card flagged for review with a link to its Approve page.
   - The three downloads, each with one line on who it's for:
