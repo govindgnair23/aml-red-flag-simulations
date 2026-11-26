@@ -24,7 +24,8 @@ st.markdown(
     "4. **Run the check**: the system writes and tests a detector automatically.\n"
     "5. **Edge questions**, then **Review examples**: settle the cases the wording leaves open, then say "
     "whether each example should be flagged.\n"
-    "6. **Approve**."
+    "6. **Approve**.\n"
+    "7. **Create test data** from the approved red flags, then download it on **Results**."
 )
 
 if institution_problem():

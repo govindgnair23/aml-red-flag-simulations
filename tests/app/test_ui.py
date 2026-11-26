@@ -14,7 +14,8 @@ from .conftest import HEADERS, REPO, TOKEN, make_service
 
 HOME = Path(common.__file__).with_name("Home.py")
 CARD = "rf_cash_structuring"
-PAGES = ["institution", "home", "add", "triage", "meaning", "check", "behavior", "edge", "approve", "technical", "settings"]
+PAGES = ["institution", "home", "add", "triage", "meaning", "check", "behavior", "edge", "approve", "runs", "results", "technical",
+         "settings"]
 
 
 @pytest.fixture
@@ -76,7 +77,7 @@ def test_every_page_says_what_is_decided_and_renders(ui, page: str) -> None:
     at = _app(page)
 
     assert at.title, page
-    if page in ("institution", "add", "triage", "meaning", "check", "behavior", "edge", "approve"):
+    if page in ("institution", "add", "triage", "meaning", "check", "behavior", "edge", "approve", "runs", "results"):
         assert "What you are" in _text(at), page
 
 

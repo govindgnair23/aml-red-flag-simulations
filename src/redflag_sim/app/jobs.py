@@ -7,8 +7,10 @@ directories are left as they were, because Stage A changes a card only at the ve
 end of a run.
 
 Kinds: ``intake`` (text or PDF → triaged draft cards), ``intake_one`` (re-author one
-item after a triage override), ``stage_a`` and ``diagnostic_sleep`` (used to test crash
-recovery).
+item after a triage override), ``stage_a``, ``reroute`` (route a changed meaning again),
+``stage_b`` (one Stage B run, or the resumption of one: finished episodes are kept in the
+run directory, so a failed job's run can be resumed) and ``diagnostic_sleep`` (used to test
+crash recovery).
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from redflag_sim.sandbox.runner import UNTRUSTED_ENV
 if TYPE_CHECKING:
     from redflag_sim.app.service import Service
 
-KINDS = ("intake", "intake_one", "stage_a", "reroute", "diagnostic_sleep")
+KINDS = ("intake", "intake_one", "stage_a", "reroute", "stage_b", "diagnostic_sleep")
 ACTIVE = ("queued", "running")
 CRASH_MESSAGE = "The app stopped while this job was running. Start it again to get a complete result."
 CLOSED_MESSAGE = "The app was closed while this job was running. Start it again to get a complete result."
@@ -160,6 +162,7 @@ def execute(service: Service, job: dict[str, Any]) -> None:
                 "intake_one": service.run_intake_one_job,
                 "stage_a": service.run_stage_a_job,
                 "reroute": service.run_reroute_job,
+                "stage_b": service.run_stage_b_job,
             }[job["kind"]]
             with institution_snapshot(service, job):
                 usage, model = handler(job)

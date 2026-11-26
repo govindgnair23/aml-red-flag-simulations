@@ -159,7 +159,8 @@ def _intake(args: argparse.Namespace) -> int:
 
 def _run_stage_b(args: argparse.Namespace) -> int:
     """Stage B from the command line, under the same guards as the app: a confirmed institution
-    profile and cards approved in the app (``list_approved_cards``)."""
+    profile and cards approved in the app (``list_approved_cards``). The run is recorded in the
+    app's ``runs`` table, so the app lists it."""
     import json
 
     from redflag_sim.app.service import Service, list_approved_cards
@@ -183,16 +184,26 @@ def _run_stage_b(args: argparse.Namespace) -> int:
         # detector results) must stay where they can't be read.
         print(f"The run directory must be inside your home folder: {run_dir}")
         return 2
+    service = Service(paths)
+    service.record_cli_run(spec, run_dir)  # so the app's Results page lists CLI runs too
     try:
         result = run_stage_b(spec, approved, backend, run_dir, institution=active_profile(paths),
                              model=getattr(backend, "spec", "") or "", backend=backend.label, on_progress=print,
-                             unavailable=Service(paths).unrunnable_cards())
+                             unavailable=service.unrunnable_cards())
     except RunError as exc:
+        service.end_cli_run(spec.run_id, "failed", f"This run can't go on: {exc}.")
         print(f"Can't run: {exc}")
         return 2
     except BackendError as exc:
+        service.end_cli_run(spec.run_id, "stopped", f"The model call failed: {exc}. Run the same command again "
+                                                    "to resume; finished episodes are kept.")
         print(f"The model call failed: {exc}\nRun the same command again to resume; finished episodes are kept.")
         return 1
+    except BaseException:
+        service.end_cli_run(spec.run_id, "stopped", "The command was stopped during this run. Run the same "
+                                                    "command again to resume; finished episodes are kept.")
+        raise
+    service.finish_run(spec.run_id, result)
     print(f"{spec.run_id}: {result.status}, {len(result.accepted)} of {len(result.records)} episodes; "
           f"see {(result.bundle_dir or run_dir) / 'report.md'}")
     return 0 if result.status != "failed" else 1

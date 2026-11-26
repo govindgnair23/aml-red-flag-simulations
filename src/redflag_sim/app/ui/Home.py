@@ -29,6 +29,8 @@ pages = st.navigation([
     st.Page("pages/edge.py", title="Edge questions", icon="❓"),
     st.Page("pages/behavior.py", title="Review examples", icon="🔎"),
     st.Page("pages/approve.py", title="Approve", icon="✅"),
+    st.Page("pages/runs.py", title="Create test data", icon="🧪"),
+    st.Page("pages/results.py", title="Results", icon="📦"),
     st.Page("pages/technical.py", title="Technical details", icon="🛠️"),
     st.Page("pages/settings.py", title="Settings", icon="🔑"),
 ])
