@@ -48,7 +48,7 @@ This is project A of two. It also lays the ground for project B, which tests the
 
 **Institution and segment suggestions**
 
-- **R83. Institution kind and lines of business.** The Institution page gains the institution's kind (community bank or credit union, regional bank, large or global bank) and its main lines of business (retail, small business, commercial, private banking, money services, correspondent, ...). Both are part of the versioned institution profile (R67–R82).
+- **R83. Institution kind and lines of business.** The Institution page gains the institution's kind (community bank or credit union, regional bank, large or global bank) and its main lines of business (retail, small business, commercial, private banking, money services, correspondent, ...). They are versioned and audited with the institution's settings, but kept outside the generation profile (R67–R82), so changing them never changes generated activity. *(Amended 2026-12-02 during planning: each draft records the revision it was drafted from.)*
 - **R84. Suggested segments.** From R83, the agent suggests a short list of customer segments (about 3–8) in plain language, each with one sentence on who they are. The user may pick suggested segments or describe their own; a described segment goes through the same drafting (R86).
 - **R85. Only segments the data can hold.** A segment is offered only if the template vocabulary (R87) can express its normal activity. Anything else is shown as "coming later" with the reason, never approximated.
 
