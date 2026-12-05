@@ -8,8 +8,11 @@ from redflag_sim.app.service import (
     MIN_PERIOD_MONTHS,
     RESUMABLE,
     RUN_ACTIVE,
+    AppError,
+    NeedsWidening,
     default_period,
 )
+from redflag_sim.app.ui import widening
 from redflag_sim.app.ui.common import (
     act,
     institution_problem,
@@ -19,6 +22,7 @@ from redflag_sim.app.ui.common import (
 )
 from redflag_sim.stage_b.ground_truth import plain_name
 
+SEGMENT_LABEL = "Customer segments to draw customers from"
 RUN_WORDS = {
     "queued": "Waiting to start",
     "running": "Running",
@@ -31,8 +35,9 @@ RUN_WORDS = {
 session = require_session()
 st.title("Create test data")
 st.write(
-    "**What you are deciding:** which approved red flags to plant in a set of test customers, how many "
-    "episodes (customer stories) to make, and over which period. **What happens next:** the system writes "
+    "**What you are deciding:** which approved red flags to plant in a set of test customers, which approved "
+    "customer segments the customers come from, how many episodes (customer stories) to make, and over which "
+    "period. **What happens next:** the system writes "
     "each episode, checks that every planted red flag is really there, adds ordinary customers around them, "
     "and gives you three separate downloads on **Results**: data for your monitoring system, a pack for an "
     "investigator, and a private answer key."
@@ -67,6 +72,20 @@ if active is None:
         reason = (" ".join(unavailable[flag_id]) if flag_id in unavailable
                   else "It changed since it was approved; check and approve it again.")
         st.caption(f"Can't be used: **{plain_name(flag_id)}**. {reason}")
+    segment_names: dict[str, str] = {}
+    for t in service().approved_segments():
+        segment_names[t.name if t.name not in segment_names else f"{t.name} ({len(segment_names) + 1})"] = \
+            t.segment_id
+    if segment_names:
+        chosen_segments = st.multiselect(
+            SEGMENT_LABEL, list(segment_names), default=list(segment_names),
+            placeholder="Choose one or more customer segments",
+            help="Episode customers and the ordinary customers around them both come from these segments, so "
+                 "each red flag sits among its peers. Only approved segments are listed.")
+    else:
+        chosen_segments = []
+        st.warning("Approve at least one customer segment first: test customers are drawn from approved segments.")
+    st.page_link("pages/segments.py", label="Review or add customer segments", icon="👥")
     n_episodes = st.number_input("How many episodes", min_value=1, max_value=MAX_EPISODES, value=10, step=1,
                                  help=f"At most {MAX_EPISODES} per run. Each episode is one customer story.")
     period = st.date_input("Test period", value=default_period(datetime.now().astimezone().date()),
@@ -81,13 +100,23 @@ if active is None:
     complete_period = isinstance(period, tuple | list) and len(period) == 2
     if not complete_period:
         st.warning("Choose both the first and the last day of the test period.")
-    if st.button("Start the run", type="primary", disabled=not complete_period):
-        run_id = act(service().start_run, session, flag_ids=[labels[name] for name in chosen],
-                     n_episodes=int(n_episodes), period_start=period[0], period_end=period[1],
-                     max_flags=int(max_flags))
-        if run_id:
+    flag_ids = [labels[name] for name in chosen]
+    segment_ids = [segment_names[name] for name in chosen_segments]
+    left = widening.left_out(flag_ids, segment_ids)
+    if segment_names and st.button("Start the run", type="primary", disabled=not complete_period):
+        try:
+            run_id = service().start_run(session, flag_ids=flag_ids, n_episodes=int(n_episodes),
+                                         period_start=period[0], period_end=period[1], max_flags=int(max_flags),
+                                         segment_ids=segment_ids, left_out=left)
+        except NeedsWidening as exc:
+            widening.remember(exc.offers)
+        except AppError as exc:
+            st.error(str(exc))
+        else:
+            widening.forget()
             st.session_state["run_id"] = run_id
             st.rerun()
+    widening.show(session, flag_ids, segment_ids)
 else:
     st.subheader("Run in progress")
     st.write(f"**{active['run_id']}**, {active['spec']['n_episodes']} episode(s). One run at a time; the form "

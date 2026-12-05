@@ -11,6 +11,7 @@ from streamlit.testing.v1 import AppTest
 
 from redflag_sim.app import jobs
 from redflag_sim.app.ui import common
+from redflag_sim.segments import checks
 
 from .conftest import HEADERS, TOKEN
 from .test_runs_service import (
@@ -21,16 +22,21 @@ from .test_runs_service import (
 )
 
 HOME = Path(common.__file__).with_name("Home.py")
+RETAIL = "retail_salaried"
 
 
 @pytest.fixture
 def ui(tmp_path, monkeypatch):
+    monkeypatch.setattr(checks, "check_segments", lambda *args, **kwargs: [])  # no clashes, no detectors run
     service = make_runs_service(tmp_path / "home")
     for flag in FLAGS:
         approve_directly(service, flag)
+    session = service.open_session(TOKEN, HEADERS)
+    service.approve_segment(session, RETAIL)
+    jobs.run_pending(service)
     monkeypatch.setattr(common, "SERVICE_OVERRIDE", service)
     monkeypatch.setattr(common, "HEADERS_OVERRIDE", HEADERS)
-    return service, service.open_session(TOKEN, HEADERS)
+    return service, session
 
 
 def _app(page: str, **state) -> AppTest:
@@ -59,7 +65,7 @@ def test_the_form_shows_the_estimate_before_start_and_offers_runnable_cards_by_p
     text = _text(at)
     assert "Expected time" in text and "unknown (set prices in Settings)" in text
     assert any(b.label == "Start the run" for b in at.button)
-    [flags] = at.multiselect
+    flags = next(m for m in at.multiselect if m.label == "Red flags to include")
     assert set(flags.options) == {"Cash structuring", "Funnel account"}
 
 
@@ -68,7 +74,7 @@ def test_a_card_that_cant_run_is_listed_with_its_reason(ui):
     detector = service.paths.card_dir(FLAGS[1]) / "detector.sql"
     detector.write_text(detector.read_text() + "\n-- edited\n")
     at = _app("runs")
-    [flags] = at.multiselect
+    flags = next(m for m in at.multiselect if m.label == "Red flags to include")
     assert flags.options == ["Cash structuring"]
     assert "Funnel account" in _text(at) and "changed since it was approved" in _text(at)
 
@@ -76,7 +82,7 @@ def test_a_card_that_cant_run_is_listed_with_its_reason(ui):
 def test_starting_a_run_queues_it_and_shows_its_progress(ui):
     service, _ = ui
     at = _app("runs")
-    at.multiselect[0].select("Cash structuring").run()
+    next(m for m in at.multiselect if m.label == "Red flags to include").select("Cash structuring").run()
     next(b for b in at.button if b.label == "Start the run").click().run()
     assert not at.exception, at.exception
     [run] = service.runs()
@@ -94,7 +100,7 @@ def test_a_refused_start_is_shown_as_a_message(ui):
 def test_a_stopped_run_shows_resume(ui):
     service, session = ui
     run_id = service.start_run(session, flag_ids=[FLAGS[0]], n_episodes=2,
-                               period_start=date(2024, 7, 1), period_end=date(2025, 6, 30))
+                               period_start=date(2024, 7, 1), period_end=date(2025, 6, 30), segment_ids=[RETAIL])
     service.store.run("UPDATE jobs SET state = 'failed', error = ? WHERE id = ?", jobs.CRASH_MESSAGE,
                       service.run(run_id)["job_id"])
     at = _app("runs")

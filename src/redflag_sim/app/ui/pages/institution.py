@@ -1,5 +1,6 @@
 import streamlit as st
 
+from redflag_sim.app.segments_service import ABOUT_KINDS
 from redflag_sim.app.ui.common import act, require_session, service
 from redflag_sim.world.codes import CODES
 from redflag_sim.world.institution import (
@@ -19,8 +20,12 @@ st.write(
     "**What you are deciding:** what your institution allows, so the test data never contains a transaction "
     "your systems would refuse: which transaction types you offer, the hard limits per account for individual "
     "and business customers, and when tellers take cash. These settings never change what a red flag means. "
-    "**What happens next:** every example and episode the system builds stays within them."
+    "Also say what kind of institution this is and its main lines of business, so the AI can suggest the "
+    "customer segments typical for you. **What happens next:** every example and episode the system builds "
+    "stays within these settings."
 )
+KIND_WORDS = {"community": "Community bank or credit union", "regional": "Regional bank",
+              "large": "Large or global bank"}
 
 try:
     current = service().institution()
@@ -124,3 +129,19 @@ if not service().institution_confirmed():
             act(service().save_institution, session, candidate)
         act(service().confirm_institution, session)
         st.rerun()
+
+st.subheader("What kind of institution this is")
+st.write("Used only to suggest and draft customer segments; it never changes the transactions themselves.")
+about = service().institution_about()
+words = [KIND_WORDS[k] for k in ABOUT_KINDS]
+kind_word = st.radio("What kind of institution is this?", words, horizontal=True,
+                     index=words.index(KIND_WORDS[about["kind"]]) if about.get("kind") in KIND_WORDS else None)
+lines_text = st.text_area("Main lines of business (one per line)", value="\n".join(about.get("lines", [])),
+                          placeholder="Retail banking\nSmall business\nCommercial lending")
+if about.get("revision"):
+    st.caption(f"Saved: revision {about['revision']}")
+if st.button("Save kind and lines of business", disabled=kind_word is None):
+    kind = next(k for k, w in KIND_WORDS.items() if w == kind_word)
+    revision = act(service().save_institution_about, session, kind, lines_text.splitlines())
+    if revision:
+        st.success(f"Saved as revision {revision}.")
