@@ -103,7 +103,7 @@ Expected: PASS
   - `export` writes `answer/true_profiles.json` (`{customer_id: profile.to_dict()}`), only when the world has true profiles.
   - `verify.realized(rows: Sequence[Mapping[str, str]], account_ids: Collection[str], *, exclude: Sequence[tuple[date, date]] = ()) -> dict[str, float]` and `verify.mismatches(profile: TrueProfile, rows, account_ids, *, exclude=(), tolerance: float = 0.25) -> list[str]`: shares, monthly totals and counts measured on the customer's own accounts' exported rows, whole months only, skipping the given windows, compared with the facts. Postings the institution dropped count as mismatches, never as silent gaps.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_same_seed_same_profile_and_rows`: two worlds with seed 7 give identical `true_profiles.json` and `transactions.csv` bytes.
   - `test_facts_stay_inside_the_template_ranges` over 200 draws.
   - `test_realized_activity_matches_the_facts`: for a restaurant fixture template, 50 seeds, `verify.mismatches` is empty for every customer.
@@ -116,19 +116,19 @@ Expected: PASS
   - `test_existing_defaults_are_untouched`: the committed Stage A example and `background_worlds` rebuild byte-identically (hash the CSVs before and after).
   - `test_true_profiles_hold_no_flag_words`: scanning `true_profiles.json` for every repo card id and tag finds nothing.
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
 Run: `uv run pytest tests/segments tests/world/test_profiled_customer.py -q`
 Expected: FAIL
 
-- [ ] **Step 3: Implement** the three rules, `truth.py`, `activity.py`, `verify.py`, the `World` method and the export. `SupplierPayments` draws its supplier names once per customer (stable draws), so `regular_suppliers` is a real recurring count. `Receipts` splits monthly revenue into cash, card settlements and checks by the drawn shares, scaled by the seasonality factor for the month (`summer_peak` ×1.3 Jun–Aug, `winter_peak` ×1.3 Dec–Feb, `year_end_peak` ×1.4 Nov–Dec, else ×1.0).
+- [x] **Step 3: Implement** the three rules, `truth.py`, `activity.py`, `verify.py`, the `World` method and the export. `SupplierPayments` draws its supplier names once per customer (stable draws), so `regular_suppliers` is a real recurring count. `Receipts` splits monthly revenue into cash, card settlements and checks by the drawn shares, scaled by the seasonality factor for the month (`summer_peak` ×1.3 Jun–Aug, `winter_peak` ×1.3 Dec–Feb, `year_end_peak` ×1.4 Nov–Dec, else ×1.0).
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `uv run pytest tests/segments tests/world -q`
 Expected: PASS
 
-- [ ] **Step 5: Commit** (`Draw true profiles and generate activity from them`)
+- [x] **Step 5: Commit** (`Draw true profiles and generate activity from them`)
 
 ### Task 3: Built-in segments and the segment background
 
