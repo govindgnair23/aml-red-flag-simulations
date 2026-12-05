@@ -1,7 +1,7 @@
 ---
 title: "feat: World core and Stage A detector prototype"
 type: feat
-status: active
+status: completed
 date: 2026-09-30
 origin: docs/brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md
 ---

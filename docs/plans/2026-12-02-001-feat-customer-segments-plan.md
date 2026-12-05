@@ -38,7 +38,7 @@ supersedes: docs/plans/2026-11-11-002-feat-red-flag-type-coverage-plan.md Units 
 1. **A template whose costs outrun its income** (user widens payroll or rent): a business overdraws, as the background did before 2026-11-26. Expect `validate_template` to refuse it in plain words, and a 300-seed sweep to find no overdraft for every built-in and fixture template (Task 2).
 2. **A setting the institution can't serve** (wires switched off, a cash-share above what the deposit limits allow): expect drafting and adjusting to refuse with the reason, and an institution change to flag an approved template (Tasks 1, 6).
 3. **Malformed user adjustments** (low above high, a negative share, shares summing past 100%, an unknown country code): expect a plain refusal and no new version (Task 1).
-4. **A run whose red flags fit only some chosen segments, or none**: expect each flag allocated only to segments it fits, and a refusal naming the missing activity when it fits none (Task 4).
+4. **A run whose red flags fit only some chosen segments, or none**: expect each flag allocated only to segments it fits, and an offer to widen each segment that lacks the activity (R92a); declining leaves the flag out of that segment, and a flag left in no segment is refused with the reason (Tasks 4, 6, 8).
 5. **An episode script that creates a bank customer without a slot profile, or changes a profiled customer's ordinary activity**: expect `check_episode` to report it as generator feedback, never silent acceptance (Task 4).
 
 ---
@@ -263,12 +263,17 @@ Expected: PASS
   - `ensure_builtin_segments()`: inserts `BUILTIN` as `draft` version 1 on first start (R94a).
   - Approving a card or a template, and saving the institution, queue a fresh `segment_check` over every approved detector and every approved template (alone and mixed).
   - `_write_institution` also marks approved templates whose `validate_template` now fails as `needs_review` (R96a).
-  - `start_run(..., segment_ids: list[str])` and `redflag-sim run --segments` are refused when the list is empty, a segment isn't approved, a flag fits none of them (`fit.fits` reasons), or there is no **successful** `segment_checks` row for the exact `check_key` of (all approved detectors, the chosen templates' pinned versions, the current institution); a pending check says "still checking", a clash shows its example. `run_stage_b_job` and resume load the pinned template versions, never the latest.
+  - **Widening offers (R92a, the user's middle path).** `start_run` raises `NeedsWidening(offers: list[WideningOffer])` before any other refusal about fit, with `WideningOffer(segment_id: str, flag_id: str, missing: tuple[str, ...], message: str)` and `message` in plain words ("Small restaurants don't send foreign wires. Add rare ordinary foreign supplier wires to their normal?"). `Service.widen_segment(session, segment_id, flag_id) -> int` queues a `segment_draft` job that redrafts from the current approved version with `planned_kinds` widened by the missing kinds (the author still gets kinds only); the result is a new **draft** version the user reviews and approves, with its checks, before the run can start. `start_run(..., left_out: Mapping[str, Sequence[str]] = {})` records a "No": `left_out[flag_id]` lists segments that flag must not be placed in; the allocator honours it.
+  - `start_run(..., segment_ids: list[str])` and `redflag-sim run --segments` are refused when the list is empty, a segment isn't approved, a flag is left in no segment (`fit.fits` reasons plus the user's "No"s), or there is no **successful** `segment_checks` row for the exact `check_key` of (all approved detectors, the chosen templates' pinned versions, the current institution); a pending check says "still checking", a clash shows its example. `run_stage_b_job` and resume load the pinned template versions, never the latest.
 
 - [ ] **Step 1: Write the failing tests:**
   - `test_saving_needs_a_session_and_a_valid_template` (Review Focus 3).
   - `test_versions_are_frozen_and_adjusting_makes_a_new_version`.
   - `test_approval_submits_one_check_and_a_clash_blocks_the_pairing`: with a fake clashing detector, `start_run` naming that flag and segment is refused with the plain example; another segment still runs.
+  - `test_a_missing_activity_offers_widening`: a foreign-wire fixture card with a domestic segment raises `NeedsWidening` with one offer naming the segment and the activity; nothing is created.
+  - `test_yes_makes_a_draft_version_that_needs_approval`: `widen_segment` queues one draft job; until the new version is approved and checked, `start_run` still offers or refuses; afterwards it starts and pins the new version.
+  - `test_no_leaves_the_flag_out_of_that_segment`: with `left_out`, the run starts and no slot puts that flag in that segment; with every segment declined, the start is refused with the reason.
+  - `test_widening_never_changes_an_earlier_run`: a run pinned to v1 resumes on v1 after v2 is approved.
   - `test_a_pending_check_blocks_the_run` and `test_a_missing_check_blocks_the_run`.
   - `test_an_unselected_clashing_card_blocks_the_run` (the final check would fail on it).
   - `test_a_mixed_only_clash_blocks_only_that_mix`.
@@ -307,7 +312,8 @@ Expected: PASS
   - `suggest_segments(about: dict, institution: Profile, backend: AuthorBackend, workspace: Path) -> list[Suggestion]`, `Suggestion(name: str, description: str, expressible: bool, reason: str)`; 3–8 items, from `suggestions.json` the author writes.
   - `draft_template(name: str, description: str, about: dict, institution: Profile, planned_kinds: frozenset[str], backend: AuthorBackend, workspace: Path, *, answers: Mapping[str, str] = {}) -> SegmentTemplate`: the author writes `template.json`; code validates it and gives the author up to 2 repair rounds with `validate_template` problems, as `intake/author.py` does.
   - `questions_for(template: SegmentTemplate, about: dict, backend, workspace) -> list[Question]`, `Question(setting: str, text: str)`; answers go back through `draft_template(..., answers=...)`.
-  - `Service.suggest_segments(session)`, `draft_segment(session, name, description, planned_flag_ids)`, `ask_more(session, segment_id)`, `answer_questions(session, segment_id, answers)`; `planned_flag_ids` become `planned_kinds` through `fit.activity_kinds` in the service, so the author receives kinds only.
+  - `Service.suggest_segments(session)`, `draft_segment(session, name, description, planned_card_ids)`, `ask_more(session, segment_id)`, `answer_questions(session, segment_id, answers)`; `planned_card_ids` may name **any card in the app, approved or not** (R92: red flag statements are enough; a pasted statement becomes a draft card through Add red flags first). They become `planned_kinds` through `fit.activity_kinds` on each card's current version in the service, so the author receives kinds only.
+  - `draft_template(..., base: SegmentTemplate | None = None)`: with `base`, the author edits that template (used by `widen_segment`) and must keep every setting it doesn't need to change.
 
 - [ ] **Step 1: Write the failing tests** (fake backends that write fixed JSON):
   - `test_each_turn_gets_a_fresh_workspace`: a stale card file planted in the workspace before a draft, repair or question turn is gone when the author runs.
@@ -343,7 +349,8 @@ Expected: PASS
 - Consumes: Task 6–7 service methods.
 - Produces: the "Customer segments" page:
   1. Suggestions (with "Suggest segments" and "Describe your own"), "coming later" items with their reason.
-  2. For a chosen segment: the plain summary, a sample month table and a 12-month bar chart (`segment_preview`), a control per setting (`adjust_segment`), "Ask me more" (`ask_more` / `answer_questions`), the red flags planned for this segment (multiselect of approved cards, by plain name), and **Approve**.
+  2. For a chosen segment: the plain summary, a sample month table and a 12-month bar chart (`segment_preview`), a control per setting (`adjust_segment`), "Ask me more" (`ask_more` / `answer_questions`), the red flags planned for this segment (multiselect of every card in the app, approved or not, by plain name, with a link to Add red flags for statements not yet added), and **Approve**.
+  4. On the run form, a `NeedsWidening` offer is shown per segment with **Yes, add it** (`widen_segment`, then a link to review and approve the new version) and **No, leave it out of this segment** (sets `left_out`).
   3. Check results per segment in plain words, with the clash example and links to the card's page.
 
 - [ ] **Step 1: Write the failing AppTests:**
@@ -351,6 +358,7 @@ Expected: PASS
   - `test_approve_is_disabled_while_the_draft_has_problems`.
   - `test_a_clash_is_shown_with_its_example_and_a_card_link`.
   - `test_the_run_form_requires_a_segment_and_lists_only_approved_ones`.
+  - `test_a_widening_offer_shows_yes_and_no_and_no_lets_the_run_start`.
   - `test_institution_kind_and_lines_are_saved`.
 
 - [ ] **Step 2: Run them to see them fail**
@@ -375,6 +383,10 @@ Expected: all pass
 - [ ] **Step 1: Update the four documents.**
 - [ ] **Step 2: Tick this plan's tasks and set `status: completed`.**
 - [ ] **Step 3: Commit** (`Document customer segments`)
+
+## User revision (2026-12-05)
+
+The user chose the middle path for R92/R92a: planned red flags may be unapproved, and a run needing activity a segment lacks offers a new, approved segment version instead of refusing (Tasks 6–8).
 
 ## Review changes (2026-12-02, advisor GPT Astra 6.2)
 

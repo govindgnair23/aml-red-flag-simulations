@@ -1,7 +1,7 @@
 ---
 title: "feat: Stage B episode generator, run bundle and scoring"
 type: feat
-status: active
+status: completed
 date: 2026-11-11
 revised: 2026-11-12
 origin: docs/brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md

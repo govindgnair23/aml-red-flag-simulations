@@ -1,7 +1,7 @@
 ---
 title: "feat: Guided card approval in a local app"
 type: feat
-status: active
+status: completed
 date: 2026-11-09
 origin: docs/brainstorms/2026-09-30-episode-synthesis-redesign-requirements.md
 ---
