@@ -28,6 +28,8 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -60,6 +62,7 @@ DEFAULT_SEEDS: tuple[int, ...] = (11, 12, 13)
 DEFAULT_SIZE = 30
 #: Longest failure text kept in a clash's example.
 _ERROR_CHARS = 300
+_TEMP_ROOT = re.compile(r"<tmp>/redflag-[A-Za-z]+-[A-Za-z0-9_]+")
 
 
 @dataclass(frozen=True)
@@ -147,7 +150,7 @@ def check_segments(
                 if not result.ok:
                     clashes.add(det.flag_id, ids, "detector_error",
                                 f"The {det.flag_id} detector raised an error on ordinary customers in "
-                                f"{_names(population)}: {_short(result.error)}")
+                                f"{_names(population)}: {_short(result.error, work_dir)}")
                 elif result.fired:
                     fired.setdefault(det.flag_id, []).append((world_dir, result))
         for det in dets:
@@ -182,21 +185,27 @@ def _replay(
     if not run.ok or run.world_dir is None:
         clashes.add(det.flag_id, ids, "replay_failed",
                     f"The {det.flag_id} positive example failed to build with {who} ordinary activity "
-                    f"around it: {_short(run.error)}")
+                    f"around it: {_short(run.error, work_dir)}")
         return
     observable = run.world_dir / "observable"
     result = run_detector(det.detector, observable, flag_id=det.flag_id)
     if not result.ok:
         clashes.add(det.flag_id, ids, "detector_error",
                     f"The {det.flag_id} detector raised an error on its positive example with {who} "
-                    f"ordinary activity around it: {_short(result.error)}")
+                    f"ordinary activity around it: {_short(result.error, work_dir)}")
         return
     if not result.fired:
         clashes.add(det.flag_id, ids, "positive_silent",
                     f"The {det.flag_id} detector stayed silent on its own positive example with {who} "
                     "ordinary activity around it.")
         return
-    with (run.world_dir / "answer" / "evidence.csv").open(newline="", encoding="utf-8") as handle:
+    evidence_file = run.world_dir / "answer" / "evidence.csv"
+    if not evidence_file.is_file():
+        clashes.add(det.flag_id, ids, "replay_failed",
+                    f"The {det.flag_id} positive example built with {who} ordinary activity around it, "
+                    "but exported no evidence file, so its planted rows are unknown.")
+        return
+    with evidence_file.open(newline="", encoding="utf-8") as handle:
         evidence = tuple(row["txn_id"] for row in csv.DictReader(handle))
     example = ExampleRun(name=POSITIVE, script=positive, ok=True, expected="fire",
                          observable_dir=observable, evidence_txn_ids=evidence)
@@ -216,10 +225,22 @@ def _names(population: Sequence[SegmentTemplate]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1] + " mixed"
 
 
-def _short(error: str) -> str:
+def _short(error: str, work_dir: Path) -> str:
+    """The failure's last line, with ``work_dir``, temp and sandbox paths replaced by placeholders, so a
+    stored example is the same whichever directory the check ran in."""
     lines = [line.strip() for line in (error or "").strip().splitlines() if line.strip()]
-    text = lines[-1] if lines else "no error text"
+    text = _unpathed(lines[-1] if lines else "no error text", work_dir)
     return text if len(text) <= _ERROR_CHARS else text[: _ERROR_CHARS - 1] + "…"
+
+
+def _unpathed(text: str, work_dir: Path) -> str:
+    tmp = Path(tempfile.gettempdir())
+    places = {str(work_dir): "<work>", str(work_dir.resolve()): "<work>",
+              str(tmp): "<tmp>", str(tmp.resolve()): "<tmp>"}
+    for path in sorted(places, key=len, reverse=True):  # work_dir often lies inside the temp dir
+        text = text.replace(path, places[path])
+    # The runners' own mkdtemp roots (redflag-detect-…, redflag-settings-…) and the sandbox under them.
+    return _TEMP_ROOT.sub("<tmp>/<sandbox>", text)
 
 
 def _safe(flag_id: str) -> str:

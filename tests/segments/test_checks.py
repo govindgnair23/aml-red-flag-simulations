@@ -21,7 +21,6 @@ from redflag_sim.segments.truth import draw_true_profile
 from redflag_sim.stage_b.accept import ApprovedDetector
 from redflag_sim.world import World
 from redflag_sim.world.core import use_normal_override
-from redflag_sim.world.export import export
 from redflag_sim.world.institution import Profile
 from redflag_sim.world.rules import DEFAULT_RETAIL_RULES
 
@@ -208,12 +207,62 @@ def test_no_resampling(tmp_path, monkeypatch):
     assert any(c.kind == "fires_on_ordinary" for c in first)
 
 
+@seatbelt_only
+def test_failure_text_is_stable_across_work_dirs(tmp_path):
+    """Stored examples must not carry work_dir, temp or sandbox paths (Task 6 keys results on them)."""
+    script = "from pathlib import Path\ndef build():\n    raise RuntimeError(f'cannot build in {Path.cwd()}')\n"
+    fails = _detector(tmp_path, "fails", SILENT, positive=script)
+    retail = [BUILTIN["retail_salaried"]]
+    first = check_segments([fails], retail, INSTITUTION, tmp_path / "one", seeds=(11,), size=2)
+    second = check_segments([fails], retail, INSTITUTION, tmp_path / "two" / "deeper", seeds=(11,), size=2)
+    assert first == second
+    (clash,) = [c for c in first if c.kind == "replay_failed"]
+    assert "cannot build in <work>/" in clash.example
+    assert str(tmp_path) not in clash.example
+    assert str(tmp_path.resolve()) not in clash.example
+
+
+def test_failure_text_hides_temp_and_sandbox_paths(tmp_path):
+    import tempfile
+
+    tmp = Path(tempfile.gettempdir())
+    text = (f"boom in {tmp / 'redflag-detect-ab12_x9' / 'sandbox' / 'work' / 'detector.sql'} "
+            f"and {tmp.resolve() / 'redflag-settings-zz' / 'settings.json'} under {tmp_path / 'w'}")
+    short = checks._short(text, tmp_path / "w")
+    assert short == ("boom in <tmp>/<sandbox>/sandbox/work/detector.sql and <tmp>/<sandbox>/settings.json "
+                     "under <work>")
+
+
+@seatbelt_only
+def test_a_build_without_evidence_is_a_replay_failure(tmp_path, monkeypatch):
+    real = checks.run_build
+
+    def no_evidence(*args, **kwargs):
+        run = real(*args, **kwargs)
+        (run.world_dir / "answer" / "evidence.csv").unlink()
+        return run
+
+    monkeypatch.setattr(checks, "run_build", no_evidence)
+    detector = ApprovedDetector.from_files(load_card(STRUCTURING), STRUCTURING / "detector.sql")
+    clashes = check_segments([detector], [BUILTIN["retail_salaried"]], INSTITUTION, tmp_path / "w",
+                             seeds=(11,), size=2)
+    assert _kinds(clashes) == {("replay_failed", ("retail_salaried",))}
+    assert "evidence" in clashes[0].example
+
+
 # --------------------------------------------------------------------------- replay contract
-def _replay_world(override) -> World:
-    """The structuring positive's own build, in-process, under ``override``."""
+#: A hand-written script with a positive's shape (never a committed model-written example).
+OVERRIDE_POSITIVE = FIXTURES / "override_positive.py"
+#: SHA-256 of the committed structuring positive's customers, accounts, transactions and evidence
+#: CSVs, built by ``run_build`` with no override at commit 91ce164 (before the override existed).
+STRUCTURING_POSITIVE_SHA = "289e436356c3c705404d9a4c78fba7ed304301aecf6cb4d502a26ed1ba2c325d"
+
+
+def _fixture_world(override) -> World:
+    """The hand-written fixture's build, in-process, under ``override``."""
     import importlib.util
 
-    spec = importlib.util.spec_from_file_location("positive_under_test", STRUCTURING / "examples" / "positive.py")
+    spec = importlib.util.spec_from_file_location("override_positive_fixture", OVERRIDE_POSITIVE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     use_normal_override(override)
@@ -226,24 +275,34 @@ def _replay_world(override) -> World:
 def test_the_override_replaces_the_planted_customers_ordinary_rules():
     template = _template("restaurant")
     profile = draw_true_profile(World(seed=11, institution=INSTITUTION), template, "replay/restaurant")
-    world = _replay_world(profile.to_dict())
+    world = _fixture_world(profile.to_dict())
     (model,) = world._normal_models
-    assert [r.name for r in model.rules] == [r.name for r in activity.rules_for(profile)]
+    assert model.rules == activity.rules_for(profile)
     assert world.normal_override == profile
+    world.build()  # the intervention's replace="cash_deposits" still resolves
 
 
-def test_without_an_override_the_positive_is_byte_identical(tmp_path):
-    plain = _replay_world(None)
-    assert [r.name for r in plain._normal_models[0].rules] == [r.name for r in DEFAULT_RETAIL_RULES]
-    import importlib.util
+def test_without_an_override_the_fixture_keeps_its_own_rules():
+    world = _fixture_world(None)
+    assert world.normal_override is None
+    assert world._normal_models[0].rules == tuple(DEFAULT_RETAIL_RULES)
 
-    spec = importlib.util.spec_from_file_location("positive_again", STRUCTURING / "examples" / "positive.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    a = export(plain, tmp_path / "a").observable_dir
-    b = export(module.build(), tmp_path / "b").observable_dir
-    for name in ("customers.csv", "accounts.csv", "transactions.csv"):
-        assert (a / name).read_bytes() == (b / name).read_bytes()
+
+@seatbelt_only
+def test_without_an_override_the_committed_positive_builds_as_before(tmp_path):
+    """The model-written positive runs only in the sandbox; its output matches the pre-override hash."""
+    import hashlib
+
+    from redflag_sim.stage_b.episode import run_build
+
+    run = run_build(STRUCTURING / "examples" / "positive.py", tmp_path / "b", institution=INSTITUTION,
+                    normal_override=None)
+    assert run.ok, run.error
+    digest = hashlib.sha256()
+    for rel in ("observable/customers.csv", "observable/accounts.csv", "observable/transactions.csv",
+                "answer/evidence.csv"):
+        digest.update((run.world_dir / rel).read_bytes())
+    assert digest.hexdigest() == STRUCTURING_POSITIVE_SHA
 
 
 def test_only_the_first_customer_given_a_normal_model_is_overridden():
