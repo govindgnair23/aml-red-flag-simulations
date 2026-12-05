@@ -286,6 +286,15 @@ def test_changed_ordinary_activity_is_feedback(tmp_path, structuring_card):
     assert "apply_normal_model" in problems[0]
 
 
+@seatbelt_only
+def test_changed_declared_fields_are_feedback(tmp_path, structuring_card):
+    report = _episode(tmp_path, structuring_card, _knob(PROFILED, "REDECLARE"))
+    assert report.built
+    problems = [p for p in report.problems if "declared" in p and "slot profile 0" in p]
+    assert len(problems) == 1, report.problems
+    assert "pilot" in problems[0] and "occupation" in problems[0] and "expected monthly volume" in problems[0]
+
+
 class ProfiledAuthor:
     """Writes the profiled fixture for every slot holding only the structuring flag; nothing otherwise."""
 

@@ -25,6 +25,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -481,6 +482,7 @@ def _profile_problems(slot: Slot, run: BuildRun) -> list[str]:
         except TrueProfileError as exc:  # the slot's own profile: a planning bug, not the script's
             out.append(f"Slot profile {index} is malformed: {exc}")
             continue
+        out += _declared_problems(c, who, profile, index)
         own = [a["account_id"] for a in accounts if a["customer_id"] == cid]
         found = mismatches(profile, rows, own, exclude=windows)
         if found:
@@ -491,6 +493,31 @@ def _profile_problems(slot: Slot, run: BuildRun) -> list[str]:
                 "red flag window, with world.intervene."
             )
     return out
+
+
+def _declared_problems(customer: Mapping[str, str], who: str, profile: Any, index: int) -> list[str]:
+    """A profiled customer's observable declared fields must be the ones its profile gives (R93a)."""
+    from redflag_sim.segments.activity import declared_fields
+
+    declared = declared_fields(profile)
+    found = []
+    if customer.get("type") != profile.customer_type:
+        found.append(f"customer type {customer.get('type')!r} (the profile says {profile.customer_type!r})")
+    if customer.get("occupation_or_industry") != declared["occupation"]:
+        found.append(f"occupation {customer.get('occupation_or_industry')!r} (the profile declares "
+                     f"{declared['occupation']!r})")
+    try:
+        volume = Decimal(customer.get("expected_monthly_volume") or "NaN")
+    except InvalidOperation:
+        volume = Decimal("NaN")
+    if volume.is_nan() or volume != Decimal(declared["expected_monthly_volume"]):
+        found.append(f"expected monthly volume {customer.get('expected_monthly_volume')!r} (the profile declares "
+                     f"{declared['expected_monthly_volume']})")
+    if not found:
+        return []
+    return [(f"Customer {who}'s declared fields differ from slot profile {index}: {'; '.join(found)}. Leave "
+             "the customer as world.add_profiled_customer made it; don't change its type, occupation or "
+             "expected monthly volume.")]
 
 
 def check_episode(slot: Slot, cards: Mapping[str, Card], run: BuildRun) -> EpisodeReport:

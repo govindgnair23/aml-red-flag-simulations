@@ -19,6 +19,7 @@ SETTINGS = {"n_deposits": 4, "window_days": 4, "deposit_amount": 9000, "n_accoun
 NO_PROFILE = False     # a second bank customer made with add_customer, not from a slot profile
 CHANGE_NORMAL = False  # extra ordinary card purchases on the profiled customer every month
 REUSE = False          # slot profile 0 used for a second customer
+REDECLARE = False      # the profiled customer's declared occupation and volume overwritten
 
 
 def _days(n, span):
@@ -79,4 +80,7 @@ def build(settings=None):
             month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
     if REUSE:
         world.add_profiled_customer(0, history_start=HISTORY[0], end=HISTORY[1])
+    if REDECLARE:
+        object.__setattr__(customer, "occupation_or_industry", "pilot")
+        object.__setattr__(customer, "expected_monthly_volume", 999_000)
     return world
