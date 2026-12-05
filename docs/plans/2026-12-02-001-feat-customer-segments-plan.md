@@ -142,7 +142,7 @@ Expected: PASS
   - `builtin.BUILTIN: dict[str, SegmentTemplate]` with ids `retail_salaried`, `small_business`, version 1, set to today's default behaviour's ranges (salary $3,000–$6,000/month; business revenue $15,000–$30,000 with about 10% cash).
   - `SegmentBackground(templates: Sequence[SegmentTemplate])` implementing `populate(world, *, size, start, end)`: customer `i` gets template `i % len(templates)` (templates sorted by `segment_id`), profile key `f"background/{segment_id}/{i}"`, `history_start = start`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_builtins_validate_against_the_default_institution`.
   - `test_builtins_never_overdraw_over_300_seeds` (Review Focus 1).
   - `test_background_is_identical_whatever_the_red_flags_and_run_id` (R92a): two `RunSpec`s with **different `run_id`s**, the same seed, period, institution and templates, one with an extra compatible flag, produce byte-identical `background/observable/*.csv` (all four tables) and `answer/true_profiles.json`.
@@ -150,19 +150,19 @@ Expected: PASS
   - `test_every_background_customer_has_a_true_profile`.
   - `test_customers_are_spread_over_the_templates`: with two templates and size 10, five each.
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
 Run: `uv run pytest tests/stage_b/test_background_segments.py -q`
 Expected: FAIL
 
-- [ ] **Step 3: Implement** the YAML files, `builtin.py` (loads them with `SegmentTemplate.from_dict`) and `SegmentBackground`.
+- [x] **Step 3: Implement** the YAML files, `builtin.py` (loads them with `SegmentTemplate.from_dict`) and `SegmentBackground`.
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `uv run pytest tests/stage_b -q`
 Expected: PASS
 
-- [ ] **Step 5: Commit** (`Add built-in segments and a segment background provider`)
+- [x] **Step 5: Commit** (`Add built-in segments and a segment background provider`)
 
 ### Task 4: Stage B runs on segments
 
