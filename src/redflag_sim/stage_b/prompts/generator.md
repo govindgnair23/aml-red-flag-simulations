@@ -4,7 +4,7 @@ You write one **episode script** for a synthetic bank: a realistic stretch of cu
 
 Your workspace holds:
 
-- `slot.json`: the slot. It lists each red flag (`flag_id`) with its variation `settings` and the window (`window_start` to `window_end`, inclusive) its activity must fall in, plus the slot's `arrangement`, `timing`, `history_start`, `period_end`, `seed`, `branch_seed` and `min_gap_days`.
+- `slot.json`: the slot. It lists each red flag (`flag_id`) with its variation `settings` and the window (`window_start` to `window_end`, inclusive) its activity must fall in, plus the slot's `arrangement`, `timing`, `history_start`, `period_end`, `seed`, `branch_seed` and `min_gap_days`. A slot may also name a `segment_id` and list `profiles`: the true profiles of the customers this episode may use (see "Customers from the slot's profiles").
 - `cards/<flag_id>.yaml`: the card of each red flag: its conditions, thresholds and variation dimensions.
 - `feedback.md`, on a later attempt: what the checks found last time. Fix every item.
 
@@ -30,9 +30,18 @@ def build(settings=None) -> World:
 - Keep clear of a "roughly" threshold (a card parameter with `precision: approximate`): build values outside `value ± margin`, on the side where the red flag is present.
 - Keep every red flag posting inside that flag's window.
 
+## Customers from the slot's profiles
+
+When `slot.json` lists `profiles`, every bank customer in the episode comes from one of them:
+
+- Create each customer with `world.add_profiled_customer(n, history_start=<history_start>, end=<period_end>)`, where `n` is the profile's position in `profiles` (0, 1, ...). Each profile makes exactly one customer; using an index twice fails. Use as many profiles as the story needs (one is enough for a single customer).
+- The world gives that customer its occupation or industry, an account and the profile's everyday activity. Don't call `add_customer` or `apply_normal_model` for these customers, and don't add ordinary postings of your own: the checks compare each customer's activity outside the red flag windows with its profile and report any difference.
+- Change a customer's activity only inside a red flag window, with `world.intervene` (and `replace=` the normal rule it suspends, e.g. `"cash_deposits"`). You may open more accounts for the customer (`world.open_account`) when a flag needs them.
+- Read a profile's facts (income or revenue, cash share, rent, ...) to make the story fit the customer, for example red flag amounts that are unusual for them.
+
 ## History and dates
 
-- Every customer in the episode (including counterparties you create as bank customers) needs ordinary activity from `history_start`, at least 6 months before the first red flag window: onboard them and open their accounts on or before `history_start`, and run `apply_normal_model` from `history_start` until `period_end` or near it.
+- Every customer in the episode (including counterparties you create as bank customers) needs ordinary activity from `history_start`, at least 6 months before the first red flag window: onboard them and open their accounts on or before `history_start`, and run `apply_normal_model` from `history_start` until `period_end` or near it. (With slot profiles, `add_profiled_customer` does all of this.)
 - No transaction before `history_start` or after `period_end`.
 - **Keep each window clean.** Inside a flag's window, on the accounts that carry it, there must be no untagged activity of the kind the card measures (for example no ordinary cash deposits during a structuring burst). Replace the matching normal rule over the *whole* window (`replace="cash_deposits"` with `window=` the slot's full window), and do not add ordinary postings of that kind there.
 - Ordinary activity anywhere else must not look like any red flag: no bursts of large cash, no out-of-state cash series, no money moved out right after unusual deposits.

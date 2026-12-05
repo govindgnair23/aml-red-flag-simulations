@@ -6,7 +6,9 @@ The order is:
    ``app.service.list_approved_cards``); cards the institution can't run are left out and
    reported "not available at this institution". The institution profile is resolved once
    and used for every build in the run.
-2. **Plan:** flag profiles, the allocator and the feasibility probe (``plan_run``).
+2. **Plan:** flag profiles, the allocator and the feasibility probe (``plan_run``). With
+   segments, the allocator gives each slot a segment its flags fit and true profiles drawn
+   from it, and the background comes from the segments (``SegmentBackground``).
 3. **Slots**, in order. Each finished slot is persisted (``slots/<slot_id>/outcome.json``),
    so a rerun of the same run directory skips it.
 4. **Background**, **combine**, **cuts** and the **final check** (``combine.py``).
@@ -33,11 +35,13 @@ from typing import Any
 from redflag_sim.institution_cards import unrunnable
 from redflag_sim.institution_runtime import active_profile
 from redflag_sim.seeding import derive_effective_seed
+from redflag_sim.segments.template import SegmentTemplate
 from redflag_sim.stage_a.backends import AuthorBackend
 from redflag_sim.stage_b import bundle, report
 from redflag_sim.stage_b.accept import ApprovedDetector, cards_needing_review
-from redflag_sim.stage_b.allocate import allocate
+from redflag_sim.stage_b.allocate import AllocationError, allocate, eligible_segments
 from redflag_sim.stage_b.background import BackgroundProvider, build_background
+from redflag_sim.stage_b.background_segments import SegmentBackground
 from redflag_sim.stage_b.combine import (
     BACKGROUND,
     CheckResult,
@@ -56,13 +60,22 @@ from redflag_sim.stage_b.feasibility import (
     probe_allocation,
 )
 from redflag_sim.stage_b.generator import SlotOutcome, generate_episode
-from redflag_sim.stage_b.spec import Allocation, Relaxation, RunSpec, Slot, shared_seed
+from redflag_sim.stage_b.spec import (
+    Allocation,
+    Relaxation,
+    RunSpec,
+    SegmentRef,
+    Slot,
+    shared_seed,
+)
 from redflag_sim.world.institution import Profile
 
 POSITIVE = Path("examples") / "positive.py"
 COMPLETE, SHORT, FAILED = "complete", "short", "failed"
 
-Planner = Callable[[RunSpec, Sequence[ApprovedDetector], Profile, Path], Allocation]
+#: ``planner(spec, approved, institution, work_dir)``; runs with segments also pass ``segments=``
+#: (the templates) and ``left_out=`` (flag id -> segment ids the user left it out of).
+Planner = Callable[..., Allocation]
 Generator = Callable[..., SlotOutcome]
 
 
@@ -122,16 +135,25 @@ def guard(
     return (replace(spec, flag_ids=tuple(keep)) if left_out else spec), left_out
 
 
-def plan_run(spec: RunSpec, approved: Sequence[ApprovedDetector], institution: Profile, work_dir: Path) -> Allocation:
+def plan_run(
+    spec: RunSpec,
+    approved: Sequence[ApprovedDetector],
+    institution: Profile,
+    work_dir: Path,
+    *,
+    segments: Sequence[SegmentTemplate] = (),
+    left_out: Mapping[str, Sequence[str]] | None = None,
+) -> Allocation:
     """Flag profiles, the allocation and the feasibility probe; no model calls."""
     by_id = {d.flag_id: d for d in approved}
     cards = {f: by_id[f].card for f in spec.flag_ids}
     positives = {f: card_dir(by_id[f]) / POSITIVE for f in spec.flag_ids}
     profiles = {f: flag_profile(cards[f], positives[f], work_dir / "profiles", institution) for f in spec.flag_ids}
-    allocation = allocate(spec, profiles, institution)
+    allocation = allocate(spec, profiles, institution, segments=segments, left_out=left_out or {})
     probe = PositiveProbe(cards, positives, work_dir / "probe",
                           detectors={d.flag_id: d.detector for d in approved}, institution=institution)
-    return probe_allocation(spec, profiles, allocation, probe, institution=institution)
+    return probe_allocation(spec, profiles, allocation, probe, institution=institution,
+                            segments={t.segment_id: t for t in segments})
 
 
 # ----------------------------------------------------------------------- slot records
@@ -191,6 +213,7 @@ def record_outcome(outcome: SlotOutcome, slot_dir: Path) -> SlotRecord:
     """Persist one slot's outcome; for an accepted slot, keep its script and world next to it."""
     result = outcome.result
     script = world = None
+    slot_dir.mkdir(parents=True, exist_ok=True)  # a slot whose every attempt wrote no script made no attempt dir
     if outcome.accepted and outcome.script is not None and result is not None:
         attempt = int(result.record.get("attempt", len(outcome.attempts)))
         target = slot_dir / "world"
@@ -244,6 +267,30 @@ def _pin(path: Path, value: Any, what: str) -> None:
     write_json(path, value)
 
 
+def segment_record(template: SegmentTemplate) -> dict[str, Any]:
+    """What a run pins of a segment template: its id, version, content hash and content."""
+    return {**SegmentRef(template.segment_id, template.version, template.sha256()).to_dict(),
+            "template": template.to_dict()}
+
+
+def _segments_for(spec: RunSpec, segments: Sequence[SegmentTemplate]) -> tuple[RunSpec, tuple[SegmentTemplate, ...]]:
+    """The spec naming exactly the given templates (sorted by id); refuses a mismatch.
+
+    A spec without segments takes the templates' refs; a spec with segments must match them.
+    """
+    templates = tuple(sorted(segments, key=lambda t: t.segment_id))
+    refs = tuple(SegmentRef(t.segment_id, t.version, t.sha256()) for t in templates)
+    if not templates:
+        if spec.segments:
+            raise RunError("this run names segments ("
+                           + ", ".join(f"{r.segment_id} v{r.version}" for r in spec.segments)
+                           + ") but their templates were not given")
+        return spec, ()
+    if spec.segments and tuple(sorted(spec.segments, key=lambda r: r.segment_id)) != refs:
+        raise RunError("the segment templates given differ from the ones this run names; start a new run instead")
+    return (spec if spec.segments else replace(spec, segments=refs)), templates
+
+
 def _load_allocation(path: Path, make: Callable[[], Allocation]) -> Allocation:
     if path.is_file():
         return Allocation.from_dict(json.loads(path.read_text(encoding="utf-8")))
@@ -267,25 +314,45 @@ def run_stage_b(
     backend: str = "",
     on_progress: Callable[[str], None] | None = None,
     unavailable: Mapping[str, Sequence[str]] | None = None,
+    segments: Sequence[SegmentTemplate] = (),
+    left_out: Mapping[str, Sequence[str]] | None = None,
 ) -> RunResult:
-    """Take ``spec`` to a bundle under ``run_dir/bundle`` (resumable: finished slots are kept)."""
+    """Take ``spec`` to a bundle under ``run_dir/bundle`` (resumable: finished slots are kept).
+
+    ``segments``: the approved segment templates ordinary and episode customers come from
+    (pinned in ``segments.json``; a resume with other templates is refused). Without them the
+    run uses the default background, as before. ``left_out``: per flag, segments the user chose
+    not to place it in.
+    """
     progress = on_progress or (lambda _msg: None)
     profile = institution if institution is not None else active_profile()
-    narrowed, left_out = guard(spec, approved, profile, unavailable)
+    spec, templates = _segments_for(spec, segments)
+    narrowed, unrunnable_left_out = guard(spec, approved, profile, unavailable)
     cards_at_start = [card_record(d) for d in approved]
     stale = [c["flag_id"] for c, d in zip(cards_at_start, approved, strict=True) if c["detector_sha256"] != d.sha256]
     if stale:
         raise RunError(f"changed since approval: {', '.join(stale)}")
+    if templates:  # a flag that fits none of the segments is refused before anything is pinned
+        by_id = {d.flag_id: d.card for d in approved}
+        try:
+            eligible_segments(narrowed.flag_ids, by_id, templates, left_out or {})
+        except AllocationError as exc:
+            raise RunError(str(exc)) from None
     # Pinned only once the guard has passed, so a refused start leaves nothing behind.
     run_dir.mkdir(parents=True, exist_ok=True)
     _pin(run_dir / "spec.json", spec.to_dict(), "run spec")
     _pin(run_dir / "institution.json", {"version": profile.version, "sha256": profile.sha256()}, "institution profile")
     _pin(run_dir / "cards.json", cards_at_start, "set of approved cards")
+    if templates:  # only runs with segments: older run directories keep their files
+        _pin(run_dir / "segments.json", [segment_record(t) for t in templates], "set of segment templates")
 
     progress("Planning the episodes")
+    plan_options: dict[str, Any] = {"segments": templates, "left_out": dict(left_out or {})} if templates else {}
     allocation = _load_allocation(run_dir / "allocation.json",
-                                  lambda: planner(narrowed, approved, profile, run_dir / "plan"))
-    relaxations = (*left_out, *allocation.relaxations)
+                                  lambda: planner(narrowed, approved, profile, run_dir / "plan", **plan_options))
+    relaxations = (*unrunnable_left_out, *allocation.relaxations)
+    if templates and background is None:
+        background = SegmentBackground(templates)
     workspaces = workspaces or run_dir / "workspaces"
     records: list[SlotRecord] = []
     changed: list[str] = []
@@ -348,7 +415,7 @@ def run_stage_b(
     review = cards_needing_review(
         [(r.slot.index, f) for r in records for f in (*r.quarantined_flags, *r.detector_errors)])
     manifest = bundle.manifest(spec, approved, profile, status=status, model=model, backend=backend,
-                               branch_seed=branch_seed, background_seed=background_seed)
+                               branch_seed=branch_seed, background_seed=background_seed, segments=templates)
     bundle_dir = None
     for stale_output in (run_dir / "bundle", run_dir / "report.md"):
         if stale_output.is_dir():
@@ -362,7 +429,7 @@ def run_stage_b(
                                          seed=spec.seed)
     text = report.render(spec, allocation, records, relaxations=relaxations, checks=checks, problems=problems,
                          status=status, review=review, profile=profile, combined=combined,
-                         background_size=spec.background_size)
+                         background_size=spec.background_size, segments=templates)
     (bundle_dir or run_dir).joinpath("report.md").write_text(text, encoding="utf-8")
     run_record = {"status": status, "accepted": len(accepted), "slots": len(allocation.slots),
                   "problems": problems, "bundle": "bundle" if bundle_dir else None,

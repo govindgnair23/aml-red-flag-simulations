@@ -30,6 +30,7 @@ from typing import Any
 from redflag_sim.cards import Card
 from redflag_sim.institution_cards import fallback_settings
 from redflag_sim.institution_runtime import active_profile
+from redflag_sim.segments.template import SegmentTemplate
 from redflag_sim.stage_a.oracle import expected_verdict
 from redflag_sim.stage_b.allocate import (
     FlagProfile,
@@ -150,15 +151,17 @@ def _full_strata(card: Card) -> dict[str, list[Any]]:
 
 def probe_flag(
     spec: RunSpec, card: Card, flag: SlotFlag, slot_index: int, probe: Probe, bound: int = DEFAULT_BOUND,
-    institution: Profile | None = None,
+    institution: Profile | None = None, template: SegmentTemplate | None = None,
 ) -> tuple[SlotFlag, list[Relaxation]]:
     """A feasible version of ``flag`` and any relaxation it needed.
 
     In its strata, a vector that implies no other approved red flag is preferred; when every
     feasible one does, the first is kept with an ``implied_co_occurrence`` relaxation.
+    ``template``: the slot's segment, which resampled settings stay inside.
     """
     fallback: tuple[dict[str, Any], tuple[str, ...]] | None = None
-    candidates = [flag.settings] + [resample_settings(spec, card, flag, slot_index, a, institution=institution) for a in range(1, bound + 1)]
+    candidates = [flag.settings] + [resample_settings(spec, card, flag, slot_index, a, institution=institution,
+                                                      template=template) for a in range(1, bound + 1)]
     for settings in candidates:
         outcome = probe(flag.flag_id, settings)
         if outcome.ok and not outcome.implies:
@@ -180,7 +183,8 @@ def probe_flag(
         flag.flag_id, slot_index,
     )]
     for attempt in range(1, bound + 1):
-        settings = resample_settings(spec, card, flag, slot_index, attempt, relaxed=True, institution=institution)
+        settings = resample_settings(spec, card, flag, slot_index, attempt, relaxed=True, institution=institution,
+                                     template=template)
         if probe(flag.flag_id, settings).ok:
             return replace(flag, settings=settings, strata=_full_strata(card)), relaxations
     outcome = probe(flag.flag_id, {})
@@ -211,15 +215,20 @@ def probe_allocation(
     *,
     bound: int = DEFAULT_BOUND,
     institution: Profile | None = None,
+    segments: Mapping[str, SegmentTemplate] | None = None,
 ) -> Allocation:
-    """The allocation with every slot flag's settings made feasible (relaxations appended)."""
+    """The allocation with every slot flag's settings made feasible (relaxations appended).
+
+    ``segments``: the run's templates by segment id, so resampled settings stay inside each slot's segment.
+    """
     slots = []
     relaxations = list(allocation.relaxations)
     for slot in allocation.slots:
         flags = []
+        template = (segments or {}).get(slot.segment_id or "")
         for flag in slot.flags:
             fixed, relaxed = probe_flag(spec, profiles[flag.flag_id].card, flag, slot.index, probe, bound,
-                                        institution=institution)
+                                        institution=institution, template=template)
             flags.append(fixed)
             relaxations.extend(relaxed)
         slots.append(replace(slot, flags=tuple(flags)))

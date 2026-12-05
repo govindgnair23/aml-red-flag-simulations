@@ -8,8 +8,11 @@ Layout::
                            and candidates.md (plain meanings of every approved card)
     answer/                ground_truth.csv and HOW_TO_EVALUATE.md (for people scoring their own system),
                            answer_key.csv, masked.csv, episodes.csv, evidence.csv, candidates.csv,
-                           institution.json (never shared with the system under test)
-    scripts/<episode_id>.py      each episode's script (its seed is in answer/episodes.csv)
+                           institution.json, true_profiles.json (runs with segments: every
+                           customer's true profile) (never shared with the system under test)
+    scripts/<episode_id>.py      each episode's script (its seed is in answer/episodes.csv), and
+                           ``<episode_id>.profiles.json``, the slot profiles it was built with
+                           (runs with segments; replay with ``run_build(..., profiles=...)``)
     manifest.json          format version, spec, cards, package version, institution, profile set
     report.md              written by the pipeline
 
@@ -29,6 +32,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from redflag_sim.segments.activity import GENERATION_RULES_VERSION
+from redflag_sim.segments.template import SegmentTemplate
 from redflag_sim.stage_b.accept import ApprovedDetector
 from redflag_sim.stage_b.ground_truth import write_ground_truth
 from redflag_sim.stage_b.spec import RunSpec
@@ -43,6 +48,7 @@ FORMAT_VERSION = 1
 PACKAGE = "red-flag-simulations"
 #: The profile-driven populations of the type coverage plan are not built yet.
 PROFILE_SET_STATUS = "not used: background customers come from the default provider"
+SEGMENTS_STATUS = "not used: ordinary customers come from the run's segment templates (see segments)"
 
 DESCRIPTIONS: dict[str, dict[str, str]] = {
     "customers": {
@@ -111,10 +117,11 @@ def manifest(
     backend: str = "",
     branch_seed: int = 0,
     background_seed: int = 0,
+    segments: Sequence[SegmentTemplate] = (),
 ) -> dict[str, Any]:
     from redflag_sim.stage_b.pipeline import card_record
 
-    return {
+    out: dict[str, Any] = {
         "format_version": FORMAT_VERSION,
         "status": status,
         "run_spec": spec.to_dict(),
@@ -127,6 +134,12 @@ def manifest(
         "branch_seed": branch_seed,
         "background": {"seed": background_seed, "size": spec.background_size},
     }
+    if segments:  # only runs with segments, so other manifests keep their form
+        out["segments"] = [{"segment_id": t.segment_id, "version": t.version, "sha256": t.sha256()}
+                           for t in sorted(segments, key=lambda t: t.segment_id)]
+        out["generation_rules_version"] = GENERATION_RULES_VERSION
+        out["profile_set"] = {"sha256": None, "status": SEGMENTS_STATUS}
+    return out
 
 
 def data_dictionary() -> str:
@@ -209,6 +222,9 @@ def write_bundle(
         script = f"scripts/{r.episode_id}.py"
         (out_dir / "scripts").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(run_dir / "slots" / r.slot.slot_id / str(r.script), out_dir / script)
+        if r.slot.profiles:
+            (out_dir / "scripts" / f"{r.episode_id}.profiles.json").write_text(
+                json.dumps([dict(p) for p in r.slot.profiles], indent=2, sort_keys=True), encoding="utf-8")
         episodes.append([r.episode_id, _ids(combined.customers_of(r.episode_id)), r.slot.arrangement, r.slot.timing,
                          script, r.slot.seed, r.slot.branch_seed])
     _csv(answer / "answer_key.csv", ANSWER_KEY_COLUMNS, key)
@@ -218,5 +234,8 @@ def write_bundle(
     _csv(answer / "candidates.csv", CANDIDATE_COLUMNS, sorted(([c, f] for f, c in ids.items())))
     write_ground_truth(answer, records, combined, approved, ids)
     write_institution_record(profile, answer)
+    if combined.true_profiles:
+        (answer / "true_profiles.json").write_text(json.dumps(combined.true_profiles, indent=2, sort_keys=True),
+                                                   encoding="utf-8")
     (out_dir / "manifest.json").write_text(json.dumps(dict(manifest), indent=2, sort_keys=True), encoding="utf-8")
     return out_dir

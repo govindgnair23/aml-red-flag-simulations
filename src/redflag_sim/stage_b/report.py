@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from redflag_sim.segments.template import SegmentTemplate
 from redflag_sim.stage_b.combine import BACKGROUND, CheckResult, Combined, read_tables
 from redflag_sim.stage_b.spec import Allocation, Relaxation, RunSpec
 from redflag_sim.world.institution import Profile
@@ -47,6 +48,7 @@ def render(
     profile: Profile,
     combined: Combined | None,
     background_size: int,
+    segments: Sequence[SegmentTemplate] = (),
 ) -> str:
     planned = len(allocation.slots)
     accepted = [r for r in records if r.accepted]
@@ -94,7 +96,13 @@ def render(
             (f"- {len(bg)} background customers (asked for {background_size}), {len(bg_accounts)} accounts, "
              f"{bg_txns} transactions"),
             f"- Combined data: {len(tables['customers'])} customers, {len(tables['transactions'])} transactions"])
+    if segments:
+        per_segment = Counter(r.slot.segment_id for r in accepted)
+        out += _section("Segments", [
+            f"- {t.name} ({t.segment_id}), version {t.version} (sha256 {t.sha256()[:12]}): "
+            f"{per_segment[t.segment_id]} episode(s)" for t in sorted(segments, key=lambda t: t.segment_id)])
     out += _section("Institution profile", [
         f"- Version {profile.version} (sha256 {profile.sha256()[:12]}); every build in this run used it, and the generator checked its episodes against it.",
+        "- Profile set: not used (ordinary and episode customers come from the segments above)." if segments else
         "- Profile set: not used (background customers come from the default provider)."])
     return "\n".join(out)

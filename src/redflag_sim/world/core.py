@@ -8,7 +8,7 @@ Every random value (IDs, names, branches) comes from a named draw.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -53,6 +53,32 @@ def use_institution_file(path: Path | str) -> None:
 
 def active_institution() -> Profile:
     return _ACTIVE_PROFILE or Profile.default()
+
+
+#: The slot's true profiles the runner pinned (``inputs/profiles.json``); set by the sandbox driver.
+_SLOT_PROFILES: tuple[TrueProfile, ...] = ()
+
+
+def use_slot_profiles(source: Path | str | Sequence[Mapping[str, Any]] | None) -> None:
+    """Pin the slot's true profiles for new worlds: the runner's JSON file (if it exists) or a list.
+
+    With profiles pinned, ``World.add_profiled_customer`` takes an index into them (each once).
+    ``None``, an empty list or a missing file pins none.
+    """
+    from redflag_sim.segments.truth import TrueProfile, TrueProfileError
+
+    global _SLOT_PROFILES
+    if source is None:
+        raw: Sequence[Mapping[str, Any]] = ()
+    elif isinstance(source, str | Path):
+        path = Path(source)
+        raw = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else ()
+    else:
+        raw = source
+    try:
+        _SLOT_PROFILES = tuple(TrueProfile.from_dict(p) for p in raw)
+    except (TrueProfileError, TypeError, ValueError) as exc:
+        raise WorldInvariantError(f"the pinned slot profiles are malformed: {exc}") from None
 
 #: The institution's branch network, as (city, state). IDs are drawn per world.
 BRANCH_LOCATIONS: tuple[tuple[str, str], ...] = (
@@ -209,6 +235,9 @@ class World:
         self._balances: dict[str, Decimal] = {}
         #: customer_id -> the true profile its everyday activity was generated from (answer key only).
         self.true_profiles: dict[str, TrueProfile] = {}
+        #: The slot profiles pinned when this world was made, and the indices already used.
+        self.slot_profiles: tuple[TrueProfile, ...] = _SLOT_PROFILES
+        self._used_slot_profiles: set[int] = set()
 
     # ----------------------------------------------------------------- draws
     def draw(self, name: str, dist: Distribution) -> Any:
@@ -306,12 +335,17 @@ class World:
 
     def add_profiled_customer(
         self,
-        profile: TrueProfile | Mapping[str, Any],
+        profile: int | TrueProfile | Mapping[str, Any],
         *,
         history_start: date | str,
         end: date | str,
     ) -> Customer:
-        """Add a customer whose everyday activity follows a true profile (R91): the one trusted path.
+        """Add a customer whose everyday activity follows a true profile (R91, R91a).
+
+        ``profile`` is an index into the slot profiles pinned for this build (episode scripts:
+        ``world.add_profiled_customer(0, history_start=..., end=...)``; each index once), or, on
+        the trusted path, a ``TrueProfile`` or its dict. While slot profiles are pinned, a
+        profile passed whole must equal an unused pinned one.
 
         The customer gets the profile's declared fields (never its exact figures), one account
         opened on or before ``history_start`` with the profile's opening balance, and the
@@ -342,13 +376,25 @@ class World:
         self.true_profiles[customer.customer_id] = true
         return customer
 
-    def _resolve_profile(self, profile: TrueProfile | Mapping[str, Any]) -> TrueProfile:
-        """The profile to build from; refuses malformed or already-used profiles.
-
-        (Pinned slot profiles addressed by index plug in here.)
-        """
+    def _resolve_profile(self, profile: int | TrueProfile | Mapping[str, Any]) -> TrueProfile:
+        """The profile to build from; refuses malformed or already-used profiles."""
         from redflag_sim.segments.truth import TrueProfile
 
+        pinned = self.slot_profiles
+        if isinstance(profile, int) and not isinstance(profile, bool):
+            if not pinned:
+                raise WorldInvariantError(
+                    f"no slot profiles are pinned for this build, so there is no profile {profile}")
+            if not 0 <= profile < len(pinned):
+                raise WorldInvariantError(
+                    f"slot profile {profile} does not exist: this slot has {len(pinned)} "
+                    f"(0 to {len(pinned) - 1})")
+            if profile in self._used_slot_profiles:
+                raise WorldInvariantError(
+                    f"slot profile {profile} is already used by another customer; each slot profile makes "
+                    "exactly one customer")
+            self._used_slot_profiles.add(profile)
+            return pinned[profile]
         if isinstance(profile, TrueProfile):
             true = profile
         elif isinstance(profile, Mapping):
@@ -357,7 +403,17 @@ class World:
             except (TypeError, ValueError) as exc:
                 raise WorldInvariantError(f"not a valid true profile: {exc}") from None
         else:
-            raise WorldInvariantError(f"a true profile must be a TrueProfile or a mapping, got {type(profile).__name__}")
+            raise WorldInvariantError(
+                f"a true profile must be a slot profile index, a TrueProfile or a mapping, got {type(profile).__name__}")
+        if pinned:
+            free = [i for i, p in enumerate(pinned)
+                    if i not in self._used_slot_profiles and p.to_dict() == true.to_dict()]
+            if not free:
+                raise WorldInvariantError(
+                    "this build's customers must come from the slot's profiles: pass an unused profile's index "
+                    "(world.add_profiled_customer(n, history_start=..., end=...))")
+            self._used_slot_profiles.add(free[0])
+            return pinned[free[0]]
         if any(p.profile_id == true.profile_id for p in self.true_profiles.values()):
             raise WorldInvariantError(f"true profile {true.profile_id} is already used by a customer in this world")
         return true

@@ -12,7 +12,9 @@ An episode script has the same shape as a card's positive example::
 
 ``run_build`` runs a script with ``build(settings)`` under ``sandbox.run_script`` and
 keeps the exported world. Its run root holds only the script, the driver and the
-settings file: never a card or a detector.
+settings file, and its inputs only the institution profile and (runs with segments) the
+slot's own true profiles (``inputs/profiles.json``): never a card, a detector or another
+slot's profiles.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from itertools import pairwise
@@ -38,6 +40,8 @@ from redflag_sim.world.measure import branch_states, measure, measure_rows, read
 from redflag_sim.world.realism import mechanical_times
 
 _DRIVER = Path(__file__).with_name("_episode_driver.py")
+#: The slot's true profiles, as the sandbox sees them (``inputs/profiles.json``).
+PROFILES_INPUT = "profiles.json"
 BUILD_TIMEOUT = 120.0
 
 
@@ -62,14 +66,22 @@ def run_build(
     settings: dict[str, Any] | None = None,
     timeout: float = BUILD_TIMEOUT,
     institution: Profile | None = None,
+    profiles: Sequence[Mapping[str, Any]] = (),
 ) -> BuildRun:
-    """Run ``script`` in the sandbox; its exported world lands under ``out_dir``."""
+    """Run ``script`` in the sandbox; its exported world lands under ``out_dir``.
+
+    ``profiles``: the slot's true profiles, pinned as ``inputs/profiles.json`` (the script
+    addresses them by index).
+    """
     if out_dir.exists():
         shutil.rmtree(out_dir)
     files = {"episode.py": script}
     profile = institution if institution is not None else active_profile()
     settings_dir = Path(tempfile.mkdtemp(prefix="redflag-settings-"))
     inputs = sandbox_inputs(profile, settings_dir)
+    if profiles:
+        inputs[PROFILES_INPUT] = settings_dir / PROFILES_INPUT
+        inputs[PROFILES_INPUT].write_text(json.dumps([dict(p) for p in profiles], sort_keys=True), encoding="utf-8")
     if settings is not None:
         files["settings.json"] = settings_dir / "settings.json"
         files["settings.json"].write_text(json.dumps(settings))
@@ -416,6 +428,63 @@ def _history_problems(slot: Slot, rows, owners, customers: list[dict[str, str]])
     return out
 
 
+def _profile_problems(slot: Slot, run: BuildRun) -> list[str]:
+    """Runs with segments: every bank customer comes from its own slot profile, and its ordinary
+    activity matches that profile outside every intervention window of the episode (R91a).
+
+    The profiles are the slot's (the parent's copy), never the script's word: the exported
+    ``answer/true_profiles.json`` only says which customer claims which profile.
+    """
+    if not slot.profiles or run.world_dir is None:
+        return []
+    from redflag_sim.segments.truth import TrueProfile, TrueProfileError
+    from redflag_sim.segments.verify import mismatches
+
+    world_dir = run.world_dir
+    customers = read_csv(world_dir / "observable" / "customers.csv")
+    accounts = read_csv(world_dir / "observable" / "accounts.csv")
+    rows = read_csv(world_dir / "observable" / "transactions.csv")
+    path = world_dir / "answer" / "true_profiles.json"
+    claimed = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    pinned = [dict(p) for p in slot.profiles]
+    windows = []
+    for iv in run.interventions:
+        w0, w1 = iv.get("window") or (None, None)
+        if w0 and w1:
+            windows.append((date.fromisoformat(str(w0)[:10]), date.fromisoformat(str(w1)[:10])))
+    use = ("Create every bank customer with world.add_profiled_customer(n, history_start=..., end=...), "
+           "where n indexes slot.json's profiles, each used once.")
+    out: list[str] = []
+    seen: dict[int, str] = {}
+    for c in customers:
+        cid = c["customer_id"]
+        who = f"{c['name']} ({cid})"
+        raw = claimed.get(cid)
+        index = next((i for i, p in enumerate(pinned) if raw == p), None)
+        if index is None:
+            out.append(f"Customer {who} was not created from one of the slot's profiles. {use}")
+            continue
+        if index in seen:
+            out.append(f"Customers {seen[index]} and {who} were both created from slot profile {index}. {use}")
+            continue
+        seen[index] = who
+        try:
+            profile = TrueProfile.from_dict(pinned[index])
+        except TrueProfileError as exc:  # the slot's own profile: a planning bug, not the script's
+            out.append(f"Slot profile {index} is malformed: {exc}")
+            continue
+        own = [a["account_id"] for a in accounts if a["customer_id"] == cid]
+        found = mismatches(profile, rows, own, exclude=windows)
+        if found:
+            out.append(
+                f"Customer {who}'s ordinary activity outside the red flag windows no longer matches slot profile "
+                f"{index}: {'; '.join(found)}. Leave the profile's everyday activity to the world (no "
+                "apply_normal_model or extra ordinary postings for this customer); change it only inside a "
+                "red flag window, with world.intervene."
+            )
+    return out
+
+
 def check_episode(slot: Slot, cards: Mapping[str, Card], run: BuildRun) -> EpisodeReport:
     """Measure a built episode against its slot. Reads only the exported CSVs and the build meta."""
     if not run.ok or run.world_dir is None:
@@ -446,11 +515,15 @@ def check_episode(slot: Slot, cards: Mapping[str, Card], run: BuildRun) -> Episo
     issues += _arrangement_problems(slot, reports, rows, owners)
     issues += _timing_problems(slot, reports)
     issues += _history_problems(slot, rows, owners, customers)
+    issues += _profile_problems(slot, run)
     return EpisodeReport(slot, True, world_dir=world_dir, flags=tuple(reports), issues=tuple(issues), meta=run.meta)
 
 
 def run_episode(
     script: Path, slot: Slot, cards: Mapping[str, Card], out_dir: Path, *, institution: Profile | None = None
 ) -> EpisodeReport:
-    """Build ``script`` in the sandbox and check it against ``slot``. Never runs a detector."""
-    return check_episode(slot, cards, run_build(script, out_dir, institution=institution))
+    """Build ``script`` in the sandbox and check it against ``slot``. Never runs a detector.
+
+    The sandbox gets the slot's own true profiles (``slot.profiles``) and nothing else of the run's.
+    """
+    return check_episode(slot, cards, run_build(script, out_dir, institution=institution, profiles=slot.profiles))

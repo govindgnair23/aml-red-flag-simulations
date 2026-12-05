@@ -1,6 +1,7 @@
 """Combine accepted episodes and the background into one run dataset, cut it, and re-check it.
 
-- **Combine:** the union of every source's observable tables. Every world in a run shares
+- **Combine:** the union of every source's observable tables (and of their
+  ``answer/true_profiles.json``, for the answer key). Every world in a run shares
   one branch table (the run's branch seed), so ``branches.csv`` appears once; a source with
   a different branch table is refused. IDs are not remapped and dates are not shifted, so
   an ID that appears in two sources fails loudly, as does a foreign key that doesn't
@@ -18,6 +19,7 @@ Everything here is deterministic: same sources and seed, byte-identical output.
 from __future__ import annotations
 
 import csv
+import json
 import shutil
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -64,6 +66,8 @@ class Combined:
     txn_account: dict[str, str]
     #: Evidence rows: (episode id, txn id, tag).
     evidence: tuple[tuple[str, str, str], ...] = ()
+    #: customer id -> true profile, merged from every source that has one (answer key only).
+    true_profiles: dict[str, dict] = field(default_factory=dict)
 
     def customers_of(self, source: str) -> list[str]:
         return sorted(c for c, s in self.owner.items() if s == source)
@@ -104,6 +108,7 @@ def combine(sources: Sequence[Source], out_dir: Path, *, tags: Iterable[str] = (
     branches: list[dict[str, str]] | None = None
     owner: dict[str, str] = {}
     evidence: list[tuple[str, str, str]] = []
+    true_profiles: dict[str, dict] = {}
     leak_tags = set(tags)
     for source in sources:
         own = read_tables(source.world_dir / "observable")
@@ -128,6 +133,13 @@ def combine(sources: Sequence[Source], out_dir: Path, *, tags: Iterable[str] = (
         for row in read_csv(answer) if answer.is_file() else []:
             evidence.append((source.name, row["txn_id"], row["tag"]))
             leak_tags.add(row["tag"])
+        profiles = source.world_dir / "answer" / "true_profiles.json"
+        if profiles.is_file():
+            customers = {row["customer_id"] for row in own["customers"]}
+            for cid, profile in json.loads(profiles.read_text(encoding="utf-8")).items():
+                if cid not in customers:
+                    raise CombineError(f"{source.name} has a true profile for {cid}, which is not one of its customers")
+                true_profiles[cid] = profile
     assert branches is not None
     tables["branches"] = branches
     # Sorted by ID, so row position says nothing about which customers are an episode's subjects.
@@ -149,6 +161,7 @@ def combine(sources: Sequence[Source], out_dir: Path, *, tags: Iterable[str] = (
         account_customer={a["account_id"]: a["customer_id"] for a in tables["accounts"]},
         txn_account={t["txn_id"]: t["account_id"] for t in tables["transactions"]},
         evidence=tuple(evidence),
+        true_profiles=dict(sorted(true_profiles.items())),
     )
 
 

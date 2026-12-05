@@ -25,6 +25,8 @@ TIMINGS = ("single", "sequential", "concurrent")
 MAX_FLAGS = 3
 #: k (placements per flag) is capped at this when it is derived.
 MAX_DEFAULT_K = 3
+#: True profiles drawn for each slot of a run with segments (its episode's bank customers).
+MAX_SLOT_PROFILES = 3
 
 
 class SpecError(ValueError):
@@ -195,9 +197,15 @@ class Slot:
     min_gap_days: int = 0
     #: The run period's last day; episode activity must not go past it.
     period_end: date | None = None
+    #: Runs with segments: the segment every customer of the episode comes from, and the true
+    #: profiles drawn for them (``TrueProfile.to_dict()``); the script creates each bank customer
+    #: from one of them by index. Empty for runs without segments.
+    segment_id: str | None = None
+    profiles: tuple[dict[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "flags", tuple(self.flags))
+        object.__setattr__(self, "profiles", tuple(dict(p) for p in self.profiles))
         if self.arrangement not in ARRANGEMENTS:
             raise SpecError(f"unknown arrangement {self.arrangement!r}")
         if self.timing not in TIMINGS:
@@ -229,7 +237,7 @@ class Slot:
         return max(f.window_end for f in self.flags)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "index": self.index,
             "slot_id": self.slot_id,
             "flags": [f.to_dict() for f in self.flags],
@@ -241,6 +249,10 @@ class Slot:
             "min_gap_days": self.min_gap_days,
             "period_end": self.period_end.isoformat() if self.period_end else None,
         }
+        if self.segment_id is not None:  # omitted without segments, so old slots keep their form
+            out["segment_id"] = self.segment_id
+            out["profiles"] = [dict(p) for p in self.profiles]
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Slot:
@@ -254,6 +266,8 @@ class Slot:
             branch_seed=int(data["branch_seed"]),
             min_gap_days=int(data.get("min_gap_days", 0)),
             period_end=_date(data["period_end"]) if data.get("period_end") else None,
+            segment_id=data.get("segment_id"),
+            profiles=tuple(dict(p) for p in data.get("profiles") or ()),
         )
 
 

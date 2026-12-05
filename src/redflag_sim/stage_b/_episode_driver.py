@@ -1,7 +1,8 @@
 """Runs inside the sandbox: build an episode (or a card's positive) world, export it, record facts.
 
 The script is copied in as ``episode.py``. ``settings.json`` (optional, next to this
-driver) is passed to ``build(settings)``; without it ``build()`` is called. The meta
+driver) is passed to ``build(settings)``; without it ``build()`` is called. The slot's true
+profiles, if any, are pinned from ``inputs/profiles.json`` before the script is imported. The meta
 file records what the parent needs and cannot read from the CSVs: the world's seeds
 and each intervention's name, replaced rule, evidence tag, owner and window.
 """
@@ -9,10 +10,12 @@ and each intervention's name, replaced rule, evidence tag, owner and window.
 import json
 from pathlib import Path
 
-from redflag_sim.world.core import use_institution_file
+from redflag_sim.world.core import use_institution_file, use_slot_profiles
 
 # The runner's profile, set before the script is imported, so every World() it builds obeys it.
 use_institution_file("inputs/institution.json")
+# The slot's true profiles (runs with segments), addressed by index: add_profiled_customer(n, ...).
+use_slot_profiles("inputs/profiles.json")
 
 import episode
 

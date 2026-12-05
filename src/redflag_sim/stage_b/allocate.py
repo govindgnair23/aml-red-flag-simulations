@@ -21,6 +21,14 @@ Steps, in order (relaxations are named, never silent):
    after its start, and the slot's history starts ``history_months`` before its first
    window.
 
+With **segments** (R94), every slot also gets one segment that each of its flags fits
+(``segments.fit``): a flag joins a slot only if they share a segment, a flag's repeated
+placements are spread round-robin over its segments (ties broken by a named draw), and a
+categorical setting whose values are transaction codes keeps only the codes the segment
+generates (``fit.supported``). Each slot then gets ``MAX_SLOT_PROFILES`` true profiles drawn
+from its segment, for the episode's bank customers. A flag that fits none of the run's
+segments (or that the user left out of every segment it fits) is refused with the reasons.
+
 "Compatible" means some arrangement and timing passes ``check_conflicts`` on
 interventions shaped like each card's positive example (``FlagProfile``).
 """
@@ -33,6 +41,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -41,7 +50,12 @@ from redflag_sim.cards import Card
 from redflag_sim.cards.schema import VariationDimension
 from redflag_sim.cards.scope import measured_codes
 from redflag_sim.seeding import derive_draw_seed, derive_effective_seed
+from redflag_sim.segments import fit
+from redflag_sim.segments.template import SegmentTemplate
+from redflag_sim.segments.truth import draw_true_profile
+from redflag_sim.stage_b.ground_truth import plain_name
 from redflag_sim.stage_b.spec import (
+    MAX_SLOT_PROFILES,
     Allocation,
     Relaxation,
     RunSpec,
@@ -50,7 +64,7 @@ from redflag_sim.stage_b.spec import (
     shared_seed,
 )
 from redflag_sim.world.codes import CODES
-from redflag_sim.world.core import Account, Customer
+from redflag_sim.world.core import Account, Customer, World
 from redflag_sim.world.institution import Profile
 from redflag_sim.world.interventions import (
     Intervention,
@@ -72,7 +86,12 @@ CONCURRENT, SEQUENTIAL = "concurrent", "sequential"
 
 
 class AllocationError(ValueError):
-    """The run cannot be planned at all (unknown flag, run period too short)."""
+    """The run cannot be planned at all (unknown flag, run period too short, a flag fitting no segment)."""
+
+
+#: The reason given for a segment the user chose to leave a flag out of (R92a).
+LEFT_OUT_REASON = "you chose to leave it out of this segment."
+_NO_LEFT_OUT: Mapping[str, Sequence[str]] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -281,13 +300,16 @@ def _rng(spec: RunSpec, name: str) -> np.random.Generator:
 
 def resample_settings(
     spec: RunSpec, card: Card, flag: SlotFlag, slot_index: int, attempt: int, *, relaxed: bool = False,
-    institution: Profile | None = None,
+    institution: Profile | None = None, template: SegmentTemplate | None = None,
 ) -> dict[str, Any]:
-    """A fresh settings vector for a slot flag: in its strata, or over each full range when ``relaxed``."""
+    """A fresh settings vector for a slot flag: in its strata, or over each full range when ``relaxed``.
+
+    ``template``: the slot's segment; categorical code settings stay inside what it generates.
+    """
     rng = _rng(spec, f"resample/{slot_index}/{flag.flag_id}/{attempt}/{int(relaxed)}")
     out = {}
     for d in card.variation_dimensions:
-        d = offered_dimension(d, institution)
+        d = segment_dimension(card, offered_dimension(d, institution), template)
         if relaxed or d.name not in flag.strata:
             stratum = strata(d, 1, usable_range(card, d))[0]
         else:
@@ -297,16 +319,30 @@ def resample_settings(
 
 
 # --------------------------------------------------------------------------- allocate
-def _place(spec: RunSpec, profiles: Mapping[str, FlagProfile]) -> tuple[list[list[str]], list[Relaxation]]:
+def _place(
+    spec: RunSpec, profiles: Mapping[str, FlagProfile], eligible: Mapping[str, Sequence[str]] | None = None,
+) -> tuple[list[list[str]], list[Relaxation]]:
+    """``eligible``: per flag, the segments it fits (runs with segments); flags share a slot only
+    when they share a segment."""
     n, flags, k = spec.n_episodes, list(spec.flag_ids), spec.effective_k
     slots: list[list[str]] = [[] for _ in range(n)]
     counts = dict.fromkeys(flags, 0)
     relaxations: list[Relaxation] = []
 
+    def shared(group: Sequence[str]) -> bool:
+        if eligible is None:
+            return True
+        common = set(eligible[group[0]])
+        for f in group[1:]:
+            common &= set(eligible[f])
+        return bool(common)
+
     def fits(slot: list[str], flag: str) -> bool:
         if flag in slot or len(slot) >= spec.max_flags:
             return False
-        return not slot or bool(allowed_configs([profiles[f] for f in [*slot, flag]]))
+        if not slot:
+            return True
+        return shared([*slot, flag]) and bool(allowed_configs([profiles[f] for f in [*slot, flag]]))
 
     for _ in range(k):
         for flag in flags:
@@ -343,8 +379,83 @@ def _place(spec: RunSpec, profiles: Mapping[str, FlagProfile]) -> tuple[list[lis
     if multi < wanted:
         relaxations.append(Relaxation(
             "multi_flag", f"only {multi} multi-flag slot(s) instead of {wanted}: not enough slots or "
-            "compatible flags"))
+            "compatible flags" + (" sharing a segment" if eligible is not None else "")))
     return slots, relaxations
+
+
+# --------------------------------------------------------------------------- segments
+def eligible_segments(
+    flag_ids: Sequence[str], cards: Mapping[str, Card], templates: Sequence[SegmentTemplate],
+    left_out: Mapping[str, Sequence[str]] = _NO_LEFT_OUT,
+) -> dict[str, list[str]]:
+    """Per flag, the segment ids it fits (in the templates' order). Refuses a flag that fits none
+    (``AllocationError``), naming it plainly with the reasons.
+
+    A segment the user left the flag out of (``left_out``) counts as not fitting.
+    """
+    out: dict[str, list[str]] = {}
+    refused = []
+    for flag in flag_ids:
+        card = cards[flag]
+        fitting, reasons = [], []
+        for t in templates:
+            if t.segment_id in left_out.get(flag, ()):
+                reasons.append(f"{t.name}: {LEFT_OUT_REASON}")
+                continue
+            problems = fit.fits(card, t)
+            if problems:
+                reasons += problems
+            else:
+                fitting.append(t.segment_id)
+        if not fitting:
+            refused.append(f"{plain_name(flag)} fits none of this run's segments. " + " ".join(reasons))
+        out[flag] = fitting
+    if refused:
+        raise AllocationError(" ".join(refused))
+    return out
+
+
+def _assign_segments(spec: RunSpec, slots: list[list[str]], eligible: Mapping[str, Sequence[str]]) -> list[str]:
+    """One segment per slot that every flag in it fits, spreading each flag's placements
+    round-robin over its segments; ties are broken by a named draw per slot."""
+    used: dict[str, dict[str, int]] = {f: {} for f in spec.flag_ids}
+    out = []
+    for i, flags in enumerate(slots):
+        common = sorted(set.intersection(*(set(eligible[f]) for f in flags)))
+        order = [common[int(j)] for j in _rng(spec, f"segment/{i}").permutation(len(common))]
+        best = min(order, key=lambda s: (sum(used[f].get(s, 0) for f in flags), order.index(s)))
+        for f in flags:
+            used[f][best] = used[f].get(best, 0) + 1
+        out.append(best)
+    return out
+
+
+def segment_dimension(card: Card, d: VariationDimension, template: SegmentTemplate | None) -> VariationDimension:
+    """``d`` keeping only the transaction codes the segment generates (``fit.supported``).
+
+    Only categorical dimensions whose values are all codes change: their values keep the
+    alternatives the segment supports for the conditions counting those codes. If none is left
+    the dimension is unchanged (the flag then doesn't fit the segment and is never placed there).
+    """
+    if template is None or not d.values or not all(isinstance(v, str) and v in CODES for v in d.values):
+        return d
+    values = set(d.values)
+    related = [c.id for c, kinds in zip(card.conditions, fit.condition_kinds(card), strict=True) if kinds & values]
+    allowed: set[str] = set()
+    for cid in related:
+        allowed |= fit.supported(card, template, cid)
+    if not related:
+        allowed = set(template.kinds())
+    kept = tuple(v for v in d.values if v in allowed)
+    return dataclasses.replace(d, values=kept) if kept and len(kept) < len(d.values) else d
+
+
+def slot_profiles(
+    slot: Slot, template: SegmentTemplate, institution: Profile | None = None, n: int = MAX_SLOT_PROFILES,
+) -> tuple[dict[str, Any], ...]:
+    """``n`` true profiles from the slot's segment, drawn under ``slot/{index}/profile/{n}`` with the slot's seed."""
+    world = World(seed=slot.seed, branch_seed=slot.branch_seed, institution=institution)
+    return tuple(draw_true_profile(world, template, f"slot/{slot.index}/profile/{j}").to_dict() for j in range(n))
 
 
 def _configs(slots: list[list[str]], profiles: Mapping[str, FlagProfile]) -> list[tuple[str, str]]:
@@ -400,7 +511,10 @@ def not_offered_relaxations(spec: RunSpec, profiles: Mapping[str, FlagProfile],
 
 def _settings(
     spec: RunSpec, slots: list[list[str]], profiles: Mapping[str, FlagProfile], institution: Profile | None = None,
+    templates: Sequence[SegmentTemplate | None] | None = None,
 ) -> dict[tuple[int, str], tuple[dict[str, Any], dict[str, list[Any]]]]:
+    """``templates``: each slot's segment, if the run has segments (categorical code values stay
+    inside what the segment generates)."""
     out: dict[tuple[int, str], tuple[dict[str, Any], dict[str, list[Any]]]] = {}
     for flag in spec.flag_ids:
         placements = [i for i, s in enumerate(slots) if flag in s]
@@ -408,13 +522,17 @@ def _settings(
             continue
         values: dict[int, dict[str, Any]] = {i: {} for i in placements}
         bounds: dict[int, dict[str, list[Any]]] = {i: {} for i in placements}
-        for d in profiles[flag].card.variation_dimensions:
+        card = profiles[flag].card
+        for d in card.variation_dimensions:
             d = offered_dimension(d, institution)
             rng = _rng(spec, f"settings/{flag}/{d.name}")
-            layers = strata(d, len(placements), usable_range(profiles[flag].card, d))
+            layers = strata(d, len(placements), usable_range(card, d))
             order = rng.permutation(len(placements))
             for j, i in enumerate(placements):
                 stratum = layers[int(order[j])]
+                kept = segment_dimension(card, d, templates[i] if templates else None)
+                if kept is not d:  # the segment narrows the values: keep the stratum's, else all it allows
+                    stratum = [v for v in stratum if v in (kept.values or ())] or list(kept.values or ())
                 values[i][d.name] = draw_value(d, stratum, rng)
                 bounds[i][d.name] = list(stratum)
         for i in placements:
@@ -422,17 +540,31 @@ def _settings(
     return out
 
 
-def allocate(spec: RunSpec, profiles: Mapping[str, FlagProfile], institution: Profile | None = None) -> Allocation:
-    """Plan the run's slots. Pure: same spec, profiles and institution give the same allocation.
+def allocate(
+    spec: RunSpec,
+    profiles: Mapping[str, FlagProfile],
+    institution: Profile | None = None,
+    *,
+    segments: Sequence[SegmentTemplate] = (),
+    left_out: Mapping[str, Sequence[str]] = _NO_LEFT_OUT,
+) -> Allocation:
+    """Plan the run's slots. Pure: same spec, profiles, institution and segments give the same allocation.
 
-    With an ``institution``, categorical settings never name a type it doesn't offer.
+    With an ``institution``, categorical settings never name a type it doesn't offer. With
+    ``segments``, each slot gets a segment all its flags fit and true profiles drawn from it;
+    ``left_out`` names, per flag, segments the user chose not to place it in.
     """
     unknown = [f for f in spec.flag_ids if f not in profiles]
     if unknown:
         raise AllocationError(f"no approved card profile for {', '.join(unknown)}")
-    placed, relaxations = _place(spec, profiles)
+    templates = {t.segment_id: t for t in sorted(segments, key=lambda t: t.segment_id)}
+    eligible = (eligible_segments(spec.flag_ids, {f: profiles[f].card for f in spec.flag_ids},
+                                  list(templates.values()), left_out) if templates else None)
+    placed, relaxations = _place(spec, profiles, eligible)
+    chosen = _assign_segments(spec, placed, eligible) if eligible is not None else None
+    slot_templates = [templates[s] for s in chosen] if chosen is not None else None
     configs = _configs(placed, profiles)
-    settings = _settings(spec, placed, profiles, institution)
+    settings = _settings(spec, placed, profiles, institution, slot_templates)
     relaxations = [*relaxations, *not_offered_relaxations(spec, profiles, institution)]
     first_day = first_window_day(spec.period_start, spec.history_months)
     usable = (spec.period_end - first_day).days + 1
@@ -460,7 +592,7 @@ def allocate(spec: RunSpec, profiles: Mapping[str, FlagProfile], institution: Pr
             if timing == SEQUENTIAL:
                 cursor = end + timedelta(days=gap + 1)
         earliest = min(f.window_start for f in slot_flags)
-        slots.append(Slot(
+        slot = Slot(
             index=i,
             flags=tuple(slot_flags),
             arrangement=arrangement,
@@ -470,5 +602,10 @@ def allocate(spec: RunSpec, profiles: Mapping[str, FlagProfile], institution: Pr
             branch_seed=branch_seed,
             min_gap_days=gap,
             period_end=spec.period_end,
-        ))
+        )
+        if slot_templates is not None:
+            template = slot_templates[i]
+            slot = dataclasses.replace(slot, segment_id=template.segment_id,
+                                       profiles=slot_profiles(slot, template, institution))
+        slots.append(slot)
     return Allocation(tuple(slots), tuple(relaxations))
