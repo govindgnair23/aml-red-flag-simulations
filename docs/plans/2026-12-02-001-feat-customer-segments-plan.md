@@ -353,7 +353,7 @@ Expected: PASS
   4. On the run form, a `NeedsWidening` offer is shown per segment with **Yes, add it** (`widen_segment`, then a link to review and approve the new version) and **No, leave it out of this segment** (sets `left_out`).
   3. Check results per segment in plain words, with the clash example and links to the card's page.
 
-- [ ] **Step 1: Write the failing AppTests:**
+- [x] **Step 1: Write the failing AppTests:**
   - `test_the_page_shows_no_setting_keys_or_yaml` (labels only).
   - `test_approve_is_disabled_while_the_draft_has_problems`.
   - `test_a_clash_is_shown_with_its_example_and_a_card_link`.
@@ -361,19 +361,19 @@ Expected: PASS
   - `test_a_widening_offer_shows_yes_and_no_and_no_lets_the_run_start`.
   - `test_institution_kind_and_lines_are_saved`.
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
 Run: `uv run pytest tests/app/test_segments_pages.py -q`
 Expected: FAIL
 
-- [ ] **Step 3: Implement the pages**, following `meaning.py` controls and `check.py` job progress (`st.fragment(run_every="3s")`).
+- [x] **Step 3: Implement the pages**, following `meaning.py` controls and `check.py` job progress (`st.fragment(run_every="3s")`).
 
-- [ ] **Step 4: Run the full suite and lint**
+- [x] **Step 4: Run the full suite and lint**
 
 Run: `uv run pytest -q && uv run ruff check .`
 Expected: all pass
 
-- [ ] **Step 5: Commit** (`Add the Customer segments page and segment choice on runs`)
+- [x] **Step 5: Commit** (`Add the Customer segments page and segment choice on runs`)
 
 ### Task 9: Documentation
 
