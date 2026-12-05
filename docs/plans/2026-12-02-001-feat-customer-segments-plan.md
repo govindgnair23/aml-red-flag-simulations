@@ -226,7 +226,7 @@ Expected: PASS
   - `check_segments(detectors: Sequence[ApprovedDetector], templates: Sequence[SegmentTemplate], institution: Profile, work_dir: Path, *, seeds: tuple[int, ...] = (11, 12, 13), size: int = 30) -> list[Clash]`: for each template alone and for the given templates mixed, builds `size` customers per seed with `SegmentBackground` over Stage A's `BACKGROUND_PERIOD` and runs **every approved detector** (Stage B's final check runs them all, so an unselected card that fires on ordinary customers would fail the run); then replays each card's positive under the replay contract.
   - `check_key(detectors: Sequence[tuple[str, int, str]], templates: Sequence[tuple[str, int, str]], institution_version: int, institution_sha: str) -> str`: a hash over every (flag_id, card version, detector sha), every (segment_id, version, sha) in the set, the institution version and sha, and `activity.GENERATION_RULES_VERSION`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_a_detector_that_fires_on_ordinary_customers_is_a_clash`: a planted fixture detector selecting every `CASH_DEPOSIT` over $1,000 clashes with a cash-heavy template, with an example sentence.
   - `test_a_silent_detector_has_no_clash` (structuring detector over `retail_salaried`).
   - `test_mixed_populations_are_checked`: a detector firing only on cross-customer transfers clashes only in the mixed population.
@@ -234,19 +234,19 @@ Expected: PASS
   - `test_replay_failures_are_reported_not_skipped`: a positive that fails to build, a detector that errors and a detector that stays silent on the positive each give their own kind.
   - `test_no_resampling`: the same inputs always give the same clashes (no retry loop).
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
 Run: `uv run pytest tests/segments/test_checks.py -q`
 Expected: FAIL
 
-- [ ] **Step 3: Implement `checks.py`.**
+- [x] **Step 3: Implement `checks.py`.**
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `uv run pytest tests/segments -q`
 Expected: PASS
 
-- [ ] **Step 5: Commit** (`Check segment templates against approved detectors`)
+- [x] **Step 5: Commit** (`Check segment templates against approved detectors`)
 
 ### Task 6: App store and service for segments
 
