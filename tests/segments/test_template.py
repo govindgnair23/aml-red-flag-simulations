@@ -1,0 +1,225 @@
+"""Segment templates: vocabulary, round trip, validation in plain words."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from redflag_sim.segments.template import (
+    Range,
+    SegmentTemplate,
+    TemplateError,
+    validate_template,
+)
+from redflag_sim.segments.vocabulary import (
+    COUNTRIES,
+    INDUSTRIES,
+    OCCUPATIONS,
+    PAYROLL_PER_EMPLOYEE,
+    SETTINGS,
+)
+from redflag_sim.world.codes import CODES
+from redflag_sim.world.institution import Profile
+
+R = Range
+
+
+def business(**overrides) -> SegmentTemplate:
+    settings = {
+        "monthly_revenue": R(40_000, 90_000),
+        "cash_share_of_receipts": R(0.1, 0.3),
+        "card_share_of_receipts": R(0.4, 0.6),
+        "check_share_of_receipts": R(0.0, 0.1),
+        "employees": R(2, 8),
+        "regular_suppliers": R(3, 8),
+        "foreign_supplier_share": R(0.0, 0.1),
+        "foreign_countries": ("MX", "CA"),
+        "rent": R(2_000, 4_000),
+        "seasonality": ("none",),
+        "years_trading": R(1, 15),
+    }
+    settings.update(overrides.pop("settings", {}))
+    base = {
+        "segment_id": "restaurant", "version": 1, "name": "Restaurants",
+        "description": "Small restaurants", "customer_type": "business",
+        "industries": ("restaurant", "cafe"), "settings": settings, "planned_kinds": frozenset(),
+    }
+    base.update(overrides)
+    return SegmentTemplate(**base)
+
+
+def individual(**overrides) -> SegmentTemplate:
+    settings = {
+        "monthly_income": R(3_000, 6_000),
+        "income_source": ("salary",),
+        "cash_income_share": R(0.0, 0.05),
+        "card_purchases_per_month": R(10, 40),
+        "atm_withdrawals_per_month": R(1, 5),
+        "housing_payment": R(900, 1_800),
+        "check_deposits_per_month": R(0, 1),
+    }
+    settings.update(overrides.pop("settings", {}))
+    base = {
+        "segment_id": "salaried", "version": 1, "name": "Salaried",
+        "description": "Salaried workers", "customer_type": "individual",
+        "industries": ("nurse", "teacher"), "settings": settings, "planned_kinds": frozenset(),
+    }
+    base.update(overrides)
+    return SegmentTemplate(**base)
+
+
+def problems(t: SegmentTemplate, institution: Profile | None = None) -> list[str]:
+    return validate_template(t, institution or Profile.default())
+
+
+def test_vocabulary_is_fixed_and_neutral():
+    assert 25 <= len(INDUSTRIES) <= 40 and 25 <= len(OCCUPATIONS) <= 40
+    assert "restaurant" in INDUSTRIES and "nurse" in OCCUPATIONS
+    assert "US" in COUNTRIES and "ZZ" not in COUNTRIES
+    for setting in SETTINGS.values():
+        assert setting.kinds <= set(CODES) | {"FOREIGN"}
+        assert setting.customer_types <= {"individual", "business"}
+    assert PAYROLL_PER_EMPLOYEE == R(2_800, 4_200)
+
+
+def test_the_builtin_shapes_are_valid():
+    assert problems(business()) == []
+    assert problems(individual()) == []
+
+
+def test_round_trip_and_hash_ignore_version():
+    t = business()
+    assert SegmentTemplate.from_dict(t.to_dict()) == t
+    assert t.sha256() == replace(t, version=9).sha256()
+    assert t.sha256() != replace(t, name="Other").sha256()
+    assert hash(t) == hash(SegmentTemplate.from_dict(t.to_dict()))
+
+
+def test_settings_are_read_only():
+    with pytest.raises(TypeError):
+        business().settings["rent"] = R(1, 2)  # type: ignore[index]
+
+
+def test_unknown_setting_is_refused():
+    with pytest.raises(TemplateError, match="crypto_share"):
+        business(settings={"crypto_share": R(0, 0.1)})
+    data = business().to_dict()
+    data["settings"]["crypto_share"] = {"low": 0, "high": 0.1}
+    with pytest.raises(TemplateError, match="crypto_share"):
+        SegmentTemplate.from_dict(data)
+
+
+def test_industries_outside_the_vocabulary_are_refused():
+    with pytest.raises(TemplateError, match="structuring front"):
+        business(industries=("structuring front",))
+    with pytest.raises(TemplateError, match="nurse"):  # an occupation on a business segment
+        business(industries=("nurse",))
+    with pytest.raises(TemplateError):
+        individual(industries=("restaurant",))
+
+
+def test_unknown_planned_kind_is_refused():
+    with pytest.raises(TemplateError, match="STRUCTURING"):
+        business(planned_kinds=frozenset({"STRUCTURING"}))
+
+
+def test_a_business_setting_on_an_individual_segment_is_refused():
+    with pytest.raises(TemplateError, match="rent"):
+        individual(settings={"rent": R(1_000, 2_000)})
+
+
+def test_a_range_setting_needs_a_range_and_a_choice_needs_values():
+    with pytest.raises(TemplateError, match="monthly_income"):
+        individual(settings={"monthly_income": ("salary",)})
+    with pytest.raises(TemplateError, match="income_source"):
+        individual(settings={"income_source": R(1, 2)})
+
+
+def test_bad_customer_type_is_refused():
+    with pytest.raises(TemplateError, match="customer_type"):
+        business(customer_type="trust")
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "label"),
+    [
+        ("employees", R(5, 1), SETTINGS["employees"].label),
+        ("cash_share_of_receipts", R(-0.1, 0.2), SETTINGS["cash_share_of_receipts"].label),
+        ("foreign_supplier_share", R(0.0, 1.4), SETTINGS["foreign_supplier_share"].label),
+        ("rent", R(-5, 100), SETTINGS["rent"].label),
+    ],
+)
+def test_low_above_high_negative_and_overfull_shares_are_problems(key, value, label):
+    found = problems(business(settings={key: value}))
+    assert len(found) == 1 and label in found[0]
+    assert "_" not in found[0]  # plain words, not setting keys
+
+
+def test_receipt_shares_with_lows_past_one_are_one_problem():
+    t = business(settings={"cash_share_of_receipts": R(0.5, 0.6), "card_share_of_receipts": R(0.4, 0.6),
+                           "check_share_of_receipts": R(0.2, 0.3)})
+    found = problems(t)
+    assert len(found) == 1
+    for key in ("cash_share_of_receipts", "card_share_of_receipts", "check_share_of_receipts"):
+        assert SETTINGS[key].label in found[0]
+
+
+def test_unknown_country_is_a_problem():
+    found = problems(business(settings={"foreign_countries": ("ZZ",)}))
+    assert len(found) == 1 and "ZZ" in found[0] and SETTINGS["foreign_countries"].label in found[0]
+
+
+def test_unknown_choice_is_a_problem():
+    found = problems(business(settings={"seasonality": ("monsoon",)}))
+    assert len(found) == 1 and "monsoon" in found[0]
+
+
+def test_costs_above_revenue_is_a_problem():
+    t = business(settings={"monthly_revenue": R(10_000, 12_000), "employees": R(4, 8), "rent": R(3_000, 4_000)})
+    found = problems(t)
+    assert len(found) == 1 and "costs can exceed revenue" in found[0].lower()
+    ok = business(settings={"monthly_revenue": R(10_000, 12_000), "employees": R(1, 8), "rent": R(1_000, 4_000)})
+    assert problems(ok) == []
+
+
+def test_a_kind_the_institution_does_not_offer_is_a_problem():
+    no_wires = Profile.from_dict({"offered": [c for c in CODES if c != "WIRE_OUT"]})
+    found = problems(business(settings={"foreign_supplier_share": R(0.05, 0.1)}), no_wires)
+    assert len(found) == 1
+    assert SETTINGS["foreign_supplier_share"].label in found[0] and "Outgoing wire" in found[0]
+    # switched to zero, the wires are never needed
+    assert problems(business(settings={"foreign_supplier_share": R(0, 0)}), no_wires) == []
+
+
+def test_cash_above_what_the_deposit_limit_allows_is_a_problem():
+    capped = Profile.from_dict({"limits": {"CASH_DEPOSIT": {"business": {"daily": 500}}}})
+    t = business(settings={"monthly_revenue": R(80_000, 90_000), "cash_share_of_receipts": R(0.5, 0.6),
+                           "card_share_of_receipts": R(0.1, 0.2), "check_share_of_receipts": R(0, 0.1)})
+    found = problems(t, capped)
+    assert len(found) == 1 and SETTINGS["cash_share_of_receipts"].label in found[0]
+    assert "deposit limit" in found[0]
+    assert problems(t) == []  # no limit, no problem
+    modest = business(settings={"monthly_revenue": R(8_000, 10_000), "employees": R(1, 2), "rent": R(1_000, 2_000)})
+    assert problems(modest, capped) == []
+
+
+def test_planned_kinds_must_be_generated():
+    t = business(planned_kinds=frozenset({"FOREIGN"}), settings={"foreign_supplier_share": R(0, 0)})
+    found = problems(t)
+    assert len(found) == 1 and "planned foreign activity never happens" in found[0].lower()
+    assert problems(business(planned_kinds=frozenset({"FOREIGN", "CASH_DEPOSIT"}))) == []
+    t2 = business(planned_kinds=frozenset({"CASH_DEPOSIT"}), settings={"cash_share_of_receipts": R(0, 0)})
+    assert any("cash deposit" in p.lower() and "never happens" in p for p in problems(t2))
+
+
+def test_kinds_follow_the_settings():
+    t = business(settings={"foreign_supplier_share": R(0, 0), "cash_share_of_receipts": R(0, 0)})
+    assert "CASH_DEPOSIT" not in t.kinds() and "FOREIGN" not in t.kinds() and "WIRE_OUT" not in t.kinds()
+    t = business(settings={"foreign_supplier_share": R(0, 0.1), "cash_share_of_receipts": R(0.1, 0.2)})
+    assert {"CASH_DEPOSIT", "WIRE_OUT", "FOREIGN"} <= t.kinds()
+    assert {"CARD_PURCHASE", "PAYROLL"}.isdisjoint(t.kinds())
+    assert {"CARD_PURCHASE", "ATM_WITHDRAWAL", "BILL_PAY", "PAYROLL"} <= individual().kinds()
+    assert "FOREIGN" not in individual().kinds()
+    with_wires = individual(settings={"foreign_wires_per_year": R(1, 4), "foreign_countries": ("MX",)})
+    assert {"WIRE_IN", "WIRE_OUT", "FOREIGN"} <= with_wires.kinds()
