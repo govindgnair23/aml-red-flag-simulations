@@ -25,7 +25,8 @@ readable); it uses the service's store, session check and audit trail.
   segment, so it blocks every run; a clash of an unchosen segment alone doesn't. A population
   clash (``fires_on_ordinary``, ``detector_error``) of any approved detector counts, chosen or not
   (Stage B's final check runs them all); a replay clash (``cites_ordinary``, ``replay_failed``,
-  ``positive_silent``) counts only when the run selects that card. A missing or
+  ``positive_silent``) counts only when the run selects that card and doesn't leave it out of
+  every segment the clash names. A missing or
   failed check is queued (in the app; the CLI only refuses) and the run refused meanwhile.
 """
 
@@ -292,7 +293,10 @@ class SegmentsMixin:
 
     def approve_segment(self, session: Session | None, segment_id: str) -> int:
         """The human approval of the latest version (R88). Retires earlier approved versions and
-        queues a check over every approved detector and template (R96). Returns the version."""
+        queues a check over every approved detector and template (R96). Returns the version.
+
+        A latest version that ``needs_review`` (an institution change broke it, R96a) can be
+        approved again once it is valid under today's institution, e.g. after the change was undone."""
         self._require(session)
         rows = self._segment_rows(segment_id)
         if not rows:
@@ -303,10 +307,12 @@ class SegmentsMixin:
         problems = validate_template(template, institution)
         if latest["state"] == "approved":
             raise NotAllowed(f"{template.name} version {template.version} is already approved.")
-        if latest["state"] == "needs_review":
-            raise NotAllowed(f"{template.name} needs review: {'; '.join(problems) or 'the institution changed'}. "
+        if latest["state"] == "needs_review" and problems:
+            raise NotAllowed(f"{template.name} needs review: {'; '.join(problems)}. "
                              "Adjust it to make a new version, then approve that.")
-        if latest["state"] != "draft":
+        note = ("approved again: it needed review after an institution change and fits today's institution"
+                if latest["state"] == "needs_review" else None)
+        if latest["state"] not in ("draft", "needs_review"):
             raise NotAllowed(f"Only the latest draft of {template.name} can be approved.")
         if problems:
             raise NotAllowed("Not ready to approve: " + "; ".join(problems) + ".")
@@ -319,6 +325,7 @@ class SegmentsMixin:
         self._audit(f"segment:{segment_id}", "segment_approved", template.version, {
             "sha256": template.sha256(), "template": template.to_dict(), "approved_by": who, "approved_at": stamp,
             "institution": {"version": institution.version, "sha256": institution.sha256()},
+            **({"note": note} if note else {}),
         })
         self.queue_segment_checks()
         return template.version
@@ -452,16 +459,22 @@ class SegmentsMixin:
         return str(clash["example"]).replace(clash["flag_id"], plain_name(clash["flag_id"]))
 
     def _clashes_naming(self, row: dict[str, Any], segment_ids: Sequence[str],
-                        flag_ids: Sequence[str] | None = None, *, selected: Sequence[str] | None = None) -> list[str]:
+                        flag_ids: Sequence[str] | None = None, *, selected: Sequence[str] | None = None,
+                        left_out: Mapping[str, Sequence[str]] | None = None) -> list[str]:
         """Plain examples of the row's clashes whose population includes any of ``segment_ids``.
 
         ``selected``: the run's red flags; a replay clash then counts only for a selected card,
-        a population clash (``POPULATION_KINDS``) always.
+        a population clash (``POPULATION_KINDS``) always. ``left_out``: the run's "No" answers; a
+        replay clash doesn't count when its card is left out of every segment the clash names
+        (the card is never planted there).
         """
         chosen, wanted = set(segment_ids), set(flag_ids or ())
         out: list[str] = []
         for clash in row["detail"].get("clashes", []):
-            if selected is not None and clash["kind"] not in POPULATION_KINDS and clash["flag_id"] not in selected:
+            replay = clash["kind"] not in POPULATION_KINDS
+            if selected is not None and replay and clash["flag_id"] not in selected:
+                continue
+            if replay and set(clash["segment_ids"]) <= set((left_out or {}).get(clash["flag_id"], ())):
                 continue
             if set(clash["segment_ids"]) & chosen and (not wanted or clash["flag_id"] in wanted):
                 example = self._plain_example(clash)
@@ -526,6 +539,12 @@ class SegmentsMixin:
         template = next((t for t in self.approved_segments() if t.segment_id == segment_id), None)
         if template is None:
             raise NotAllowed("Only an approved segment can be widened.")
+        latest = self._segment_rows(segment_id)[-1]
+        if latest["version"] > template.version and latest["state"] == "draft":
+            # Widening redrafts the approved version; a waiting newer draft would be left behind.
+            raise NotAllowed(f"Version {latest['version']} of {latest['name']} is a newer draft that isn't "
+                             f"approved yet. Approve version {latest['version']} of {latest['name']} first, "
+                             "then widen it.")
         card = self.card(flag_id)
         from redflag_sim.stage_b.ground_truth import plain_name
 
@@ -862,20 +881,22 @@ class SegmentsMixin:
             eligible_segments(list(flag_ids), cards, templates, left)
         except AllocationError as exc:
             raise NotAllowed(str(exc)) from None
-        self._require_check(flag_ids, templates, start_missing=start_missing)
+        self._require_check(flag_ids, templates, start_missing=start_missing, left_out=left)
         return templates, left
 
     def _require_check(self, flag_ids: Sequence[str], templates: Sequence[SegmentTemplate], *,
-                       start_missing: bool) -> None:
+                       start_missing: bool, left_out: Mapping[str, Sequence[str]] | None = None) -> None:
         """The settled all-approved check must hold no clash naming a chosen segment that this run's
-        cards would meet (R96): a population clash of any card, a replay clash of a selected one."""
+        cards would meet (R96): a population clash of any card, a replay clash of a selected one
+        unless that card is left out of every segment the clash names."""
         key, _, cards = self._current_check()
         if not cards:
             return
         row = self._check_row(key)
         names = ", ".join(t.name for t in templates)
         if row is not None and row["result"] in FINAL:
-            examples = self._clashes_naming(row, [t.segment_id for t in templates], selected=list(flag_ids))
+            examples = self._clashes_naming(row, [t.segment_id for t in templates], selected=list(flag_ids),
+                                            left_out=left_out)
             if examples:
                 raise NotAllowed(f"Approved red flags clash with {names}, so the run can't start: "
                                  f"{' '.join(examples)} Adjust the segment, or send the red flag back for review.")

@@ -569,6 +569,53 @@ def test_an_institution_change_flags_templates_it_breaks(svc, fake_checks):
     _start(service, session, segment_ids=[RETAIL])
 
 
+def test_a_segment_needing_review_is_approved_again_once_the_institution_change_is_undone(svc, fake_checks):
+    service, session = svc
+    _ready(service, session, BUSINESS)
+    before = service.institution()
+    service.save_institution(session, _without("CHECK_DEPOSIT"))
+    assert {r["segment_id"]: r["state"] for r in service.segments()}[BUSINESS] == "needs_review"
+    service.save_institution(session, before)  # undone: the template fits again
+    checks_before = len(_check_jobs(service))
+    assert service.approve_segment(session, BUSINESS) == 1
+    assert [(t.segment_id, t.version) for t in service.approved_segments()] == [(BUSINESS, 1)]
+    event = [e for e in service.audit(f"segment:{BUSINESS}") if e["event"] == "segment_approved"][-1]
+    assert event["record"]["note"]
+    assert len(_check_jobs(service)) == checks_before + 1
+    jobs.run_pending(service)
+    assert _start(service, session, segment_ids=[BUSINESS])
+
+
+def test_widening_is_refused_while_a_newer_draft_waits(svc):
+    service, session = svc
+    _ready(service, session, RETAIL, flags=(STRUCT, FOREIGN))
+    service.adjust_segment(session, RETAIL, "housing_payment", {"low": 700, "high": 1500})
+    with pytest.raises(NotAllowed, match="Approve version 2 of Retail salaried first"):
+        service.widen_segment(session, RETAIL, FOREIGN)
+    assert service.store.all("SELECT id FROM jobs WHERE kind = 'segment_draft'") == []
+    service.approve_segment(session, RETAIL)
+    assert service.widen_segment(session, RETAIL, FOREIGN)
+
+
+def test_a_replay_clash_on_a_segment_the_card_is_left_out_of_does_not_block(svc, fake_checks):
+    service, session = svc
+    fake_checks.clashes = [
+        Clash(STRUCT, (BUSINESS,), "cites_ordinary", "Replaying it, the detector also cited 2 ordinary transactions."),
+    ]
+    _ready(service, session, RETAIL, BUSINESS)
+    with pytest.raises(NotAllowed, match="also cited 2 ordinary transactions"):
+        _start(service, session, segment_ids=[RETAIL, BUSINESS])
+    assert _start(service, session, segment_ids=[RETAIL, BUSINESS], left_out={STRUCT: [BUSINESS]})
+
+
+def test_a_population_clash_blocks_even_when_the_card_is_left_out(svc, fake_checks):
+    service, session = svc
+    fake_checks.clashes = [Clash(STRUCT, (BUSINESS,), "fires_on_ordinary", "Ordinary small businesses trigger it.")]
+    _ready(service, session, RETAIL, BUSINESS)
+    with pytest.raises(NotAllowed, match="Ordinary small businesses trigger it"):
+        _start(service, session, segment_ids=[RETAIL, BUSINESS], left_out={STRUCT: [BUSINESS]})
+
+
 def test_institution_about_does_not_change_the_profile_hash(svc):
     service, session = svc
     profile = service.institution()

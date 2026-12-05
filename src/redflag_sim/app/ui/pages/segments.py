@@ -175,7 +175,8 @@ if problems:
 if entry["state"] == "approved":
     st.success(f"Version {template.version} is approved; runs can use it.")
 elif st.button("Approve this segment", type="primary",
-               disabled=bool(problems) or entry["state"] != "draft" or bool(entry["job"])) and act(
+               disabled=bool(problems) or entry["state"] not in ("draft", "needs_review")
+                         or bool(entry["job"])) and act(
         service().approve_segment, session, segment_id, success="Approved."):
     st.rerun()
 
