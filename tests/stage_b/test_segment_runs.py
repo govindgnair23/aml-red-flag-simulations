@@ -159,7 +159,11 @@ def test_a_funnel_slot_in_a_wire_only_segment_uses_wire_outflows(profiles):
 
 
 def test_the_last_resort_fallback_stays_inside_the_slot_segment(profiles):
-    from redflag_sim.stage_b.feasibility import FeasibilityError, ProbeOutcome, probe_flag
+    from redflag_sim.stage_b.feasibility import (
+        FeasibilityError,
+        ProbeOutcome,
+        probe_flag,
+    )
 
     spec = make_spec([FUNNEL], n=1)
     wire_only = _wire_only()
