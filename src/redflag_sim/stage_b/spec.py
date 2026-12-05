@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
+from redflag_sim.seeding import derive_effective_seed
+
 ARRANGEMENTS = ("single", "same_customer", "linked")
 TIMINGS = ("single", "sequential", "concurrent")
 MAX_FLAGS = 3
@@ -31,6 +33,22 @@ class SpecError(ValueError):
 
 def _date(raw: Any) -> date:
     return raw if isinstance(raw, date) else date.fromisoformat(raw)
+
+
+@dataclass(frozen=True)
+class SegmentRef:
+    """One pinned segment template version a run draws its ordinary customers from."""
+
+    segment_id: str
+    version: int
+    sha256: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"segment_id": self.segment_id, "version": self.version, "sha256": self.sha256}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SegmentRef:
+        return cls(str(data["segment_id"]), int(data["version"]), str(data["sha256"]))
 
 
 @dataclass(frozen=True)
@@ -48,9 +66,15 @@ class RunSpec:
     min_multi: int = 2
     background_size: int = 20
     history_months: int = 6
+    #: Pinned segment templates; empty means today's default background.
+    segments: tuple[SegmentRef, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "flag_ids", tuple(self.flag_ids))
+        object.__setattr__(self, "segments", tuple(self.segments))
+        ids = [s.segment_id for s in self.segments]
+        if len(set(ids)) != len(ids):
+            raise SpecError(f"duplicate segments in {ids}")
         if self.n_episodes < 1:
             raise SpecError(f"n_episodes must be at least 1, got {self.n_episodes}")
         if not self.flag_ids:
@@ -73,7 +97,7 @@ class RunSpec:
         return min(MAX_DEFAULT_K, max(1, self.n_episodes * self.max_flags // len(self.flag_ids)))
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "run_id": self.run_id,
             "flag_ids": list(self.flag_ids),
             "n_episodes": self.n_episodes,
@@ -86,6 +110,9 @@ class RunSpec:
             "background_size": self.background_size,
             "history_months": self.history_months,
         }
+        if self.segments:  # omitted when empty, so specs without segments keep their old form
+            out["segments"] = [s.to_dict() for s in self.segments]
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RunSpec:
@@ -101,7 +128,25 @@ class RunSpec:
             min_multi=int(data.get("min_multi", 2)),
             background_size=int(data.get("background_size", 20)),
             history_months=int(data.get("history_months", 6)),
+            segments=tuple(SegmentRef.from_dict(s) for s in data.get("segments") or ()),
         )
+
+
+#: Seeds every world in a run shares: the background world's seed and the branch table's seed.
+SHARED_SEED_PURPOSES = ("background", "branches")
+
+
+def shared_seed(spec: RunSpec, purpose: str) -> int:
+    """The run's background or branch seed (the seed contract, R92a).
+
+    With segments, it derives from ``spec.seed`` only, so the run id and the red flags never
+    change ordinary customers. Without segments it keeps the old derivation (which includes
+    the run id), so runs started before segments resume unchanged.
+    """
+    if purpose not in SHARED_SEED_PURPOSES:
+        raise ValueError(f"unknown shared seed purpose {purpose!r}; expected one of {SHARED_SEED_PURPOSES}")
+    run_id = "" if spec.segments else spec.run_id
+    return derive_effective_seed(spec.seed, {"purpose": purpose}, run_id, 0)
 
 
 @dataclass(frozen=True)

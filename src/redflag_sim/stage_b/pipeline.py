@@ -56,7 +56,7 @@ from redflag_sim.stage_b.feasibility import (
     probe_allocation,
 )
 from redflag_sim.stage_b.generator import SlotOutcome, generate_episode
-from redflag_sim.stage_b.spec import Allocation, Relaxation, RunSpec, Slot
+from redflag_sim.stage_b.spec import Allocation, Relaxation, RunSpec, Slot, shared_seed
 from redflag_sim.world.institution import Profile
 
 POSITIVE = Path("examples") / "positive.py"
@@ -313,7 +313,7 @@ def run_stage_b(
     combined: Combined | None = None
     cuts: dict[str, Path] = {}
     branch_seed = allocation.slots[0].branch_seed if allocation.slots else 0
-    background_seed = derive_effective_seed(spec.seed, {"purpose": "background"}, spec.run_id, 0)
+    background_seed = shared_seed(spec, "background")
     if accepted and not changed:
         progress("Adding background customers and combining")
         bg_dir = build_background(run_dir / "background", seed=background_seed, size=spec.background_size,

@@ -1,0 +1,19 @@
+# Today's default retail customer (world.rules.DEFAULT_RETAIL_RULES) as a segment template.
+# Shares are fractions from 0 to 1. Activity counts are per month unless the key says otherwise.
+segment_id: retail_salaried
+version: 1
+name: Retail salaried
+description: Everyday personal customers paid a regular salary
+customer_type: individual
+industries: [nurse, teacher, electrician, accountant, cook, truck driver]
+settings:
+  monthly_income: {low: 3000, high: 6000}            # Salary: about $2,400 twice a month
+  income_source: [salary]
+  cash_income_share: {low: 0.0, high: 0.1}           # OccasionalCash: now and then a few hundred dollars
+  card_purchases_per_month: {low: 10, high: 26}      # CardSpend: Poisson(18)
+  atm_withdrawals_per_month: {low: 1, high: 5}       # AtmWithdrawal: Poisson(3)
+  housing_payment: {low: 600, high: 1800}            # Rent: $600-$1,800
+  check_deposits_per_month: {low: 0, high: 0}
+  foreign_wires_per_year: {low: 0, high: 0}
+  years_as_customer: {low: 0.5, high: 4}
+planned_kinds: []

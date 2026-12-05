@@ -1,0 +1,20 @@
+# Today's default small business (world.rules.DEFAULT_SMALL_BUSINESS_RULES) as a segment template.
+# Shares are fractions from 0 to 1.
+segment_id: small_business
+version: 1
+name: Small business
+description: Local shops and practices with a few staff
+customer_type: business
+industries: [hardware store, restaurant, dental office]
+settings:
+  monthly_revenue: {low: 15000, high: 30000}
+  cash_share_of_receipts: {low: 0.05, high: 0.15}    # about 10% cash
+  card_share_of_receipts: {low: 0.75, high: 0.95}    # card settlements carry most receipts
+  check_share_of_receipts: {low: 0.0, high: 0.1}
+  employees: {low: 1, high: 3}                       # staff payroll: about $7,000 a month
+  regular_suppliers: {low: 2, high: 4}               # supplier payments: four a month
+  foreign_supplier_share: {low: 0.0, high: 0.0}
+  rent: {low: 1500, high: 4500}                      # Rent: $1,500-$4,500
+  seasonality: [none]
+  years_trading: {low: 1, high: 5}
+planned_kinds: []

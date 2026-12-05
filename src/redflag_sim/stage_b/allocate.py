@@ -41,7 +41,14 @@ from redflag_sim.cards import Card
 from redflag_sim.cards.schema import VariationDimension
 from redflag_sim.cards.scope import measured_codes
 from redflag_sim.seeding import derive_draw_seed, derive_effective_seed
-from redflag_sim.stage_b.spec import Allocation, Relaxation, RunSpec, Slot, SlotFlag
+from redflag_sim.stage_b.spec import (
+    Allocation,
+    Relaxation,
+    RunSpec,
+    Slot,
+    SlotFlag,
+    shared_seed,
+)
 from redflag_sim.world.codes import CODES
 from redflag_sim.world.core import Account, Customer
 from redflag_sim.world.institution import Profile
@@ -429,7 +436,7 @@ def allocate(spec: RunSpec, profiles: Mapping[str, FlagProfile], institution: Pr
     relaxations = [*relaxations, *not_offered_relaxations(spec, profiles, institution)]
     first_day = first_window_day(spec.period_start, spec.history_months)
     usable = (spec.period_end - first_day).days + 1
-    branch_seed = derive_effective_seed(spec.seed, {"purpose": "branches"}, spec.run_id, 0)
+    branch_seed = shared_seed(spec, "branches")
     n = spec.n_episodes
     slots = []
     for i, (flags, (arrangement, timing)) in enumerate(zip(placed, configs, strict=True)):
