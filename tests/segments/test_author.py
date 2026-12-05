@@ -216,6 +216,34 @@ def test_a_widening_never_narrows_or_changes_industries(tmp_path):
     assert "never narrows" in str(info.value) and "industries" in str(info.value)
 
 
+def test_a_widening_may_not_add_an_unrelated_setting(tmp_path):
+    data = _base_dict(BUILTIN["small_business"])
+    data["settings"].pop("years_trading")
+    base = SegmentTemplate.from_dict(data)
+    good = {"foreign_supplier_share": {"low": 0.0, "high": 0.2}, "foreign_countries": ["MX"]}
+    sneaky = {**_base_dict(base, **good)}
+    sneaky["settings"]["years_trading"] = {"low": 1, "high": 5}
+    author = FakeAuthor([{"template.json": sneaky}, {"template.json": _base_dict(base, **good)}])
+    result = draft(base.name, base.description, ABOUT, Profile.default(), frozenset({"WIRE_OUT", "FOREIGN"}),
+                   author, tmp_path / "ws", base=base, added_kinds=frozenset({"WIRE_OUT", "FOREIGN"}))
+    assert "Years trading" in author.calls[1]["message"]
+    assert "years_trading" not in result.template.settings
+
+
+def test_a_disallowed_change_is_reported_with_validation_problems(tmp_path):
+    """Not forced when the template is invalid anyway: the author hears about both in one round."""
+    base = BUILTIN["small_business"]
+    bad = _base_dict(base, foreign_supplier_share={"low": 0.0, "high": 0.2}, foreign_countries=["MX"],
+                     rent={"low": 1000, "high": 4500}, employees={"low": 5, "high": 1})
+    good = _base_dict(base, foreign_supplier_share={"low": 0.0, "high": 0.2}, foreign_countries=["MX"])
+    author = FakeAuthor([{"template.json": bad}, {"template.json": good}])
+    result = draft(base.name, base.description, ABOUT, Profile.default(), frozenset({"WIRE_OUT", "FOREIGN"}),
+                   author, tmp_path / "ws", base=base, added_kinds=frozenset({"WIRE_OUT", "FOREIGN"}))
+    repair = author.calls[1]["message"]
+    assert "Monthly rent" in repair and "low value (5) is above the high value (1)" in repair
+    assert result.forced == ()
+
+
 def test_a_change_validation_forces_is_kept_and_noted(tmp_path):
     base = BUILTIN["retail_salaried"]
     base = SegmentTemplate.from_dict(_base_dict(base, cash_income_share={"low": 0.3, "high": 0.5},
@@ -478,7 +506,9 @@ def test_dropped_kinds_are_recorded_and_unfit_flags_explained(tmp_path):
     service.save_institution(session, Profile.from_dict(profile))
     _add_card(service, "rf_funnel_account", approved=False)
     job_id = service.draft_segment(session, "Corner shops", "Small local shops", ["rf_funnel_account"])
-    warnings = jobs.get(service.store, job_id)["payload"]["warnings"]
+    payload = json.dumps(jobs.get(service.store, job_id)["payload"]).lower()
+    assert "funnel" not in payload and "rf_" not in payload  # kinds only: no card id or name
+    warnings = service.draft_warnings(job_id)
     assert warnings == [("Funnel account needs cash withdrawals at a teller, wires sent and person-to-person "
                          "payments sent, which no segment setting can make at this institution.")]
     jobs.run_pending(service)
@@ -492,6 +522,19 @@ def test_dropped_kinds_are_recorded_and_unfit_flags_explained(tmp_path):
     assert all("rf_" not in line for line in lines)
     audit = service.store.all("SELECT * FROM audit WHERE event = 'segment_saved'")
     assert "dropped_kinds" in audit[-1]["record"]
+
+    # an answers redraft keeps the warnings and the fit lines, recomputed from the stored cards
+    question = {"setting": "cash_share_of_receipts", "text": "How much of their takings is cash?"}
+    author.turns = [{"questions.json": {"questions": [question]}},
+                    {"template.json": _with(foreign_supplier_share={"low": 0.0, "high": 0.0},
+                                            cash_share_of_receipts={"low": 0.3, "high": 0.4})}]
+    service.ask_more(session, "corner_shops")
+    jobs.run_pending(service)
+    redraft = service.answer_questions(session, "corner_shops", {"cash_share_of_receipts": "About a third."})
+    assert "funnel" not in json.dumps(jobs.get(service.store, redraft)["payload"]).lower()
+    jobs.run_pending(service)
+    assert jobs.get(service.store, redraft)["state"] == "done", jobs.get(service.store, redraft)["error"]
+    assert service.segment_planned_fit("corner_shops", 2) == lines
 
 
 def test_an_answers_redraft_records_what_changed(tmp_path):

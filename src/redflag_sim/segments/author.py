@@ -310,8 +310,9 @@ def _base_problems(template: SegmentTemplate, base: SegmentTemplate, institution
     Every edit keeps the customer type, the industries and every setting. A widening
     (``added_kinds``) may change only settings that make an added kind, and never narrows a
     range (R92). A redraft from answers (``asked``) may change only the settings asked about.
-    A change outside that is kept only when validation needs it (reverting it alone makes the
-    template invalid); it is then reported as forced.
+    A change outside that is kept only when validation needs it (the template is valid with it and
+    reverting it alone makes it invalid); it is then reported as forced. Otherwise it is a problem,
+    reported together with any validation problems.
     """
     problems: list[str] = []
     if template.customer_type != base.customer_type:
@@ -324,10 +325,13 @@ def _base_problems(template: SegmentTemplate, base: SegmentTemplate, institution
     if added_kinds is None and asked is None:
         return problems, changed, ()
     forced: list[str] = []
+    valid = not validate_template(template, institution)
     for key in changed:
         old, new = base.settings.get(key), template.settings[key]
         if added_kinds is not None:
-            allowed = bool(SETTINGS[key].kinds & added_kinds) or old is None
+            # the countries go with foreign activity (validation needs them once it is above zero)
+            allowed = bool(SETTINGS[key].kinds & added_kinds) or (key == "foreign_countries"
+                                                                    and FOREIGN in added_kinds)
             why = "it doesn't make the added activity" if not allowed else "widening never narrows a range"
             ok = allowed and not _narrowed(old, new)
         else:
@@ -339,9 +343,9 @@ def _base_problems(template: SegmentTemplate, base: SegmentTemplate, institution
             settings.pop(key)
         else:
             settings[key] = old
-        if validate_template(replace(template, settings=settings), institution):
-            forced.append(key)  # the change is needed for a valid template
-        else:
+        if valid and validate_template(replace(template, settings=settings), institution):
+            forced.append(key)  # the template is valid with it and invalid without it
+        else:  # reported with any validation problems in the same repair round
             problems.append(f"keep {SETTINGS[key].label} ({key}) as it was ({_shown(old)}): {why}")
     return problems, changed, tuple(forced)
 

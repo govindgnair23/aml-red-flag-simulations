@@ -591,38 +591,51 @@ class SegmentsMixin:
         if len(description) > MAX_SEGMENT_DESCRIPTION:
             raise AppError(f"Describe the segment in a sentence or two (at most {MAX_SEGMENT_DESCRIPTION} "
                            "characters).")
-        from redflag_sim.stage_b.ground_truth import plain_name
-
         planned = list(dict.fromkeys(planned_card_ids or ()))
-        institution = active_profile(self.paths)
-        anywhere = fit.makeable_kinds("individual", institution) | fit.makeable_kinds("business", institution)
         kinds: set[str] = set()
-        warnings: list[str] = []
         for card_id in planned:
             self._row(card_id)  # any card in the app, approved or not
-            needed = fit.activity_kinds(self.card(card_id))
-            kinds |= needed
-            if needed - anywhere:
-                warnings.append(f"{plain_name(card_id)} needs {_kind_words(sorted(needed - anywhere), 'and')}, "
-                                "which no segment setting can make at this institution.")
+            kinds |= fit.activity_kinds(self.card(card_id))
         segment_id = self._new_segment_id(name)
-        payload = {  # activity kinds only: the author never sees the cards (R86)
+        payload = {  # activity kinds only: no card id or name, and the author never sees the cards (R86)
             "segment_id": segment_id, "name": name, "description": description, "planned_kinds": sorted(kinds),
-            "warnings": warnings, "about_revision": int(self.institution_about().get("revision", 0)),
+            "about_revision": int(self.institution_about().get("revision", 0)),
         }
         job_id = jobs.submit(self.store, "segment_draft", payload=payload)
-        self._remember_planned_cards(job_id, planned)
+        warnings = self._remember_planned_cards(job_id, planned)
         self._audit(f"segment:{segment_id}", "segment_draft_requested", 0, {
             "name": name, "planned_card_ids": planned, "planned_kinds": sorted(kinds), "warnings": warnings,
             "job": job_id, "by": getpass.getuser()})
         return job_id
 
-    def _remember_planned_cards(self, job_id: int, card_ids: Sequence[str]) -> None:
-        """The planned cards of a draft job, kept outside its payload (only code reads them, for the fit
-        check after drafting; the author gets activity kinds only, R86)."""
+    def _unmakeable_warnings(self, card_ids: Sequence[str], institution: Profile) -> list[str]:
+        """Plain lines for planned red flags needing activity no segment setting can make here."""
+        from redflag_sim.stage_b.ground_truth import plain_name
+
+        anywhere = fit.makeable_kinds("individual", institution) | fit.makeable_kinds("business", institution)
+        lines = []
+        for card_id in card_ids:
+            if not (self.paths.card_dir(card_id) / "card.yaml").is_file():
+                continue
+            missing = fit.activity_kinds(self.card(card_id)) - anywhere
+            if missing:
+                lines.append(f"{plain_name(card_id)} needs {_kind_words(sorted(missing), 'and')}, which no "
+                             "segment setting can make at this institution.")
+        return lines
+
+    def draft_warnings(self, job_id: int) -> list[str]:
+        """Up-front warnings for a queued draft (R89): planned red flags it can't hold at this institution."""
+        entry = (self.store.setting("segment_planned_cards") or {}).get(str(job_id)) or {}
+        return list(entry.get("warnings", []))
+
+    def _remember_planned_cards(self, job_id: int, card_ids: Sequence[str]) -> list[str]:
+        """Keep a draft job's planned cards and up-front warnings outside its payload (only code reads them,
+        for the fit check after drafting; the author gets activity kinds only, R86). Returns the warnings."""
+        warnings = self._unmakeable_warnings(card_ids, active_profile(self.paths))
         planned = dict(self.store.setting("segment_planned_cards") or {})
-        planned[str(job_id)] = list(card_ids)
+        planned[str(job_id)] = {"cards": list(card_ids), "warnings": warnings}
         self.store.set_setting("segment_planned_cards", planned)
+        return warnings
 
     def _planned_fit_lines(self, template: SegmentTemplate, card_ids: Sequence[str],
                            institution: Profile) -> list[str]:
@@ -674,7 +687,8 @@ class SegmentsMixin:
 
         payload = job["payload"]
         institution = active_profile(self.paths)
-        planned_cards = (self.store.setting("segment_planned_cards") or {}).get(str(job["id"]), [])
+        planned_cards = ((self.store.setting("segment_planned_cards") or {}).get(str(job["id"])) or {}).get(
+            "cards", [])
         base = None
         if payload.get("base_version") is not None:
             base = self.segment(payload["segment_id"], int(payload["base_version"]))
@@ -701,7 +715,7 @@ class SegmentsMixin:
             "dropped_kinds": sorted(result.dropped_kinds),
             "changed": [SETTINGS[k].label for k in result.changed],
             "forced": [SETTINGS[k].label for k in result.forced],
-            "planned_fit": [*payload.get("warnings", []),
+            "planned_fit": [*self._unmakeable_warnings(planned_cards, institution),
                             *self._planned_fit_lines(template, planned_cards, institution)],
         }
         version = self._store_draft(template, {
