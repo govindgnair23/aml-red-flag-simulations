@@ -992,12 +992,14 @@ class Service(SegmentsMixin):
                        status, json.dumps(summary), now(), run_id)
         self._audit(run_id, "run_finished", 0, {"status": status})
 
-    def record_cli_run(self, spec, run_dir: Path) -> None:
+    def record_cli_run(self, spec, run_dir: Path, left_out: Mapping[str, Sequence[str]] | None = None) -> None:
         """``redflag-sim run`` records its run too (no job), so the app lists it."""
+        from redflag_sim.stage_b.pipeline import left_out_record
+
         self.store.run(
-            "INSERT INTO runs(run_id, spec, run_dir, status, created) VALUES (?, ?, ?, 'running', ?) "
+            "INSERT INTO runs(run_id, spec, run_dir, status, created, left_out) VALUES (?, ?, ?, 'running', ?, ?) "
             "ON CONFLICT(run_id) DO UPDATE SET status = 'running', finished = NULL, job_id = NULL",
-            spec.run_id, json.dumps(spec.to_dict()), str(run_dir), now())
+            spec.run_id, json.dumps(spec.to_dict()), str(run_dir), now(), json.dumps(left_out_record(left_out)))
 
     def end_cli_run(self, run_id: str, status: str, message: str) -> None:
         self._end_run(run_id, status, {"message": message})

@@ -8,20 +8,23 @@ readable); it uses the service's store, session check and audit trail.
   ``retired`` (a newer version was approved). Saving or adjusting always makes a new draft
   version; approving the latest draft retires earlier approved versions. Runs pin versions and
   load exactly those on resume, whatever their state now (R88).
-- **Checks (R96).** Approving a card or a template, or saving the institution, queues one
-  ``segment_check`` job over every approved detector (``list_approved_cards``) and every
-  approved template. ``check_segments`` runs each template alone and all of them mixed, so one
-  job settles the check key of each template alone and of the whole mix. ``segment_checks``
-  holds **one row per check key**: ``result`` is ``pending``, ``passed``, ``clashes`` or
-  ``failed``; ``detail`` (JSON) holds the job, what was checked and the clashes. A row's
-  ``segment_id`` / ``segment_version`` are set for a template alone and empty for a mix;
-  ``flag_id`` is empty (a check covers every approved card; the clashes name theirs). A final
-  row (``passed`` / ``clashes``) is never overwritten: earlier checked combinations stay usable.
-- **Run gate.** A run on chosen segments needs each approved, offers widening for a red flag
+- **Checks (R96).** A check always covers every approved detector (``list_approved_cards``) and
+  every approved template, each alone and all of them mixed ("mixed with the other approved
+  segments"); it is never run over a subset. Approving a card or a template, or saving the
+  institution, queues one ``segment_check`` job for that combination. ``segment_checks`` holds
+  **one row per check key** (all approved detectors, all approved template versions, the
+  institution): ``result`` is ``pending``, ``passed``, ``clashes`` or ``failed``; ``detail``
+  (JSON) holds the job, what was checked and every clash (flag, segments of the population,
+  kind, example) or the error. ``flag_id`` / ``segment_id`` / ``segment_version`` stay empty (a
+  row covers every card and template). A settled row (``passed`` / ``clashes``) is never
+  overwritten: earlier checked combinations stay recorded.
+- **Run gate.** A run on chosen segments S needs each approved, offers widening for a red flag
   whose activity a segment lacks (``NeedsWidening``, R92a) before any other fit refusal, then
-  refuses a red flag left in no segment, then needs a ``passed`` row for the exact check key
-  of (all approved detectors, the chosen versions, the current institution). A missing or
-  failed check is started (in the app) and the run refused until it passes.
+  refuses a red flag left in no segment, then needs the all-approved key settled with no clash
+  whose population includes a segment of S. A mixed-population clash names every approved
+  segment, so it blocks every run; a clash of an unchosen segment alone doesn't. A clash of any
+  approved detector counts, chosen or not (Stage B's final check runs them all). A missing or
+  failed check is queued (in the app; the CLI only refuses) and the run refused meanwhile.
 """
 
 from __future__ import annotations
@@ -333,23 +336,32 @@ class SegmentsMixin:
         return list_approved_cards(self.paths)
 
     @staticmethod
-    def _covered(detectors: Sequence[Sequence[Any]], templates: Sequence[SegmentTemplate],
-                 institution: Sequence[Any]) -> list[tuple[str, tuple[SegmentTemplate, ...]]]:
-        """The check keys one check over ``templates`` settles: each alone, then all of them mixed.
+    def _key(detectors: Sequence[Sequence[Any]], templates: Sequence[SegmentTemplate],
+             institution: Sequence[Any]) -> str:
+        """The check key of every approved detector, every approved template and the institution.
 
         ``detectors``: ``(flag_id, version, detector sha)``; ``institution``: ``(version, sha)``.
         """
         from redflag_sim.segments.checks import check_key
 
-        temps = sorted(templates, key=lambda t: t.segment_id)
-        subsets = [(t,) for t in temps] + ([tuple(temps)] if len(temps) > 1 else [])
-        dets = [tuple(d) for d in detectors]
-        return [(check_key(dets, [_ref(t) for t in s], int(institution[0]), str(institution[1])), s)
-                for s in subsets]
+        return check_key([tuple(d) for d in detectors], [_ref(t) for t in templates], int(institution[0]),
+                         str(institution[1]))
 
     @staticmethod
     def _detector_refs(cards: Sequence[ApprovedCard]) -> list[list[Any]]:
         return [[c.card_id, c.version, c.detector_sha256] for c in cards]
+
+    def _current_check(self) -> tuple[str, dict[str, Any], list[ApprovedCard]]:
+        """The key of today's all-approved combination, what it names, and the approved cards."""
+        cards = self._approved_cards()
+        institution = active_profile(self.paths)
+        templates = self.approved_segments()
+        what = {
+            "detectors": self._detector_refs(cards),
+            "templates": [list(_ref(t)) for t in sorted(templates, key=lambda t: t.segment_id)],
+            "institution": [institution.version, institution.sha256()],
+        }
+        return self._key(what["detectors"], templates, what["institution"]), what, cards
 
     def _check_row(self, key: str) -> dict[str, Any] | None:
         row = self.store.one("SELECT * FROM segment_checks WHERE check_key = ?", key)
@@ -357,104 +369,95 @@ class SegmentsMixin:
             row["detail"] = json.loads(row["detail"])
         return row
 
-    def _write_check(self, key: str, subset: Sequence[SegmentTemplate], result: str, detail: dict[str, Any]) -> None:
-        alone = subset[0] if len(subset) == 1 else None
+    def _write_check(self, key: str, result: str, detail: dict[str, Any]) -> None:
         self.store.run(
             "INSERT INTO segment_checks(check_key, flag_id, segment_id, segment_version, result, detail, created) "
-            "VALUES (?, NULL, ?, ?, ?, ?, ?) ON CONFLICT(check_key) DO UPDATE SET result = excluded.result, "
+            "VALUES (?, NULL, NULL, NULL, ?, ?, ?) ON CONFLICT(check_key) DO UPDATE SET result = excluded.result, "
             "detail = excluded.detail, created = excluded.created",
-            key, alone.segment_id if alone else None, alone.version if alone else None, result,
-            json.dumps(detail), now())
+            key, result, json.dumps(detail), now())
 
-    def queue_segment_checks(self, templates: Sequence[SegmentTemplate] | None = None) -> int | None:
-        """Queue one ``segment_check`` over every approved detector and ``templates`` (default: every
-        approved template). Returns the job id, or None when every key it would settle is settled."""
-        templates = list(self.approved_segments() if templates is None else templates)
-        if not templates:
+    def queue_segment_checks(self) -> int | None:
+        """Queue one ``segment_check`` over every approved detector and every approved template (each
+        alone and all mixed, R96). Returns the job id, or None when that combination is settled."""
+        if not self.approved_segments():
             return None
-        cards = self._approved_cards()
-        institution = active_profile(self.paths)
-        covered = self._covered(self._detector_refs(cards), templates, (institution.version, institution.sha256()))
-        open_keys = [(k, s) for k, s in covered if (self._check_row(k) or {}).get("result") not in FINAL]
-        if not open_keys:
+        key, what, cards = self._current_check()
+        if (self._check_row(key) or {}).get("result") in FINAL:
             return None
-        what = {
-            "detectors": self._detector_refs(cards),
-            "templates": [list(_ref(t)) for t in sorted(templates, key=lambda t: t.segment_id)],
-            "institution": [institution.version, institution.sha256()],
-        }
         if not cards:  # nothing to check: no approved detector can fire on these customers
-            for key, subset in open_keys:
-                self._write_check(key, subset, "passed", {**what, "clashes": []})
+            self._write_check(key, "passed", {**what, "clashes": []})
             return None
         job_id = jobs.submit(self.store, "segment_check", payload=what)
-        for key, subset in open_keys:
-            self._write_check(key, subset, "pending", {**what, "job": job_id})
+        self._write_check(key, "pending", {**what, "job": job_id})
         return job_id
 
     def run_segment_check_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
-        """The worker's side: run ``check_segments`` and settle each check key it covers."""
+        """The worker's side: run ``check_segments`` over the combination the job names and settle its key."""
         from redflag_sim.segments import checks
         from redflag_sim.stage_b.accept import ApprovedDetector
+        from redflag_sim.stage_b.ground_truth import plain_name
 
         payload = job["payload"]
+        what = {k: payload[k] for k in ("detectors", "templates", "institution")}
         templates = [self._pinned_template(*ref) for ref in payload["templates"]]
+        key = self._key(payload["detectors"], templates, payload["institution"])
         current = {c.card_id: c for c in self._approved_cards()}
-        cards = []
-        problems = []
+        cards, changed = [], []
         for flag_id, version, sha in payload["detectors"]:
             card = current.get(flag_id)
             if card is None or (card.version, card.detector_sha256) != (version, sha):
-                problems.append(flag_id)
+                changed.append(flag_id)
             else:
                 cards.append(card)
         institution = active_profile(self.paths)
-        covered = self._covered(payload["detectors"], templates, payload["institution"])
-        what = {k: payload[k] for k in ("detectors", "templates", "institution")}
         try:
-            if problems:
-                raise AppError(f"{', '.join(problems)} changed after this check was requested; a newer check "
-                               "covers it.")
+            if changed:
+                raise AppError(f"{', '.join(map(plain_name, changed))} changed after this check was requested; "
+                               "a newer check covers it.")
             if [institution.version, institution.sha256()] != payload["institution"]:
                 raise AppError("The institution's settings changed after this check was requested.")
             jobs.progress(self.store, job["id"], "Checking the approved red flags against ordinary customers")
             clashes = checks.check_segments([ApprovedDetector.from_approved(c) for c in cards], templates,
                                             institution, self.paths.runs / f"segment_check_job{job['id']}")
         except Exception as exc:
-            for key, subset in covered:
-                row = self._check_row(key)
-                if row is not None and row["result"] == "pending" and row["detail"].get("job") == job["id"]:
-                    self._write_check(key, subset, "failed",
-                                      {**what, "job": job["id"], "error": f"{type(exc).__name__}: {exc}"})
+            row = self._check_row(key)
+            if row is not None and row["result"] == "pending" and row["detail"].get("job") == job["id"]:
+                self._write_check(key, "failed", {**what, "job": job["id"], "error": f"{type(exc).__name__}: {exc}"})
             raise
-        for key, subset in covered:
-            if (self._check_row(key) or {}).get("result") in FINAL:
-                continue  # settled before: earlier results stay
-            ids = {t.segment_id for t in subset}
-            found = [c for c in clashes if set(c.segment_ids) <= ids and (len(subset) > 1 or len(c.segment_ids) == 1)]
-            self._write_check(key, subset, "clashes" if found else "passed", {
+        if (self._check_row(key) or {}).get("result") not in FINAL:  # settled before: earlier results stay
+            self._write_check(key, "clashes" if clashes else "passed", {
                 **what, "job": job["id"],
                 "clashes": [{"flag_id": c.flag_id, "segment_ids": list(c.segment_ids), "kind": c.kind,
-                             "example": c.example} for c in found],
+                             "example": c.example} for c in clashes],
             })
         return None, ""
 
-    def segment_clashes(self, flag_ids: Sequence[str] | None, segment_ids: Sequence[str]) -> list[str]:
-        """Plain clash examples for these red flags (all, when None or empty) and segments, from the
-        settled checks of the segments' approved versions under today's detectors and institution."""
-        templates = [t for t in self.approved_segments() if t.segment_id in set(segment_ids)]
-        if not templates:
-            return []
-        wanted = set(flag_ids or ())
-        institution = active_profile(self.paths)
+    @staticmethod
+    def _plain_example(clash: Mapping[str, Any]) -> str:
+        from redflag_sim.stage_b.ground_truth import plain_name
+
+        return str(clash["example"]).replace(clash["flag_id"], plain_name(clash["flag_id"]))
+
+    def _clashes_naming(self, row: dict[str, Any], segment_ids: Sequence[str],
+                        flag_ids: Sequence[str] | None = None) -> list[str]:
+        """Plain examples of the row's clashes whose population includes any of ``segment_ids``."""
+        chosen, wanted = set(segment_ids), set(flag_ids or ())
         out: list[str] = []
-        for key, _ in self._covered(self._detector_refs(self._approved_cards()), templates,
-                                    (institution.version, institution.sha256())):
-            row = self._check_row(key)
-            for clash in row["detail"].get("clashes", []) if row else []:
-                if (not wanted or clash["flag_id"] in wanted) and clash["example"] not in out:
-                    out.append(clash["example"])
+        for clash in row["detail"].get("clashes", []):
+            if set(clash["segment_ids"]) & chosen and (not wanted or clash["flag_id"] in wanted):
+                example = self._plain_example(clash)
+                if example not in out:
+                    out.append(example)
         return out
+
+    def segment_clashes(self, flag_ids: Sequence[str] | None, segment_ids: Sequence[str]) -> list[str]:
+        """Plain clash examples for these red flags (all, when None or empty) that involve any of these
+        segments, from the settled check of today's approved detectors, templates and institution."""
+        key, _, _ = self._current_check()
+        row = self._check_row(key)
+        if row is None or row["result"] not in FINAL:
+            return []
+        return self._clashes_naming(row, segment_ids, flag_ids)
 
     # ------------------------------------------------------------------ widening (R92a)
     def _missing_kinds(self, card: Card, template: SegmentTemplate, institution: Profile) -> tuple[str, ...]:
@@ -525,9 +528,11 @@ class SegmentsMixin:
         """The chosen segments' approved templates and the canonical ``left_out``, or a refusal.
 
         Order: each segment approved; widening offers (``NeedsWidening``); a red flag left in no
-        segment; the check for the exact key. ``start_missing`` starts a missing or failed check.
+        segment; the settled all-approved check (``_require_check``). ``start_missing`` queues the
+        all-approved check when it is missing or failed (never a check of a subset).
         """
         from redflag_sim.stage_b.allocate import AllocationError, eligible_segments
+        from redflag_sim.stage_b.ground_truth import plain_name
         from redflag_sim.stage_b.pipeline import left_out_record
 
         ids = list(dict.fromkeys(segment_ids or []))
@@ -551,7 +556,7 @@ class SegmentsMixin:
         names = {t.segment_id: t.name for t in templates}
         for flag, out in (left_out or {}).items():
             if flag not in flag_ids:
-                raise AppError(f"A red flag you left out of a segment isn't in this run ({flag}).")
+                raise AppError(f"{plain_name(flag)} isn't in this run, so it can't be left out of a segment.")
             if any(s not in names for s in out):
                 raise AppError("You left a red flag out of a segment that isn't in this run.")
         left = left_out_record(left_out)
@@ -571,40 +576,36 @@ class SegmentsMixin:
             eligible_segments(list(flag_ids), cards, templates, left)
         except AllocationError as exc:
             raise NotAllowed(str(exc)) from None
-        self._require_check(templates, institution, start_missing=start_missing)
+        self._require_check(templates, start_missing=start_missing)
         return templates, left
 
-    def _require_check(self, templates: Sequence[SegmentTemplate], institution: Profile, *,
-                       start_missing: bool) -> None:
-        cards = self._approved_cards()
+    def _require_check(self, templates: Sequence[SegmentTemplate], *, start_missing: bool) -> None:
+        """The settled all-approved check must hold no clash naming a chosen segment (R96)."""
+        key, _, cards = self._current_check()
         if not cards:
             return
-        key = self._covered(self._detector_refs(cards), templates,
-                            (institution.version, institution.sha256()))[-1][0]  # the whole choice
         row = self._check_row(key)
-        if row is not None and row["result"] == "passed":
+        names = ", ".join(t.name for t in templates)
+        if row is not None and row["result"] in FINAL:
+            examples = self._clashes_naming(row, [t.segment_id for t in templates])
+            if examples:
+                raise NotAllowed(f"Approved red flags clash with {names}, so the run can't start: "
+                                 f"{' '.join(examples)} Adjust the segment, or send the red flag back for review.")
             return
-        if row is not None and row["result"] == "clashes":
-            examples = " ".join(c["example"] for c in row["detail"].get("clashes", []))
-            raise NotAllowed("These customer segments clash with approved red flags, so the run can't start: "
-                             f"{examples} Adjust the segment, or send the red flag back for review.")
         if row is not None and row["result"] == "pending":
             job = jobs.get(self.store, row["detail"].get("job", 0))
             if job is not None and job["state"] in jobs.ACTIVE:
-                raise NotAllowed("The app is still checking these customer segments against the approved red "
-                                 "flags. Start the run when the check finishes.")
-            error = (job or {}).get("error") or "the check stopped"
-            row = {"result": "failed", "detail": {"error": error}}
-        again = "It has started again; start the run when it finishes." if start_missing else \
-            "Open the app to check them again."
-        if start_missing:
-            self.queue_segment_checks(templates)
-        if row is not None:
-            raise NotAllowed(f"The check of these customer segments against the approved red flags didn't finish "
-                             f"({row['detail'].get('error') or 'no reason recorded'}). {again}")
-        raise NotAllowed("These customer segments haven't been checked against the approved red flags yet. "
-                         + ("The check has started; start the run when it finishes." if start_missing else
-                            "Open the app to check them."))
+                raise NotAllowed("The app is still checking the approved customer segments against the approved "
+                                 "red flags. Start the run when the check finishes.")
+            row = {"result": "failed"}
+        what = ("The last check of the approved customer segments against the approved red flags didn't finish."
+                if row is not None else
+                "The approved customer segments haven't been checked against the approved red flags (every "
+                "approved red flag and segment, under the current institution settings) yet.")
+        if not start_missing:
+            raise NotAllowed(f"{what} Open the app to check them, then run again.")
+        self.queue_segment_checks()
+        raise NotAllowed(f"{what} The app is still checking them now; start the run when the check finishes.")
 
     def _pinned_template(self, segment_id: str, version: int, sha256: str) -> SegmentTemplate:
         row = self.store.one("SELECT * FROM segments WHERE segment_id = ? AND version = ?", segment_id, int(version))

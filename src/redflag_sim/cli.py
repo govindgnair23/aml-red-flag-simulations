@@ -194,7 +194,7 @@ def _run_stage_b(args: argparse.Namespace) -> int:
         print(f"Can't run: {exc}")
         return 2
     backend = make_backend(args.backend)
-    service.record_cli_run(spec, run_dir)  # so the app's Results page lists CLI runs too
+    service.record_cli_run(spec, run_dir, left_out)  # so the app's Results page lists CLI runs too
     try:
         result = run_stage_b(spec, approved, backend, run_dir, institution=active_profile(paths),
                              model=getattr(backend, "spec", "") or "", backend=backend.label, on_progress=print,
@@ -243,8 +243,13 @@ def _cli_segments(args: argparse.Namespace, spec, service, run_dir: Path, approv
     if spec.segments:
         if not (run_dir / "segments.json").is_file():
             raise AppError("this run spec names segments; choose them with --segments so they are checked")
+        from redflag_sim.stage_b.pipeline import left_out_record
+
         pinned = run_dir / "left_out.json"
         left = json.loads(pinned.read_text(encoding="utf-8")) if pinned.is_file() else {}
+        if args.leave_out and left_out_record(left_out) != left:
+            raise AppError("this run was started with other --leave-out choices; resume it without --leave-out "
+                           "or with the same ones")
         return service.pinned_segments(spec.segments), left
     if left_out:
         raise AppError("--leave-out needs --segments")

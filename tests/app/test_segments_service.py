@@ -291,9 +291,15 @@ def test_a_failed_check_blocks_the_run_and_is_started_again(svc, monkeypatch):
     monkeypatch.setattr(checks, "check_segments", broken)
     service.approve_segment(session, RETAIL)
     jobs.run_pending(service)
-    with pytest.raises(NotAllowed, match="didn't finish.*sandbox is not available"):
+    [row] = service.store.all("SELECT * FROM segment_checks")
+    assert row["result"] == "failed" and "sandbox is not available" in json.loads(row["detail"])["error"]
+    before = len(_check_jobs(service))
+    with pytest.raises(NotAllowed, match="didn't finish.*still checking") as caught:
         _start(service, session)
+    assert "RuntimeError" not in str(caught.value) and "sandbox" not in str(caught.value)
     _nothing_created(service)
+    queued = _check_jobs(service)
+    assert len(queued) == before + 1 and queued[-1]["state"] == "queued"  # started again
 
 
 def test_an_unselected_clashing_card_blocks_the_run(svc, fake_checks):
@@ -307,18 +313,55 @@ def test_an_unselected_clashing_card_blocks_the_run(svc, fake_checks):
     _nothing_created(service)
 
 
-def test_a_mixed_only_clash_blocks_only_that_mix(svc, fake_checks):
+def test_a_mixed_clash_blocks_every_run_on_its_segments(svc, fake_checks):
     service, session = svc
     fake_checks.clashes = [Clash(STRUCT, (RETAIL, BUSINESS), "fires_on_ordinary",
                                  "Ordinary customers in Retail salaried and Small business mixed trigger it.")]
     _ready(service, session, RETAIL, BUSINESS)
-    with pytest.raises(NotAllowed, match="mixed trigger it"):
-        _start(service, session, segment_ids=[RETAIL, BUSINESS])
+    for chosen in ([RETAIL, BUSINESS], [RETAIL], [BUSINESS]):
+        with pytest.raises(NotAllowed, match="mixed trigger it"):
+            _start(service, session, segment_ids=chosen)
     _nothing_created(service)
-    first = _start(service, session, segment_ids=[RETAIL])
-    service.store.run("UPDATE jobs SET state = 'done' WHERE kind = 'stage_b'")  # let the next start through
-    second = _start(service, session, segment_ids=[BUSINESS])
-    assert first != second
+
+
+def _corner_shop() -> SegmentTemplate:
+    data = BUILTIN[BUSINESS].to_dict()
+    data.update(segment_id="corner_shop", name="Corner shop", industries=["convenience store"])
+    return SegmentTemplate.from_dict(data)
+
+
+def test_a_choice_of_two_of_three_segments_uses_the_all_approved_check(svc, fake_checks):
+    service, session = svc
+    corner = "corner_shop"
+    fake_checks.clashes = [Clash(STRUCT, (corner,), "fires_on_ordinary",
+                                 "Ordinary customers in Corner shop trigger the rf_cash_structuring detector.")]
+    approve_directly(service, STRUCT)
+    service.save_draft(session, _corner_shop())
+    for segment_id in (RETAIL, BUSINESS, corner):
+        service.approve_segment(session, segment_id)
+    jobs.run_pending(service)
+    # Every check covers all three approved segments; none runs over the chosen two.
+    every = [(corner, 1), (RETAIL, 1), (BUSINESS, 1)]
+    assert [len(templates) for _, templates in fake_checks.calls] == [1, 2, 3]  # all approved at each approval
+    assert fake_checks.calls[-1][1] == every
+    calls = len(fake_checks.calls)
+    run_id = _start(service, session, segment_ids=[RETAIL, BUSINESS])  # Corner shop's own clash doesn't block
+    assert len(fake_checks.calls) == calls and len(_check_jobs(service)) == 3
+    assert [s["segment_id"] for s in service.run(run_id)["spec"]["segments"]] == [RETAIL, BUSINESS]
+    service.store.run("UPDATE jobs SET state = 'done' WHERE kind = 'stage_b'")
+    with pytest.raises(NotAllowed, match="Ordinary customers in Corner shop trigger the Cash structuring detector"):
+        _start(service, session, segment_ids=[corner, RETAIL])
+    # A clash in the all-approved mix blocks the two-segment run too.
+    fake_checks.clashes = [Clash(STRUCT, (BUSINESS, corner, RETAIL), "fires_on_ordinary",
+                                 "Ordinary customers in all three mixed trigger it.")]
+    service.store.run("DELETE FROM segment_checks")
+    with pytest.raises(NotAllowed, match="still checking"):
+        _start(service, session, segment_ids=[RETAIL, BUSINESS])
+    jobs.run_pending(service)
+    assert fake_checks.calls[-1][1] == every
+    with pytest.raises(NotAllowed, match="all three mixed trigger it"):
+        _start(service, session, segment_ids=[RETAIL, BUSINESS])
+    assert service.segment_clashes(None, [RETAIL]) == ["Ordinary customers in all three mixed trigger it."]
 
 
 def test_a_run_needs_approved_segments(svc):
@@ -403,6 +446,9 @@ def test_no_leaves_the_flag_out_of_that_segment(svc, fake_checks):
         _start(service, session, segment_ids=[RETAIL, BUSINESS], left_out={STRUCT: [RETAIL, BUSINESS]})
     with pytest.raises(AppError, match="isn't in this run"):
         _start(service, session, segment_ids=[RETAIL], left_out={STRUCT: [BUSINESS]})
+    with pytest.raises(AppError, match="Funnel account isn't in this run") as caught:
+        _start(service, session, segment_ids=[RETAIL], left_out={FUNNEL: [RETAIL]})
+    assert FUNNEL not in str(caught.value)
 
 
 def test_a_no_answers_the_widening_offer(svc):
@@ -574,6 +620,18 @@ def test_the_cli_applies_the_same_check_gate(tmp_path, monkeypatch, fake_checks,
     jobs.run_pending(service)
     assert cli.main(["run", str(spec), "--segments", RETAIL]) == 0
     assert seen == [[(RETAIL, 1)]]
+    assert service.run("run_cli_seg")["left_out"] == {}
+    # Resuming a pinned run: other --leave-out choices are refused, not ignored.
+    run_dir = Path(service.run("run_cli_seg")["run_dir"])
+    (run_dir / "segments.json").write_text("[]")
+    (run_dir / "left_out.json").write_text("{}")
+    pinned = json.loads(spec.read_text()) | {"segments": [{"segment_id": RETAIL, "version": 1,
+                                                           "sha256": BUILTIN[RETAIL].sha256()}]}
+    spec.write_text(json.dumps(pinned))
+    assert cli.main(["run", str(spec), "--leave-out", f"{STRUCT}={RETAIL}"]) == 2
+    assert "other --leave-out choices" in capsys.readouterr().out
+    assert cli.main(["run", str(spec)]) == 0
+    assert seen[-1] == [(RETAIL, 1)]
 
 
 # ------------------------------------------------------------------ a real run (sandboxed builds)
