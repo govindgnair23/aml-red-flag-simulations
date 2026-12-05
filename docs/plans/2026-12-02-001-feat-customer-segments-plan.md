@@ -58,7 +58,7 @@ supersedes: docs/plans/2026-11-11-002-feat-red-flag-type-coverage-plan.md Units 
   - `template.validate_template(t: SegmentTemplate, institution: Profile) -> list[str]`: plain-language problems; empty means valid.
   - `template.TemplateError(ValueError)` raised by `from_dict` for unknown keys or kinds.
 
-- [ ] **Step 1: Write the failing tests** in `tests/segments/test_template.py`:
+- [x] **Step 1: Write the failing tests** in `tests/segments/test_template.py`:
   - `test_round_trip_and_hash_ignore_version`: `from_dict(t.to_dict()) == t`; `t.sha256() == replace(t, version=9).sha256()`.
   - `test_unknown_setting_is_refused`: a key `"crypto_share"` raises `TemplateError` naming it.
   - `test_industries_outside_the_vocabulary_are_refused`: `industries=("structuring front",)` raises `TemplateError` (isolation: model text never reaches `customers.csv`).
@@ -70,19 +70,19 @@ supersedes: docs/plans/2026-11-11-002-feat-red-flag-type-coverage-plan.md Units 
   - `test_planned_kinds_must_be_generated`: `planned_kinds={"FOREIGN"}` with `foreign_supplier_share=Range(0, 0)` gives "planned foreign activity never happens".
   - `test_kinds_follow_the_settings`: a business with `cash_share_of_receipts` above zero includes `CASH_DEPOSIT`; with `foreign_supplier_share` above zero includes `WIRE_OUT` and `FOREIGN`.
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
 Run: `uv run pytest tests/segments/test_template.py -q`
 Expected: FAIL (module not found)
 
-- [ ] **Step 3: Implement `vocabulary.py` and `template.py`** as in Interfaces. Payroll per head is a vocabulary constant (`PAYROLL_PER_EMPLOYEE = Range(2_800, 4_200)` per month). Countries are checked against an ISO-3166 alpha-2 tuple in `vocabulary.COUNTRIES`.
+- [x] **Step 3: Implement `vocabulary.py` and `template.py`** as in Interfaces. Payroll per head is a vocabulary constant (`PAYROLL_PER_EMPLOYEE = Range(2_800, 4_200)` per month). Countries are checked against an ISO-3166 alpha-2 tuple in `vocabulary.COUNTRIES`.
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `uv run pytest tests/segments -q`
 Expected: PASS
 
-- [ ] **Step 5: Commit** (`Add segment settings vocabulary and templates`)
+- [x] **Step 5: Commit** (`Add segment settings vocabulary and templates`)
 
 ### Task 2: True profiles, activity and the one generation path
 
