@@ -273,6 +273,11 @@ def segment_record(template: SegmentTemplate) -> dict[str, Any]:
             "template": template.to_dict()}
 
 
+def left_out_record(left_out: Mapping[str, Sequence[str]] | None) -> dict[str, list[str]]:
+    """``left_out`` in one canonical form (sorted, no empty entries), as a run pins it."""
+    return {flag: sorted(set(ids)) for flag, ids in sorted((left_out or {}).items()) if ids}
+
+
 def _segments_for(spec: RunSpec, segments: Sequence[SegmentTemplate]) -> tuple[RunSpec, tuple[SegmentTemplate, ...]]:
     """The spec naming exactly the given templates (sorted by id); refuses a mismatch.
 
@@ -322,7 +327,8 @@ def run_stage_b(
     ``segments``: the approved segment templates ordinary and episode customers come from
     (pinned in ``segments.json``; a resume with other templates is refused). Without them the
     run uses the default background, as before. ``left_out``: per flag, segments the user chose
-    not to place it in.
+    not to place it in (pinned in ``left_out.json`` with the segments; a resume with another
+    choice is refused).
     """
     progress = on_progress or (lambda _msg: None)
     profile = institution if institution is not None else active_profile()
@@ -343,11 +349,14 @@ def run_stage_b(
     _pin(run_dir / "spec.json", spec.to_dict(), "run spec")
     _pin(run_dir / "institution.json", {"version": profile.version, "sha256": profile.sha256()}, "institution profile")
     _pin(run_dir / "cards.json", cards_at_start, "set of approved cards")
+    left = left_out_record(left_out)
     if templates:  # only runs with segments: older run directories keep their files
         _pin(run_dir / "segments.json", [segment_record(t) for t in templates], "set of segment templates")
+        # The user's "No" answers (R92a) are part of the run: a resume can't change them.
+        _pin(run_dir / "left_out.json", left, "choice of segments to leave red flags out of")
 
     progress("Planning the episodes")
-    plan_options: dict[str, Any] = {"segments": templates, "left_out": dict(left_out or {})} if templates else {}
+    plan_options: dict[str, Any] = {"segments": templates, "left_out": left} if templates else {}
     allocation = _load_allocation(run_dir / "allocation.json",
                                   lambda: planner(narrowed, approved, profile, run_dir / "plan", **plan_options))
     relaxations = (*unrunnable_left_out, *allocation.relaxations)

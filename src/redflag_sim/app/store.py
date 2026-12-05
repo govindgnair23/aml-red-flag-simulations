@@ -2,9 +2,11 @@
 
 Card *content* stays in ``<home>/workspace/cards/<id>/card.yaml`` (plus examples and
 detector). Card *state* (where it is in the approval flow), jobs, answers, Stage A
-summaries, Stage B runs and the audit trail live in ``<home>/app.sqlite``. ``home`` defaults to the
-platform data directory (``~/Library/Application Support/redflag-sim`` on macOS),
-which the OS sandbox denies to model-written code.
+summaries, Stage B runs, customer segment templates (``segments``, one row per frozen
+version), their detector checks (``segment_checks``, one row per check key) and the audit
+trail live in ``<home>/app.sqlite``. ``home`` defaults to the platform data directory
+(``~/Library/Application Support/redflag-sim`` on macOS), which the OS sandbox denies to
+model-written code.
 """
 
 from __future__ import annotations
@@ -105,7 +107,30 @@ CREATE TABLE IF NOT EXISTS runs (
     status TEXT NOT NULL,
     summary TEXT NOT NULL DEFAULT '{}',
     created TEXT NOT NULL,
-    finished TEXT
+    finished TEXT,
+    left_out TEXT
+);
+CREATE TABLE IF NOT EXISTS segments (
+    segment_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    template TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    state TEXT NOT NULL,
+    created TEXT NOT NULL,
+    approved_by TEXT,
+    approved_at TEXT,
+    about_revision INTEGER,
+    PRIMARY KEY (segment_id, version)
+);
+CREATE TABLE IF NOT EXISTS segment_checks (
+    check_key TEXT PRIMARY KEY,
+    flag_id TEXT,
+    segment_id TEXT,
+    segment_version INTEGER,
+    result TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    created TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -162,7 +187,7 @@ class AppPaths:
 
 
 #: Columns added after the first release, as (table, column); added to older homes on open.
-ADDED_COLUMNS = (("cards", "tags"), ("intake_items", "tags"))
+ADDED_COLUMNS = (("cards", "tags"), ("intake_items", "tags"), ("runs", "left_out"))
 
 
 class Store:

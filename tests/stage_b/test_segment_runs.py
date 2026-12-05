@@ -489,6 +489,29 @@ def test_a_flag_fitting_no_segment_is_refused_before_anything_is_pinned(tmp_path
     assert not (tmp_path / "run").exists()
 
 
+def test_the_left_out_choice_is_pinned_and_a_resume_cant_change_it(tmp_path):
+    root = _cards_root(tmp_path)
+    approved = _approved(root, [STRUCT])
+    planned = []
+
+    def stop(spec, approved, institution, work_dir, *, segments=(), left_out=None):
+        planned.append(left_out)
+        raise AllocationError("stopped after the pins (test)")
+
+    run_dir = tmp_path / "run"
+    kwargs = {"institution": Profile.default(), "planner": stop, "segments": SEGMENTS}
+    with pytest.raises(AllocationError):
+        run_stage_b(_segment_spec("run-z", (STRUCT,)), approved, ProfiledAuthor(), run_dir,
+                    left_out={STRUCT: ["small_business", "small_business"], FUNNEL: []}, **kwargs)
+    assert json.loads((run_dir / "left_out.json").read_text()) == {STRUCT: ["small_business"]}
+    assert planned == [{STRUCT: ["small_business"]}]
+    with pytest.raises(RunError, match="different choice of segments to leave red flags out of"):
+        run_stage_b(_segment_spec("run-z", (STRUCT,)), approved, ProfiledAuthor(), run_dir, **kwargs)
+    with pytest.raises(AllocationError):  # the same choice resumes
+        run_stage_b(_segment_spec("run-z", (STRUCT,)), approved, ProfiledAuthor(), run_dir,
+                    left_out={STRUCT: ["small_business"]}, **kwargs)
+
+
 @seatbelt_only
 def test_a_run_without_segments_still_works_and_resumes(tmp_path, monkeypatch):
     old = {"run_id": "run-old", "flag_ids": [STRUCT], "n_episodes": 1, "period_start": "2024-07-01",

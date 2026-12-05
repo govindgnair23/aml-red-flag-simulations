@@ -15,15 +15,22 @@ import getpass
 import json
 import secrets
 import shutil
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from redflag_sim.app import downloads, jobs, keys, security
+from redflag_sim.app.errors import AppError, NotAllowed, Session
 from redflag_sim.app.estimate import Estimate, estimate
 from redflag_sim.app.evidence_pack import build_pack, sha256_file
+from redflag_sim.app.segments_service import (
+    NeedsWidening,
+    Preview,
+    SegmentsMixin,
+    WideningOffer,
+)
 from redflag_sim.app.state import RUNNABLE, InvalidTransition, transition
 from redflag_sim.app.store import AppPaths, Store, now
 from redflag_sim.cards import (
@@ -92,14 +99,6 @@ FINISHED = ("complete", "short")
 STOPPED_MESSAGE = "The app stopped during this run. Finished episodes are kept; resume to finish the rest."
 
 
-class AppError(RuntimeError):
-    """A plain-language reason an action cannot be done."""
-
-
-class NotAllowed(AppError):
-    """The session or the card's state does not allow this action."""
-
-
 #: What the app says before an answer changes the card (R65).
 CHANGE_WARNING = "This answer changes what the red flag means, so the check will run again."
 
@@ -109,13 +108,6 @@ class ChangeNeedsConfirmation(AppError):
 
     def __init__(self) -> None:
         super().__init__(CHANGE_WARNING)
-
-
-@dataclass(frozen=True)
-class Session:
-    """A browser session that passed the launch-token and Host/Origin checks."""
-
-    id: str
 
 
 @dataclass(frozen=True)
@@ -156,7 +148,10 @@ def _params_snapshot(card: Card) -> dict[str, Any]:
     return out
 
 
-class Service:
+__all__ = ["AppError", "NeedsWidening", "NotAllowed", "Preview", "Service", "Session", "WideningOffer"]
+
+
+class Service(SegmentsMixin):
     def __init__(
         self,
         paths: AppPaths | None = None,
@@ -176,6 +171,7 @@ class Service:
         self._sessions: set[str] = set()
         self._author_factory = author_factory
         self._stage_b_overrides: dict[str, Any] = dict(stage_b_overrides or {})
+        self.ensure_builtin_segments()
 
     # ------------------------------------------------------------------ sessions
     def open_session(self, token: str | None, headers: Mapping[str, str]) -> Session:
@@ -823,9 +819,16 @@ class Service:
             raise NotAllowed(" ".join(problems))
 
     def start_run(self, session: Session, *, flag_ids: list[str], n_episodes: int, period_start: date,
-                  period_end: date, max_flags: int = 2) -> str:
-        """Check the request, record the run and queue its job. Returns the new ``run_id``."""
-        from redflag_sim.stage_b.spec import RunSpec, SpecError
+                  period_end: date, max_flags: int = 2, segment_ids: list[str] | None = None,
+                  left_out: Mapping[str, Sequence[str]] | None = None) -> str:
+        """Check the request, record the run and queue its job. Returns the new ``run_id``.
+
+        ``segment_ids``: the approved customer segments to draw customers from (R94); an empty
+        list is refused. ``None`` keeps the default background of runs before segments.
+        ``left_out``: per red flag, chosen segments it must not be placed in (a "No" to a
+        widening offer, R92a). See ``segment_run_gate`` for the checks.
+        """
+        from redflag_sim.stage_b.spec import RunSpec, SegmentRef, SpecError
 
         self._require(session)
         if not self.institution_confirmed():
@@ -848,20 +851,29 @@ class Service:
                 "history inside the period before its red flag, and the red flags need room after that. Choose a "
                 f"period of at least {MIN_PERIOD_MONTHS} months (12 is the default).")
         self._refuse_unusable_flags(flag_ids)
+        refs: tuple[SegmentRef, ...] = ()
+        left: dict[str, list[str]] = {}
+        if segment_ids is not None:
+            templates, left = self.segment_run_gate(flag_ids, segment_ids, left_out)
+            refs = tuple(SegmentRef(t.segment_id, t.version, t.sha256())
+                         for t in sorted(templates, key=lambda t: t.segment_id))
+        elif left_out:
+            raise AppError("Choose the customer segments before leaving red flags out of them.")
         run_id = new_run_id()
         try:
             spec = RunSpec(run_id=run_id, flag_ids=tuple(flag_ids), n_episodes=int(n_episodes),
                            period_start=period_start, period_end=period_end, seed=secrets.randbelow(2**31),
-                           max_flags=int(max_flags))
+                           max_flags=int(max_flags), segments=refs)
         except SpecError as exc:
             raise AppError(str(exc)) from None
         run_dir = self.paths.runs / f"stage_b_{run_id}"
-        self.store.run("INSERT INTO runs(run_id, spec, run_dir, status, created) VALUES (?, ?, ?, 'queued', ?)",
-                       run_id, json.dumps(spec.to_dict()), str(run_dir), now())
+        self.store.run("INSERT INTO runs(run_id, spec, run_dir, status, created, left_out) "
+                       "VALUES (?, ?, ?, 'queued', ?, ?)",
+                       run_id, json.dumps(spec.to_dict()), str(run_dir), now(), json.dumps(left))
         job_id = jobs.submit(self.store, "stage_b",
                              payload={"run_id": run_id, "n_episodes": spec.n_episodes, "resume": False})
         self.store.run("UPDATE runs SET job_id = ? WHERE run_id = ?", job_id, run_id)
-        self._audit(run_id, "run_started", 0, {"spec": spec.to_dict(), "by": getpass.getuser()})
+        self._audit(run_id, "run_started", 0, {"spec": spec.to_dict(), "left_out": left, "by": getpass.getuser()})
         return run_id
 
     def resume_run(self, session: Session, run_id: str) -> int:
@@ -899,6 +911,12 @@ class Service:
         row = self.run(run_id)
         self.store.run("UPDATE runs SET status = 'running' WHERE run_id = ?", run_id)
         spec = RunSpec.from_dict(row["spec"])
+        try:  # exactly the pinned versions, never the latest (R88)
+            segments = self.pinned_segments(spec.segments)
+        except AppError as exc:
+            message = f"This run can't go on: {exc}"
+            self._end_run(run_id, "failed", {"message": message, "resumable": False})
+            raise AppError(message) from None
         author = self._author()
         model = getattr(author, "spec", "") or self.model()
         approved = [ApprovedDetector.from_approved(a) for a in list_approved_cards(self.paths)]
@@ -907,7 +925,8 @@ class Service:
                 spec, approved, author, Path(row["run_dir"]), institution=active_profile(self.paths),
                 model=model, backend=getattr(author, "label", ""),
                 on_progress=lambda text: jobs.progress(self.store, job["id"], text),
-                unavailable=self.unrunnable_cards(), **self._stage_b_overrides,
+                unavailable=self.unrunnable_cards(), segments=segments, left_out=row["left_out"],
+                **self._stage_b_overrides,
             )
         except RunError as exc:
             message = f"This run can't go on: {exc}."
@@ -1001,6 +1020,8 @@ class Service:
         out["spec"] = json.loads(row["spec"]) if isinstance(row["spec"], str) else row["spec"]
         out["summary"] = json.loads(row["summary"] or "{}") if isinstance(row["summary"], str) else row["summary"]
         out["message"] = out["summary"].get("message", "")
+        raw = row.get("left_out")
+        out["left_out"] = (json.loads(raw or "{}") if isinstance(raw, str) or raw is None else raw)
         return out
 
     def runs(self) -> list[dict[str, Any]]:
@@ -1189,6 +1210,7 @@ class Service:
         }
         self._set_state(card_id, "approve", extra={"approved_version": card.version, "approved_sha256": digest})
         self._audit(card_id, "approved", card.version, record)
+        self.queue_segment_checks()  # the new detector against every approved segment (R96)
         return record
 
     # ------------------------------------------------------------------ audit + export
@@ -1258,6 +1280,7 @@ class Service:
             "new": new.to_dict(),
             "saved_by": getpass.getuser(),
         })
+        self._institution_changed_segments(new)  # R96a, then a fresh check (R96)
         return version
 
     def confirm_institution(self, session: Session) -> None:

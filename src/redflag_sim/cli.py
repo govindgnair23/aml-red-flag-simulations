@@ -51,6 +51,10 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("spec", type=Path, help="run spec (JSON: run_id, flag_ids, n_episodes, period, seed, ...)")
     run.add_argument("--run-dir", type=Path, default=None, help="default: <app home>/runs/stage_b_<run_id>")
     run.add_argument("--backend", choices=BACKENDS, default=None)
+    run.add_argument("--segments", default=None,
+                     help="approved customer segments to draw customers from: id[,id] (checked as in the app)")
+    run.add_argument("--leave-out", action="append", default=[], metavar="FLAG=SEGMENT[,SEGMENT]",
+                     help="keep a red flag out of these segments (repeatable)")
     app = commands.add_parser("app", help="start the local app and open it in the browser")
     app.add_argument("--no-browser", action="store_true", help="do not open a browser window")
     args = parser.parse_args(argv)
@@ -163,7 +167,7 @@ def _run_stage_b(args: argparse.Namespace) -> int:
     app's ``runs`` table, so the app lists it."""
     import json
 
-    from redflag_sim.app.service import Service, list_approved_cards
+    from redflag_sim.app.service import AppError, Service, list_approved_cards
     from redflag_sim.app.store import AppPaths, Store
     from redflag_sim.institution_runtime import active_profile
     from redflag_sim.stage_a.backends import BackendError, make_backend
@@ -177,7 +181,6 @@ def _run_stage_b(args: argparse.Namespace) -> int:
         return 2
     spec = RunSpec.from_dict(json.loads(args.spec.read_text(encoding="utf-8")))
     approved = [ApprovedDetector.from_approved(a) for a in list_approved_cards(paths)]
-    backend = make_backend(args.backend)
     run_dir = (args.run_dir or paths.runs / f"stage_b_{spec.run_id}").expanduser().resolve()
     if not run_dir.is_relative_to(Path.home().resolve()):
         # The sandboxes deny model code reads under the home folder only; run data (answer files,
@@ -185,11 +188,17 @@ def _run_stage_b(args: argparse.Namespace) -> int:
         print(f"The run directory must be inside your home folder: {run_dir}")
         return 2
     service = Service(paths)
+    try:
+        segments, left_out = _cli_segments(args, spec, service, run_dir, {a.flag_id for a in approved})
+    except AppError as exc:
+        print(f"Can't run: {exc}")
+        return 2
+    backend = make_backend(args.backend)
     service.record_cli_run(spec, run_dir)  # so the app's Results page lists CLI runs too
     try:
         result = run_stage_b(spec, approved, backend, run_dir, institution=active_profile(paths),
                              model=getattr(backend, "spec", "") or "", backend=backend.label, on_progress=print,
-                             unavailable=service.unrunnable_cards())
+                             unavailable=service.unrunnable_cards(), segments=segments, left_out=left_out)
     except RunError as exc:
         service.end_cli_run(spec.run_id, "failed", f"This run can't go on: {exc}.")
         print(f"Can't run: {exc}")
@@ -207,6 +216,39 @@ def _run_stage_b(args: argparse.Namespace) -> int:
     print(f"{spec.run_id}: {result.status}, {len(result.accepted)} of {len(result.records)} episodes; "
           f"see {(result.bundle_dir or run_dir) / 'report.md'}")
     return 0 if result.status != "failed" else 1
+
+
+def _cli_segments(args: argparse.Namespace, spec, service, run_dir: Path, approved: set[str]):
+    """The run's segment templates and ``left_out``, under the app's gate (``segment_run_gate``).
+
+    ``--segments`` uses the approved versions and needs their passed check (the CLI never starts
+    one: open the app). Without it, a spec naming segments is a resume: the versions pinned in
+    the run directory are used, with its pinned ``left_out``.
+    """
+    import json
+
+    from redflag_sim.app.service import AppError
+
+    left_out: dict[str, list[str]] = {}
+    for item in args.leave_out:
+        flag, _, ids = item.partition("=")
+        if not flag or not ids:
+            raise AppError(f"--leave-out takes FLAG=SEGMENT[,SEGMENT], got {item!r}")
+        left_out.setdefault(flag.strip(), []).extend(s.strip() for s in ids.split(",") if s.strip())
+    if args.segments is not None:
+        ids = [s.strip() for s in args.segments.split(",") if s.strip()]
+        flags = [f for f in spec.flag_ids if f in approved]  # others are left out by the run's guard
+        templates, left = service.segment_run_gate(flags, ids, left_out, start_missing=False)
+        return templates, left
+    if spec.segments:
+        if not (run_dir / "segments.json").is_file():
+            raise AppError("this run spec names segments; choose them with --segments so they are checked")
+        pinned = run_dir / "left_out.json"
+        left = json.loads(pinned.read_text(encoding="utf-8")) if pinned.is_file() else {}
+        return service.pinned_segments(spec.segments), left
+    if left_out:
+        raise AppError("--leave-out needs --segments")
+    return [], {}
 
 
 if __name__ == "__main__":

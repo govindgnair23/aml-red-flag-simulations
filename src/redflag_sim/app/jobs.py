@@ -9,7 +9,9 @@ end of a run.
 Kinds: ``intake`` (text or PDF → triaged draft cards), ``intake_one`` (re-author one
 item after a triage override), ``stage_a``, ``reroute`` (route a changed meaning again),
 ``stage_b`` (one Stage B run, or the resumption of one: finished episodes are kept in the
-run directory, so a failed job's run can be resumed) and ``diagnostic_sleep`` (used to test
+run directory, so a failed job's run can be resumed), ``segment_check`` (every approved
+detector against approved segment templates, R96), ``segment_draft`` (a new draft version
+of a segment template from the segment author, R92a) and ``diagnostic_sleep`` (used to test
 crash recovery).
 """
 
@@ -31,7 +33,8 @@ from redflag_sim.sandbox.runner import UNTRUSTED_ENV
 if TYPE_CHECKING:
     from redflag_sim.app.service import Service
 
-KINDS = ("intake", "intake_one", "stage_a", "reroute", "stage_b", "diagnostic_sleep")
+KINDS = ("intake", "intake_one", "stage_a", "reroute", "stage_b", "segment_check", "segment_draft",
+         "diagnostic_sleep")
 ACTIVE = ("queued", "running")
 CRASH_MESSAGE = "The app stopped while this job was running. Start it again to get a complete result."
 CLOSED_MESSAGE = "The app was closed while this job was running. Start it again to get a complete result."
@@ -163,6 +166,8 @@ def execute(service: Service, job: dict[str, Any]) -> None:
                 "stage_a": service.run_stage_a_job,
                 "reroute": service.run_reroute_job,
                 "stage_b": service.run_stage_b_job,
+                "segment_check": service.run_segment_check_job,
+                "segment_draft": service.run_segment_draft_job,
             }[job["kind"]]
             with institution_snapshot(service, job):
                 usage, model = handler(job)
