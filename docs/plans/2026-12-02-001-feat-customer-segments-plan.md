@@ -315,7 +315,7 @@ Expected: PASS
   - `Service.suggest_segments(session)`, `draft_segment(session, name, description, planned_card_ids)`, `ask_more(session, segment_id)`, `answer_questions(session, segment_id, answers)`; `planned_card_ids` may name **any card in the app, approved or not** (R92: red flag statements are enough; a pasted statement becomes a draft card through Add red flags first). They become `planned_kinds` through `fit.activity_kinds` on each card's current version in the service, so the author receives kinds only.
   - `draft_template(..., base: SegmentTemplate | None = None)`: with `base`, the author edits that template (used by `widen_segment`) and must keep every setting it doesn't need to change.
 
-- [ ] **Step 1: Write the failing tests** (fake backends that write fixed JSON):
+- [x] **Step 1: Write the failing tests** (fake backends that write fixed JSON):
   - `test_each_turn_gets_a_fresh_workspace`: a stale card file planted in the workspace before a draft, repair or question turn is gone when the author runs.
   - `test_a_role_phrase_in_an_industry_is_refused`: a draft with an industry outside `INDUSTRIES` is repaired, then refused.
   - `test_the_author_never_receives_cards_or_detectors`: every message and file in the workspace is scanned for each approved card's id, statement text, condition text and `detector.sql` content; none appear (R86).
@@ -324,19 +324,19 @@ Expected: PASS
   - `test_an_inexpressible_suggestion_is_marked_coming_later` (R85).
   - `test_answers_reach_the_redraft`.
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
 Run: `uv run pytest tests/segments/test_author.py -q`
 Expected: FAIL
 
-- [ ] **Step 3: Implement** `author.py`, the three prompts (plain language; the vocabulary rendered from `SETTINGS` with labels and units; "you may only use these settings") and the jobs.
+- [x] **Step 3: Implement** `author.py`, the three prompts (plain language; the vocabulary rendered from `SETTINGS` with labels and units; "you may only use these settings") and the jobs.
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `uv run pytest tests/segments tests/app -q`
 Expected: PASS
 
-- [ ] **Step 5: Commit** (`Draft customer segments with the segment author`)
+- [x] **Step 5: Commit** (`Draft customer segments with the segment author`)
 
 ### Task 8: App pages
 
