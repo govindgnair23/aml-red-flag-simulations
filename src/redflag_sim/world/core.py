@@ -8,9 +8,9 @@ Every random value (IDs, names, branches) comes from a named draw.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,6 +26,7 @@ from redflag_sim.world.institution import (
 from redflag_sim.world.money import to_cents
 
 if TYPE_CHECKING:
+    from redflag_sim.segments.truth import TrueProfile
     from redflag_sim.world.interventions import Intervention, NormalModel
     from redflag_sim.world.rules import Rule
 
@@ -206,6 +207,8 @@ class World:
         self._interventions: list[Intervention] = []
         self._ledger: list[Transaction] | None = None
         self._balances: dict[str, Decimal] = {}
+        #: customer_id -> the true profile its everyday activity was generated from (answer key only).
+        self.true_profiles: dict[str, TrueProfile] = {}
 
     # ----------------------------------------------------------------- draws
     def draw(self, name: str, dist: Distribution) -> Any:
@@ -300,6 +303,64 @@ class World:
         own.append(account)
         self._invalidate()
         return account
+
+    def add_profiled_customer(
+        self,
+        profile: TrueProfile | Mapping[str, Any],
+        *,
+        history_start: date | str,
+        end: date | str,
+    ) -> Customer:
+        """Add a customer whose everyday activity follows a true profile (R91): the one trusted path.
+
+        The customer gets the profile's declared fields (never its exact figures), one account
+        opened on or before ``history_start`` with the profile's opening balance, and the
+        profile's rules from ``history_start`` to ``end``. The profile is recorded in
+        ``true_profiles`` (exported to the answer key only).
+        """
+        from redflag_sim.segments.activity import declared_fields, rules_for
+
+        true = self._resolve_profile(profile)
+        start, end_date = to_date(history_start), to_date(end)
+        if end_date < start:
+            raise WorldInvariantError(f"profiled history ends before it starts: {start}..{end_date}")
+        business = true.customer_type == "business"
+        years = float(true.facts.get("years_trading" if business else "years_as_customer", 1.0))
+        onboarded = start - timedelta(days=max(1, round(years * 365.25)))
+        declared = declared_fields(true)
+        customer = self.add_customer(
+            occupation=declared["occupation"], onboarded=onboarded, type=true.customer_type,
+            expected_monthly_volume=declared["expected_monthly_volume"], segment=true.segment_id,
+        )
+        open_after = int(self.draw(f"{customer.handle}/open_after_days", Choice(range(22))))
+        self.open_account(
+            customer, opened=min(start, onboarded + timedelta(days=open_after)),
+            opening_balance=float(true.facts["opening_balance"]),
+            product="business_checking" if business else "checking",
+        )
+        self.apply_normal_model(customer, start=start, end=end_date, rules=rules_for(true))
+        self.true_profiles[customer.customer_id] = true
+        return customer
+
+    def _resolve_profile(self, profile: TrueProfile | Mapping[str, Any]) -> TrueProfile:
+        """The profile to build from; refuses malformed or already-used profiles.
+
+        (Pinned slot profiles addressed by index plug in here.)
+        """
+        from redflag_sim.segments.truth import TrueProfile
+
+        if isinstance(profile, TrueProfile):
+            true = profile
+        elif isinstance(profile, Mapping):
+            try:
+                true = TrueProfile.from_dict(profile)
+            except (TypeError, ValueError) as exc:
+                raise WorldInvariantError(f"not a valid true profile: {exc}") from None
+        else:
+            raise WorldInvariantError(f"a true profile must be a TrueProfile or a mapping, got {type(profile).__name__}")
+        if any(p.profile_id == true.profile_id for p in self.true_profiles.values()):
+            raise WorldInvariantError(f"true profile {true.profile_id} is already used by a customer in this world")
+        return true
 
     def accounts_of(self, customer: Customer) -> list[Account]:
         return list(self._accounts_by_customer[customer.customer_id])

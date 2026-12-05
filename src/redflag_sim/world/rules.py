@@ -8,6 +8,7 @@ share randomness and a change to one rule leaves the others untouched.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -22,6 +23,7 @@ from redflag_sim.world.draws import (
     Choice,
     Distribution,
     Fixed,
+    IntRange,
     LogNormal,
     Normal,
     Poisson,
@@ -350,3 +352,188 @@ DEFAULT_SMALL_BUSINESS_RULES: tuple[Rule, ...] = (
     Payments(name="supplier_wires", code="WIRE_OUT", count=1, amount=Uniform(1_000, 4_000),
              counterparty_country="US"),
 )
+
+
+# --------------------------------------------------------------- profile-driven rules
+# Used by ``segments.activity.rules_for``: every stable fact comes from the customer's true
+# profile (passed in as fields); only month-to-month variation is drawn here. The default
+# rules above are untouched, so worlds built from them are unchanged.
+
+#: Revenue multiplier per seasonality pattern, by calendar month.
+SEASON_FACTORS: dict[str, dict[int, float]] = {
+    "summer_peak": {6: 1.3, 7: 1.3, 8: 1.3},
+    "winter_peak": {12: 1.3, 1: 1.3, 2: 1.3},
+    "year_end_peak": {11: 1.4, 12: 1.4},
+}
+#: Month-to-month variation of a monthly total around its profile value.
+MONTHLY_VARIATION = Normal(1.0, 0.05, low=0.85, high=1.15)
+#: Share of a daily or per-transaction cap a split deposit aims for, leaving room for the jitter.
+_CAP_HEADROOM = 0.7
+
+
+def season_factor(seasonality: str, month: int) -> float:
+    return SEASON_FACTORS.get(seasonality, {}).get(month, 1.0)
+
+
+def _last_weekday_on_or_before(day: date) -> date:
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day
+
+
+def _weekday_in_month(day: date, end: date) -> date:
+    """``day`` rolled forward to a weekday, or back if that leaves the month."""
+    forward = _weekday_on_or_after(day)
+    return forward if forward <= end else _last_weekday_on_or_before(day)
+
+
+def _spread(ctx: RuleContext, days: list[date], n: int) -> list[date]:
+    """``n`` distinct days evenly spread over ``days`` (n <= len(days)), with a drawn offset."""
+    offset = ctx.draw("offset", Uniform(0, 1))
+    return [days[min(int((i + offset) * len(days) / n), len(days) - 1)] for i in range(n)]
+
+
+@dataclass(frozen=True)
+class Receipts:
+    """One channel of a customer's monthly takings (cash, card settlements or checks).
+
+    ``monthly_amount`` is the profile's figure for this channel (revenue × its share), scaled
+    by the month's seasonality factor and a small monthly variation, then split over distinct
+    days. Deposits are split finely enough to stay under the institution's daily and
+    per-transaction caps where the month has days enough; when it doesn't, the cap drops them
+    and ``segments.verify`` reports the shortfall.
+    """
+
+    name: str
+    code: str
+    monthly_amount: float
+    typical: float = 2_500.0
+    seasonality: str = "none"
+    min_count: int = 1
+
+    def propose(self, ctx: RuleContext) -> list[Transaction]:
+        if self.monthly_amount <= 0:
+            return []
+        spec = CODES[self.code]
+        at_branch = spec.channel in BRANCH_CHANNELS
+        days = ctx.business_days() if at_branch else [d for d in ctx.days() if d.weekday() < 5]
+        if not days:
+            return []
+        total = (self.monthly_amount * season_factor(self.seasonality, ctx.start.month)
+                 * ctx.draw("variation", MONTHLY_VARIATION))
+        n = max(self.min_count, math.ceil(total / self.typical))
+        limit = ctx.world.institution.limit(self.code, ctx.customer.type)
+        caps = [c for c in (limit.daily, limit.per_transaction) if c is not None]
+        if caps:
+            n = max(n, math.ceil(total / (_CAP_HEADROOM * float(min(caps)))))
+        n = min(n, len(days))
+        weights = [ctx.draw(f"r{i}/weight", Uniform(0.85, 1.15)) for i in range(n)]
+        scale = total / sum(weights)
+        postings = []
+        for i, day in enumerate(_spread(ctx, days, n)):
+            details: dict[str, Any] = {}
+            if at_branch:
+                ts = ctx.teller_time(f"r{i}/time", day, 9, 17)
+            else:
+                ts = ctx.time_on(f"r{i}/time", day, 6, 18)
+                details["counterparty_name"] = ctx.stable_fake("payer").company() \
+                    if self.code == "ACH_CREDIT" else ctx.fake(f"r{i}/payer").name()
+                details["counterparty_country"] = "US"
+            postings.append(ctx.post(f"r{i}", ctx.account, "credit", self.code, weights[i] * scale, ts, **details))
+        return postings
+
+
+@dataclass(frozen=True)
+class SupplierPayments:
+    """Monthly payments to a fixed set of regular suppliers, each paid once a month.
+
+    Suppliers ``first`` .. ``first + suppliers - 1`` of the customer: their names, countries,
+    pay days and shares of the monthly amount are stable draws, so the same suppliers recur
+    every month. Domestic (ACH) and foreign (wire) suppliers number from one list, so the
+    customer's supplier count is the profile's ``regular_suppliers``.
+    """
+
+    suppliers: int
+    monthly_amount: float
+    code: str = "ACH_DEBIT"
+    countries: tuple[str, ...] = ("US",)
+    first: int = 0
+    name: str = "supplier_payments"
+
+    def propose(self, ctx: RuleContext) -> list[Transaction]:
+        if self.suppliers <= 0 or self.monthly_amount <= 0:
+            return []
+        indices = range(self.first, self.first + self.suppliers)
+        weights = {i: ctx.stable_draw(f"s{i}/weight", Uniform(0.5, 1.5)) for i in indices}
+        scale = self.monthly_amount / sum(weights.values())
+        postings = []
+        for i in indices:
+            name = ctx.world.draws.fake(f"{ctx.customer.handle}/supplier/{i}/name").company()
+            country = self.countries[min(int(ctx.stable_draw(f"s{i}/country", Uniform(0, 1)) * len(self.countries)),
+                                         len(self.countries) - 1)]
+            pay_day = ctx.stable_draw(f"s{i}/day", IntRange(1, 28))
+            day = _weekday_in_month(ctx.start.replace(day=pay_day), ctx.end)
+            amount = weights[i] * scale * ctx.draw(f"s{i}/variation", MONTHLY_VARIATION)
+            postings.append(ctx.post(
+                f"s{i}", ctx.account, "debit", self.code, amount, ctx.time_on(f"s{i}/time", day, 9, 16),
+                counterparty_name=name, counterparty_country=country,
+            ))
+        return postings
+
+
+@dataclass(frozen=True)
+class StaffPayroll:
+    """A business's payroll: two ACH debits a month (mid-month and the last weekday) to one
+    payroll provider, marked ``PAYROLL`` in the memo as payroll debits are."""
+
+    monthly_amount: float
+    name: str = "staff_payroll"
+
+    def propose(self, ctx: RuleContext) -> list[Transaction]:
+        if self.monthly_amount <= 0:
+            return []
+        provider = ctx.stable_fake("provider").company()
+        days = (_weekday_in_month(ctx.start.replace(day=15), ctx.end),
+                _last_weekday_on_or_before(ctx.end))
+        return [
+            ctx.post(f"run{i}", ctx.account, "debit", "ACH_DEBIT",
+                     self.monthly_amount / 2 * ctx.draw(f"run{i}/variation", Normal(1.0, 0.02, low=0.95, high=1.05)),
+                     datetime.combine(day, time(5, 0)), counterparty_name=provider,
+                     counterparty_country="US", memo="PAYROLL")
+            for i, day in enumerate(days)
+        ]
+
+
+@dataclass(frozen=True)
+class ForeignWires:
+    """An individual's occasional wires to and from family or contacts abroad.
+
+    About ``per_year`` wires a year (a Poisson count each month); each is outgoing with
+    probability ``out_share``, of about ``amount``, to a stable contact in one of ``countries``.
+    """
+
+    per_year: float
+    amount: float
+    countries: tuple[str, ...]
+    out_share: float = 0.5
+    name: str = "foreign_wires"
+
+    def propose(self, ctx: RuleContext) -> list[Transaction]:
+        if self.per_year <= 0 or self.amount <= 0 or not self.countries:
+            return []
+        days = [d for d in ctx.days() if d.weekday() < 5]
+        if not days:
+            return []
+        postings = []
+        for i in range(ctx.draw("count", Poisson(self.per_year / 12))):
+            outgoing = ctx.draw(f"w{i}/direction", Uniform(0, 1)) < self.out_share
+            contact = ctx.pick(f"w{i}/contact", list(range(min(3, len(self.countries)))))
+            country = self.countries[contact]
+            postings.append(ctx.post(
+                f"w{i}", ctx.account, "debit" if outgoing else "credit", "WIRE_OUT" if outgoing else "WIRE_IN",
+                self.amount * ctx.draw(f"w{i}/size", Uniform(0.8, 1.2)),
+                ctx.time_on(f"w{i}/time", ctx.pick(f"w{i}/day", days), 9, 16),
+                counterparty_name=ctx.world.draws.fake(f"{ctx.stable_scope}/contact/{contact}").name(),
+                counterparty_country=country,
+            ))
+        return postings

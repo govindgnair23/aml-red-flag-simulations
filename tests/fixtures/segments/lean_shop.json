@@ -1,0 +1,22 @@
+{
+  "segment_id": "lean_shop",
+  "version": 1,
+  "name": "Lean small shops",
+  "description": "Small shops whose costs run close to their takings",
+  "customer_type": "business",
+  "industries": ["convenience store", "hardware store", "florist"],
+  "settings": {
+    "monthly_revenue": {"low": 15000, "high": 25000},
+    "cash_share_of_receipts": {"low": 0.3, "high": 0.6},
+    "card_share_of_receipts": {"low": 0.3, "high": 0.6},
+    "check_share_of_receipts": {"low": 0.0, "high": 0.2},
+    "employees": {"low": 2, "high": 5},
+    "regular_suppliers": {"low": 1, "high": 4},
+    "foreign_supplier_share": {"low": 0.0, "high": 0.5},
+    "foreign_countries": ["CN", "VN"],
+    "rent": {"low": 2000, "high": 4000},
+    "seasonality": ["none", "winter_peak"],
+    "years_trading": {"low": 0.5, "high": 8}
+  },
+  "planned_kinds": []
+}

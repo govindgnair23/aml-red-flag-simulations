@@ -1,0 +1,21 @@
+{
+  "segment_id": "salaried",
+  "version": 1,
+  "name": "Salaried workers",
+  "description": "People paid a regular wage",
+  "customer_type": "individual",
+  "industries": ["nurse", "teacher", "electrician"],
+  "settings": {
+    "monthly_income": {"low": 3000, "high": 7000},
+    "income_source": ["salary", "hourly"],
+    "cash_income_share": {"low": 0.0, "high": 0.1},
+    "card_purchases_per_month": {"low": 10, "high": 40},
+    "atm_withdrawals_per_month": {"low": 1, "high": 5},
+    "housing_payment": {"low": 900, "high": 2200},
+    "check_deposits_per_month": {"low": 0, "high": 2},
+    "foreign_wires_per_year": {"low": 0, "high": 6},
+    "foreign_countries": ["MX", "PH", "IN"],
+    "years_as_customer": {"low": 1, "high": 15}
+  },
+  "planned_kinds": []
+}

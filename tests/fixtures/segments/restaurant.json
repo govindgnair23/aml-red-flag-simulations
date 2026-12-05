@@ -1,0 +1,22 @@
+{
+  "segment_id": "restaurant",
+  "version": 1,
+  "name": "Small restaurants",
+  "description": "Independent restaurants and cafes with a few staff",
+  "customer_type": "business",
+  "industries": ["restaurant", "cafe", "bakery"],
+  "settings": {
+    "monthly_revenue": {"low": 40000, "high": 90000},
+    "cash_share_of_receipts": {"low": 0.2, "high": 0.45},
+    "card_share_of_receipts": {"low": 0.45, "high": 0.75},
+    "check_share_of_receipts": {"low": 0.0, "high": 0.1},
+    "employees": {"low": 3, "high": 8},
+    "regular_suppliers": {"low": 3, "high": 8},
+    "foreign_supplier_share": {"low": 0.0, "high": 0.15},
+    "foreign_countries": ["MX", "CA"],
+    "rent": {"low": 2500, "high": 6000},
+    "seasonality": ["none", "summer_peak", "year_end_peak"],
+    "years_trading": {"low": 1, "high": 20}
+  },
+  "planned_kinds": []
+}

@@ -6,6 +6,7 @@ Layout::
     <out_dir>/answer/evidence.csv                                         # never shared
     <out_dir>/answer/settings.json     intervention name -> declared settings (never shared)
     <out_dir>/answer/institution.json  the institution profile the world was built under
+    <out_dir>/answer/true_profiles.json  customer_id -> true profile (profiled worlds only)
 
 Nothing about evidence, roles or internal draw keys reaches ``observable/``.
 """
@@ -121,6 +122,10 @@ def export(world: World, out_dir: Path | str) -> ExportPaths:
     settings = {iv.name: iv.settings for iv in world.interventions}
     settings_path.write_text(json.dumps(settings, indent=2, sort_keys=True), encoding="utf-8")
     write_institution_record(world.institution, answer_dir)
+    if world.true_profiles:  # only profiled worlds: other exports stay byte-identical
+        profiles = {cid: p.to_dict() for cid, p in world.true_profiles.items()}
+        (answer_dir / "true_profiles.json").write_text(json.dumps(profiles, indent=2, sort_keys=True),
+                                                       encoding="utf-8")
     return ExportPaths(observable_dir=observable_dir, evidence=evidence_path, settings=settings_path)
 
 
