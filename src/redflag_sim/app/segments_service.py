@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from redflag_sim.app.service import ApprovedCard
     from redflag_sim.app.store import AppPaths, Store
     from redflag_sim.cards import Card
+    from redflag_sim.stage_a.backends import AuthorBackend
     from redflag_sim.stage_b.spec import SegmentRef
     from redflag_sim.world.institution import Profile
 
@@ -68,6 +69,7 @@ __all__ = ["ABOUT_KINDS", "NeedsWidening", "Preview", "SegmentsMixin", "Widening
 ABOUT_KINDS = ("community", "regional", "large")
 MAX_ABOUT_LINES = 20
 MAX_ABOUT_CHARS = 200
+MAX_SEGMENT_NAME, MAX_SEGMENT_DESCRIPTION = 80, 400
 #: Segment ids are short, lower-case and plain (they never reach an observable column).
 SEGMENT_ID = re.compile(r"[a-z][a-z0-9_]{1,47}")
 SEGMENT_STATES = ("draft", "approved", "needs_review", "retired")
@@ -153,6 +155,10 @@ class SegmentsMixin:
         def _require(self, session: Session | None) -> None: ...
         def _audit(self, card_id: str, event: str, version: int, record: dict[str, Any]) -> None: ...
         def card(self, card_id: str) -> Card: ...
+        def _row(self, card_id: str) -> dict[str, Any]: ...
+        def _author(self) -> AuthorBackend: ...
+        @staticmethod
+        def _usage(author: AuthorBackend) -> dict[str, int] | None: ...
 
     # ------------------------------------------------------------------ the institution's kind and lines (R83)
     def institution_about(self) -> dict[str, Any]:
@@ -529,9 +535,174 @@ class SegmentsMixin:
                     {"flag_id": flag_id, "added_kinds": list(missing), "job": job_id, "by": getpass.getuser()})
         return job_id
 
+    # ------------------------------------------------------------------ the segment author (R84–R86, R92)
+    def suggest_segments(self, session: Session | None) -> int:
+        """Ask the author for 3–8 segments typical of this institution (R84). Returns the job id."""
+        self._require(session)
+        about = self.institution_about()
+        if about.get("kind") not in ABOUT_KINDS:
+            raise AppError("Save the kind of institution and its lines of business first.")
+        active = self.store.one("SELECT id FROM jobs WHERE kind = 'segment_suggest' AND state IN ('queued', "
+                                "'running') ORDER BY id LIMIT 1")
+        if active is not None:
+            return int(active["id"])
+        return jobs.submit(self.store, "segment_suggest", payload={"about_revision": int(about["revision"])})
+
+    def segment_suggestions(self) -> dict[str, Any] | None:
+        """The latest suggestions: ``{"about_revision", "items": [{name, description, expressible, reason,
+        coming_later}]}``; an item with ``coming_later`` is shown with its reason, never drafted (R85)."""
+        return self.store.setting("segment_suggestions")
+
+    def run_segment_suggest_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
+        from redflag_sim.segments.author import SegmentAuthorError, suggest_segments
+
+        about, author = self.institution_about(), self._author()
+        jobs.progress(self.store, job["id"], "Suggesting customer segments")
+        try:
+            items = suggest_segments(about, active_profile(self.paths), author,
+                                     self.paths.runs / f"segment_suggest_{job['id']}")
+        except SegmentAuthorError as exc:
+            raise AppError(f"The AI could not suggest segments: {exc}.") from None
+        self.store.set_setting("segment_suggestions", {
+            "about_revision": int(about.get("revision", 0)), "job": job["id"], "items": [s.to_dict() for s in items],
+        })
+        return self._usage(author), getattr(author, "label", "")
+
+    def _new_segment_id(self, name: str) -> str:
+        from redflag_sim.segments.author import segment_id_for
+
+        taken = {r["segment_id"] for r in self.store.all("SELECT DISTINCT segment_id FROM segments")}
+        taken |= {json.loads(j["payload"]).get("segment_id") for j in self.store.all(
+            "SELECT payload FROM jobs WHERE kind = 'segment_draft' AND state IN ('queued', 'running')")}
+        base = segment_id_for(name)
+        candidate, n = base, 2
+        while candidate in taken:
+            suffix = f"_{n}"
+            candidate, n = base[:48 - len(suffix)] + suffix, n + 1
+        return candidate
+
+    def draft_segment(self, session: Session | None, name: str, description: str,
+                      planned_card_ids: Sequence[str]) -> int:
+        """Queue a draft of a new segment (R86). ``planned_card_ids`` may name any card in the app, approved
+        or not (R92); code turns each card's current version into activity kinds, and only those kinds
+        reach the author (R86). Returns the job id."""
+        self._require(session)
+        name, description = " ".join(str(name or "").split()), " ".join(str(description or "").split())
+        if not name or len(name) > MAX_SEGMENT_NAME:
+            raise AppError(f"Name the segment in a few words (at most {MAX_SEGMENT_NAME} characters).")
+        if len(description) > MAX_SEGMENT_DESCRIPTION:
+            raise AppError(f"Describe the segment in a sentence or two (at most {MAX_SEGMENT_DESCRIPTION} "
+                           "characters).")
+        planned = list(dict.fromkeys(planned_card_ids or ()))
+        kinds: set[str] = set()
+        for card_id in planned:
+            self._row(card_id)  # any card in the app, approved or not
+            kinds |= fit.activity_kinds(self.card(card_id))
+        segment_id = self._new_segment_id(name)
+        payload = {  # activity kinds only: the author never sees the cards (R86)
+            "segment_id": segment_id, "name": name, "description": description,
+            "planned_kinds": sorted(kinds), "about_revision": int(self.institution_about().get("revision", 0)),
+        }
+        job_id = jobs.submit(self.store, "segment_draft", payload=payload)
+        self._audit(f"segment:{segment_id}", "segment_draft_requested", 0, {
+            "name": name, "planned_card_ids": planned, "planned_kinds": sorted(kinds), "job": job_id,
+            "by": getpass.getuser()})
+        return job_id
+
     def run_segment_draft_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
-        raise AppError("Drafting customer segments with the AI isn't available yet. Adjust the segment's settings "
-                       "instead, then approve the new version.")
+        """The worker's side: draft (or redraft from ``base_version``) with the segment author and save the
+        result as the segment's next draft version, recording the "about" revision (R83, R86)."""
+        from redflag_sim.segments.author import (
+            NotExpressible,
+            SegmentAuthorError,
+            draft_template,
+        )
+
+        payload = job["payload"]
+        base = None
+        if payload.get("base_version") is not None:
+            base = self.segment(payload["segment_id"], int(payload["base_version"]))
+            name, description = base.name, base.description
+        else:
+            name, description = payload["name"], payload.get("description", "")
+        answers = {str(k): str(v) for k, v in (payload.get("answers") or {}).items()}
+        author = self._author()
+        jobs.progress(self.store, job["id"], f"Drafting {name}")
+        try:
+            template = draft_template(
+                name, description, self.institution_about(), active_profile(self.paths),
+                frozenset(payload.get("planned_kinds") or ()), author,
+                self.paths.runs / f"segment_draft_{job['id']}", answers=answers, base=base,
+                segment_id=payload["segment_id"])
+        except NotExpressible as exc:
+            raise AppError(f"{name} can't be described with the settings yet (coming later): {exc}.") from None
+        except SegmentAuthorError as exc:
+            raise AppError(f"The AI could not draft a valid segment: {exc}.") from None
+        self._store_draft(template, {
+            "job": job["id"], "drafted_by": getattr(author, "label", ""), "planned_kinds": sorted(template.planned_kinds),
+            "from_version": base.version if base is not None else None, "answers": answers,
+        })
+        return self._usage(author), getattr(author, "label", "")
+
+    def ask_more(self, session: Session | None, segment_id: str) -> int:
+        """"Ask me more" (R86): queue a round of questions about the latest version. Returns the job id."""
+        self._require(session)
+        template = self.segment(segment_id)
+        if self._active_draft_job(segment_id):
+            raise NotAllowed(f"A new version of {template.name} is being drafted. Wait for it first.")
+        return jobs.submit(self.store, "segment_questions",
+                           payload={"segment_id": segment_id, "version": template.version})
+
+    def segment_questions(self, segment_id: str) -> list[dict[str, str]]:
+        """The open questions about the latest version (``[{setting, text}]``); empty when none."""
+        asked = (self.store.setting("segment_questions") or {}).get(segment_id)
+        rows = self._segment_rows(segment_id)
+        if not asked or not rows or asked["version"] != rows[-1]["version"]:
+            return []
+        return list(asked["questions"])
+
+    def run_segment_questions_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
+        from redflag_sim.segments.author import SegmentAuthorError, questions_for
+
+        payload = job["payload"]
+        template = self.segment(payload["segment_id"], int(payload["version"]))
+        author = self._author()
+        jobs.progress(self.store, job["id"], f"Finding questions about {template.name}")
+        try:
+            questions = questions_for(template, self.institution_about(), author,
+                                      self.paths.runs / f"segment_questions_{job['id']}")
+        except SegmentAuthorError as exc:
+            raise AppError(f"The AI could not write questions: {exc}.") from None
+        asked = dict(self.store.setting("segment_questions") or {})
+        asked[template.segment_id] = {"version": template.version, "questions": [q.to_dict() for q in questions]}
+        self.store.set_setting("segment_questions", asked)
+        return self._usage(author), getattr(author, "label", "")
+
+    def answer_questions(self, session: Session | None, segment_id: str, answers: Mapping[str, str]) -> int:
+        """The user's answers to "ask me more": queue a redraft of the latest version with them. The result
+        is a new draft version. Returns the job id."""
+        self._require(session)
+        template = self.segment(segment_id)
+        asked = {q["setting"] for q in self.segment_questions(segment_id)}
+        if not asked:
+            raise AppError(f"There are no open questions about {template.name}. Choose Ask me more first.")
+        kept = {str(k): " ".join(str(v or "").split()) for k, v in (answers or {}).items()}
+        kept = {k: v for k, v in kept.items() if v}
+        if not kept:
+            raise AppError("Answer at least one question.")
+        if set(kept) - asked or any(len(v) > MAX_SEGMENT_DESCRIPTION for v in kept.values()):
+            raise AppError(f"Answer only the questions asked, each in at most {MAX_SEGMENT_DESCRIPTION} characters.")
+        if self._active_draft_job(segment_id):
+            raise NotAllowed(f"A new version of {template.name} is already being drafted.")
+        payload = {
+            "segment_id": segment_id, "base_version": template.version,
+            "planned_kinds": sorted(template.planned_kinds), "answers": kept,
+            "about_revision": int(self.institution_about().get("revision", 0)),
+        }
+        job_id = jobs.submit(self.store, "segment_draft", payload=payload)
+        self._audit(f"segment:{segment_id}", "segment_questions_answered", template.version,
+                    {"answers": kept, "job": job_id, "by": getpass.getuser()})
+        return job_id
 
     # ------------------------------------------------------------------ the run gate (R94, R96)
     def segment_run_gate(

@@ -20,7 +20,7 @@ from redflag_sim.institution_cards import _condition_codes
 from redflag_sim.segments.template import SegmentTemplate
 from redflag_sim.world.codes import CODES
 
-__all__ = ["FOREIGN", "activity_kinds", "condition_kinds", "fits", "supported"]
+__all__ = ["FOREIGN", "KIND_WORDS", "activity_kinds", "condition_kinds", "fits", "kind_words", "supported"]
 
 FOREIGN = "FOREIGN"
 KIND_WORDS = {**CODE_WORDS, FOREIGN: "payments to or from other countries"}
@@ -62,9 +62,14 @@ def supported(card: Card, template: SegmentTemplate, condition_id: str) -> froze
     return _kinds(card, condition_id) & template.kinds()
 
 
+def kind_words(kinds: Iterable[str]) -> list[str]:
+    """Plain words for activity kinds, in code order (e.g. "cash deposits at a teller")."""
+    wanted = set(kinds)
+    return [KIND_WORDS[k] for k in (*CODES, FOREIGN) if k in wanted]
+
+
 def _words(kinds: Iterable[str]) -> str:
-    order = [*CODES, FOREIGN]
-    words = [KIND_WORDS[k] for k in order if k in set(kinds)]
+    words = kind_words(kinds)
     return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} or {words[-1]}"
 
 
