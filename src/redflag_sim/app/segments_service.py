@@ -478,6 +478,21 @@ class SegmentsMixin:
             return []
         return self._clashes_naming(row, segment_ids, flag_ids)
 
+    def segment_check_state(self) -> str:
+        """The state of the check of today's approved detectors, templates and institution (R96):
+        ``none`` (never queued), ``pending``, ``passed``, ``clashes`` or ``failed``. A pending check
+        whose job is no longer queued or running counts as failed, as in the run gate."""
+        key, _, cards = self._current_check()
+        if not cards:
+            return "passed"  # no approved detector can fire on these customers
+        row = self._check_row(key)
+        if row is None:
+            return "none"
+        if row["result"] == "pending":
+            job = jobs.get(self.store, row["detail"].get("job", 0))
+            return "pending" if job is not None and job["state"] in jobs.ACTIVE else "failed"
+        return str(row["result"])
+
     # ------------------------------------------------------------------ widening (R92a)
     def _missing_kinds(self, card: Card, template: SegmentTemplate, institution: Profile) -> tuple[str, ...]:
         """Kinds ``template`` would need for ``card`` to fit, among those its settings can make at this

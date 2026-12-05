@@ -163,7 +163,7 @@ def validate_template(t: SegmentTemplate, institution: Profile) -> list[str]:
         elif SETTINGS[key].kind == "choice":
             bad = [v for v in value if v not in SETTINGS[key].choices]
             if bad or not value:
-                found.append(f"{label[key]}: pick from {', '.join(SETTINGS[key].choices)}"
+                found.append(f"{label[key]}: pick from {', '.join(c.replace('_', ' ') for c in SETTINGS[key].choices)}"
                              + (f" ({', '.join(map(str, bad))} is not one of them)" if bad else ""))
         else:
             bad = [v for v in value if v not in COUNTRIES]

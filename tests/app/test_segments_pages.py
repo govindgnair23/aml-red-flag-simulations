@@ -6,6 +6,7 @@ No model calls: ``check_segments`` is a fake, and author jobs are only queued, n
 from __future__ import annotations
 
 import dataclasses
+import json
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from redflag_sim.app.ui import common
 from redflag_sim.segments import checks
 from redflag_sim.segments.builtin import BUILTIN
 from redflag_sim.segments.checks import Clash
+from redflag_sim.segments.template import Range
 from redflag_sim.segments.vocabulary import SETTINGS
 
 from .conftest import HEADERS, TOKEN
@@ -305,3 +307,54 @@ def test_the_navigation_lists_customer_segments_after_your_institution():
     source = HOME.read_text()
     assert source.index('"pages/institution.py"') < source.index('"pages/segments.py"') < source.index(
         '"pages/home.py"')
+
+
+# ------------------------------------------------------------------ the check's state (R96)
+def _check_text(at: AppTest) -> str:
+    return _text(at).split("Checked against the approved red flags", 1)[1]
+
+
+def test_the_check_state_is_shown_and_never_reads_as_no_clash_until_settled(ui):
+    service, session = ui
+    approve_directly(service, STRUCT)
+    service.approve_segment(session, RETAIL)  # queues the check
+    assert service.segment_check_state() == "pending"
+    text = _check_text(_app("segments", segment_id=RETAIL))
+    assert "Checking the approved red flags" in text and "no approved red flag clashes" not in text
+
+    service.store.run("UPDATE jobs SET state = 'failed' WHERE kind = 'segment_check'")  # the worker died
+    assert service.segment_check_state() == "failed"
+    text = _check_text(_app("segments", segment_id=RETAIL))
+    assert "The last check didn't finish" in text and "no approved red flag clashes" not in text
+
+    service.store.run("DELETE FROM segment_checks")
+    assert service.segment_check_state() == "none"
+    text = _check_text(_app("segments", segment_id=RETAIL))
+    assert "Not checked yet" in text and "no approved red flag clashes" not in text
+
+    service.queue_segment_checks()
+    jobs.run_pending(service)
+    assert service.segment_check_state() == "passed"
+    assert "no approved red flag clashes" in _check_text(_app("segments", segment_id=RETAIL))
+
+
+def test_unchanged_controls_offer_no_save_and_odd_values_still_render(ui):
+    service, _ = ui
+    template = dataclasses.replace(BUILTIN[BUSINESS], settings={
+        **BUILTIN[BUSINESS].settings, "cash_share_of_receipts": Range(0.0333, 0.1567)})
+    service.store.run("UPDATE segments SET template = ? WHERE segment_id = ?",
+                      json.dumps(template.to_dict()), BUSINESS)
+    at = _app("segments", segment_id=BUSINESS)
+    assert not any(b.label == "Save changes" for b in at.button)  # nothing changed
+
+    data = BUILTIN[RETAIL].to_dict()
+    data["settings"]["cash_income_share"] = {"low": 0.0, "high": 1.5}  # out of range: a problem, not a crash
+    data["settings"]["income_source"] = ["salary", "odd_value"]
+    service.store.run("UPDATE segments SET template = ? WHERE segment_id = ?", json.dumps(data), RETAIL)
+    at = _app("segments", segment_id=RETAIL)
+    text = _text(at)
+    assert "cannot be more than 100%" in text
+    assert "self employed" in text and "self_employed" not in text  # choices in plain words
+    assert _button(at, "Approve this segment").disabled
+    high = next(n for n in at.number_input if n.label == "Share of income received in cash, highest")
+    assert high.value == 100.0
