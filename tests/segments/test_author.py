@@ -248,14 +248,14 @@ def test_a_change_validation_forces_is_kept_and_noted(tmp_path):
     base = BUILTIN["retail_salaried"]
     base = SegmentTemplate.from_dict(_base_dict(base, cash_income_share={"low": 0.3, "high": 0.5},
                                                 monthly_income={"low": 4000, "high": 6000}))
-    # The institution now takes at most $40 a day in cash per account: at least $1,200 a month in cash
+    # The institution now takes at most $40 a day in cash per account: up to $3,000 a month in cash
     # no longer fits, so the widening must lower the cash share although it adds only foreign wires.
     profile = Profile.default().to_dict()
     profile.setdefault("limits", {})["CASH_DEPOSIT"] = {"individual": {"daily": 40}}
     institution = Profile.from_dict(profile)
     assert validate_template(base, institution)
     widened = _base_dict(base, foreign_wires_per_year={"low": 0, "high": 3}, foreign_countries=["MX"],
-                         cash_income_share={"low": 0.2, "high": 0.5})
+                         cash_income_share={"low": 0.0, "high": 0.05})
     author = FakeAuthor([{"template.json": widened}])
     result = draft(base.name, base.description, ABOUT, institution, frozenset({"WIRE_OUT", "FOREIGN"}), author,
                    tmp_path / "ws", base=base, added_kinds=frozenset({"WIRE_IN", "WIRE_OUT", "FOREIGN"}))

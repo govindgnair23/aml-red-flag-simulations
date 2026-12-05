@@ -141,3 +141,50 @@ def test_customers_are_spread_over_the_templates() -> None:
 def test_a_background_needs_a_template() -> None:
     with pytest.raises(ValueError, match="template"):
         SegmentBackground(())
+
+
+_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "segments"
+_CAPPED = Profile.from_dict({"limits": {
+    "CASH_DEPOSIT": {"individual": {"daily": 1_000}, "business": {"daily": 3_000}},
+    "CHECK_DEPOSIT": {"business": {"per_transaction": 2_000}},
+    "ACH_CREDIT": {"business": {"daily": 10_000}},
+    "PAYROLL": {"individual": {"per_transaction": 4_000}},
+    "BILL_PAY": {"individual": {"per_transaction": 3_000}, "business": {"per_transaction": 6_000}},
+    "ACH_DEBIT": {"business": {"per_transaction": 25_000}},
+    "WIRE_OUT": {"individual": {"per_transaction": 2_000}, "business": {"per_transaction": 10_000}},
+    "ATM_WITHDRAWAL": {"individual": {"daily": 1_000}, "business": {"daily": 1_000}},
+    "CARD_PURCHASE": {"individual": {"daily": 5_000}, "business": {"daily": 10_000}},
+}})
+#: Caps the highest salaries and cash takings of some templates can't fit: those are refused.
+_TIGHT = Profile.from_dict({"limits": {
+    "PAYROLL": {"individual": {"per_transaction": 2_500}},
+    "CASH_DEPOSIT": {"business": {"daily": 1_500}},
+}})
+
+
+@pytest.mark.parametrize("institution", [Profile.default(), _CAPPED, _TIGHT], ids=["default", "capped", "tight"])
+def test_a_valid_template_s_background_keeps_to_its_profiles(tmp_path: Path, institution: Profile) -> None:
+    """Every customer drawn from a template that validates at this institution gets rows that
+    agree with their true profile: no cap drops what the profile says (R89, R91)."""
+    from redflag_sim.segments import verify
+    from redflag_sim.segments.template import SegmentTemplate
+    from redflag_sim.world.export import export
+
+    fixtures = [SegmentTemplate.from_dict(json.loads(p.read_text())) for p in sorted(_FIXTURES.glob("*.json"))]
+    templates = [t for t in (*BUILTIN.values(), *fixtures) if not validate_template(t, institution)]
+    if institution == Profile.default():
+        assert len(templates) == len(BUILTIN) + len(fixtures)
+    assert templates
+    for seed in range(30):
+        world = World(seed=seed, institution=institution)
+        SegmentBackground(templates).populate(world, size=2 * len(templates), start=START, end=END)
+        export(world, tmp_path / str(seed))
+        with (tmp_path / str(seed) / "observable" / "transactions.csv").open(newline="") as handle:
+            import csv
+
+            rows = list(csv.DictReader(handle))
+        for c in world.customers:
+            profile = world.true_profiles[c.customer_id]
+            found = verify.mismatches(profile, rows, [a.account_id for a in world.accounts_of(c)],
+                                      period=(START, END))
+            assert found == [], (seed, profile.segment_id, found)

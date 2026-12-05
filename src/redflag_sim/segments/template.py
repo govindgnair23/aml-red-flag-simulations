@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from redflag_sim.segments.activity import CHECK_MEDIAN
+from redflag_sim.segments.truth import CARD_SPEND
 from redflag_sim.segments.vocabulary import (
     ATM_MEAN,
     BUSINESS,
@@ -33,15 +35,20 @@ from redflag_sim.segments.vocabulary import (
     WIRE_OUT_SHARE,
     Range,
 )
-from redflag_sim.world.codes import CODES
+from redflag_sim.world.codes import BRANCH_CHANNELS, CODES
 from redflag_sim.world.institution import PLAIN_NAMES, Profile
+from redflag_sim.world.rules import (
+    CAP_HEADROOM,
+    MONTHLY_VARIATION,
+    SEASON_FACTORS,
+    AtmWithdrawal,
+)
 
 __all__ = ["Range", "SegmentTemplate", "TemplateError", "validate_template"]
 
 _CUSTOMER_TYPES = (INDIVIDUAL, BUSINESS)
-_WEEKS_PER_MONTH = 52 / 12
 _COUNT_KEYS = frozenset({"employees", "regular_suppliers", "atm_withdrawals_per_month",
-                         "card_purchases_per_month", "foreign_wires_per_year"})
+                         "card_purchases_per_month", "check_deposits_per_month", "foreign_wires_per_year"})
 _KIND_NAMES = {**{c: n.lower() for c, n in PLAIN_NAMES.items()}, "FOREIGN": "foreign"}
 
 
@@ -159,7 +166,7 @@ def validate_template(t: SegmentTemplate, institution: Profile) -> list[str]:
     label = {k: SETTINGS[k].label for k in SETTINGS}
     for key, value in t.settings.items():
         if isinstance(value, Range):
-            found += _range_problems(key, value, label[key])
+            found += _range_problems(key, value, label[key]) or _count_problems(key, value, label[key])
         elif SETTINGS[key].kind == "choice":
             bad = [v for v in value if v not in SETTINGS[key].choices]
             if bad or not value:
@@ -174,7 +181,7 @@ def validate_template(t: SegmentTemplate, institution: Profile) -> list[str]:
     found += _cost_problems(t)
     found += _foreign_problems(t)
     found += _offered_problems(t, institution)
-    found += _cash_limit_problems(t, institution)
+    found += _limit_problems(t, institution)
     found += _planned_problems(t)
     return found
 
@@ -285,26 +292,131 @@ def _offered_problems(t: SegmentTemplate, institution: Profile) -> list[str]:
     return out
 
 
-def _cash_limit_problems(t: SegmentTemplate, institution: Profile) -> list[str]:
-    """Cash arriving in a month must fit what the teller deposit limit lets one account take."""
-    if "CASH_DEPOSIT" not in institution.offered:
-        return []
-    daily = institution.limit("CASH_DEPOSIT", t.customer_type).daily
-    if daily is None:
-        return []
-    share_key, volume_key = (("cash_share_of_receipts", "monthly_revenue") if t.customer_type == BUSINESS
-                             else ("cash_income_share", "monthly_income"))
-    share, volume = t.settings.get(share_key), t.settings.get(volume_key)
-    if not (isinstance(share, Range) and isinstance(volume, Range)):
-        return []
-    capacity = float(daily) * len(institution.teller_days) * _WEEKS_PER_MONTH
-    cash = share.low * volume.low
-    if cash > capacity:
-        return [(
-            f"{SETTINGS[share_key].label}: at least ${cash:,.0f} a month in cash is more than the "
-            f"deposit limit lets one account take (about ${capacity:,.0f} a month); lower the share "
-            f"or the {SETTINGS[volume_key].label.lower()}"
-        )]
+#: Days a month always has for postings: Feb has four of each weekday, and 20 weekdays.
+_MIN_WEEKDAYS = 20
+#: The most a staff payroll run varies around half the monthly payroll (``StaffPayroll``).
+_PAYROLL_RUN_HIGH = 1.05
+#: The most a regular supplier's stable weight can exceed the average (weights 0.5 to 1.5).
+_SUPPLIER_WEIGHT = (0.5, 1.5)
+#: The most a foreign wire varies around its typical amount (``ForeignWires``).
+_WIRE_SIZE_HIGH = 1.2
+#: A posting whose amount varies freely (log-normal) is checked at twice its mean, so the
+#: larger ones still fit under a cap.
+_LARGE_POSTING = 2.0
+#: ATM amounts (``AtmWithdrawal``) and a personal check's mean (log-normal, sigma 0.6).
+_ATM_AMOUNTS: tuple[float, ...] = tuple(float(a) for a in AtmWithdrawal().amount.options)  # type: ignore[attr-defined]
+_CHECK_MEAN = CHECK_MEDIAN * math.exp(0.6**2 / 2)
+
+
+@dataclass(frozen=True)
+class _Postings:
+    """One rule's postings of ``code`` at the template's high end, for the limit check.
+
+    ``monthly`` is set for receipts the rule splits over distinct days to stay under the caps
+    (``world.rules.Receipts``); ``largest`` for rules that post a set amount per posting.
+    """
+
+    key: str
+    code: str
+    monthly: float = 0.0
+    largest: float = 0.0
+
+
+def _high_end_postings(t: SegmentTemplate) -> list[_Postings]:
+    """What each setting posts at its highest values, rule by rule (``segments.activity``)."""
+    def hi(key: str) -> float:
+        r = t.settings.get(key)
+        return r.high if isinstance(r, Range) and _sound(r) else 0.0
+
+    def lo(key: str) -> float:
+        r = t.settings.get(key)
+        return r.low if isinstance(r, Range) and _sound(r) else 0.0
+
+    variation = float(MONTHLY_VARIATION.high or 1.0)
+    out: list[_Postings] = []
+    if t.customer_type == BUSINESS:
+        revenue = hi("monthly_revenue")
+        seasons = t.settings.get("seasonality") or ("none",)
+        peak = max(max(SEASON_FACTORS.get(s, {}).values(), default=1.0) for s in seasons)
+        for key, code in zip(RECEIPT_SHARE_KEYS, ("CASH_DEPOSIT", "ACH_CREDIT", "CHECK_DEPOSIT"), strict=True):
+            out.append(_Postings(key, code, monthly=hi(key) * revenue * peak * variation))
+        payroll = min(hi("employees") * PAYROLL_PER_EMPLOYEE.high, COST_CAP * revenue)
+        out.append(_Postings("employees", "ACH_DEBIT", largest=payroll / 2 * _PAYROLL_RUN_HIGH))
+        if hi("regular_suppliers") > 0:
+            spend = SUPPLIER_SPEND.high * revenue
+            k = max(1, math.ceil(lo("regular_suppliers") - 1e-9))
+            low_w, high_w = _SUPPLIER_WEIGHT
+            share = high_w / (high_w + low_w * (k - 1))
+            out.append(_Postings("regular_suppliers", "ACH_DEBIT",
+                                 largest=spend * (1 - lo("foreign_supplier_share")) * share * variation))
+            out.append(_Postings("foreign_supplier_share", "WIRE_OUT",
+                                 largest=spend * hi("foreign_supplier_share") * variation))
+        out.append(_Postings("rent", "BILL_PAY", largest=hi("rent")))
+        return out
+    income = hi("monthly_income")
+    out.append(_Postings("monthly_income", "PAYROLL", largest=income * (1 - lo("cash_income_share")) / 2))
+    out.append(_Postings("cash_income_share", "CASH_DEPOSIT", monthly=income * hi("cash_income_share") * variation))
+    if hi("card_purchases_per_month") > 0:
+        cards = max(1, math.ceil(lo("card_purchases_per_month") - 1e-9))
+        spend = min(CARD_SPEND.high * income, COST_CAP * income)
+        out.append(_Postings("card_purchases_per_month", "CARD_PURCHASE", largest=_LARGE_POSTING * spend / cards))
+    if hi("atm_withdrawals_per_month") > 0:
+        out.append(_Postings("atm_withdrawals_per_month", "ATM_WITHDRAWAL", largest=float(max(_ATM_AMOUNTS))))
+    out.append(_Postings("housing_payment", "BILL_PAY", largest=hi("housing_payment")))
+    if hi("check_deposits_per_month") > 0:
+        out.append(_Postings("check_deposits_per_month", "CHECK_DEPOSIT", largest=_LARGE_POSTING * _CHECK_MEAN))
+    if hi("foreign_wires_per_year") > 0:
+        wire = WIRE_AMOUNT.high * income * _WIRE_SIZE_HIGH
+        out += [_Postings("foreign_wires_per_year", code, largest=wire) for code in ("WIRE_IN", "WIRE_OUT")]
+    return out
+
+
+def _limit_problems(t: SegmentTemplate, institution: Profile) -> list[str]:
+    """Every posting a profile drawn at the template's high end makes must fit the institution's
+    caps, so no ordinary posting is dropped and the rows keep to the profile (R89, R91).
+
+    Receipts are split over distinct days finely enough to stay under the caps (as
+    ``world.rules.Receipts`` does), so they only fail when a month has too few days for the
+    split; other postings fail when one posting is over the daily or per-transaction cap.
+    """
+    out: list[str] = []
+    who = "individual" if t.customer_type != BUSINESS else "business"
+    for p in _high_end_postings(t):
+        if p.code not in institution.offered or (p.monthly <= 0 and p.largest <= 0):
+            continue
+        limit = institution.limit(p.code, t.customer_type)
+        caps = [(c, w) for c, w in ((limit.daily, "a day per account"), (limit.per_transaction, "per transaction"))
+                if c is not None]
+        if not caps:
+            continue
+        cap, per = min(caps, key=lambda c: c[0])
+        cap_f = float(cap)
+        label = SETTINGS[p.key].label
+        if p.monthly > 0:
+            days = (len(institution.teller_days) * 4 if CODES[p.code].channel in BRANCH_CHANNELS
+                    else _MIN_WEEKDAYS)
+            if math.ceil(p.monthly / (CAP_HEADROOM * cap_f)) > days:
+                out.append(
+                    f"{label}: at the high end about ${p.monthly:,.0f} a month arrives as {PLAIN_NAMES[p.code]} "
+                    f"postings, more than the deposit limit of ${cap_f:,.0f} {per} lets one account take "
+                    f"over the {days} days a month can have (about ${CAP_HEADROOM * cap_f * days:,.0f}); lower "
+                    f"the high value of {label.lower()} or of the "
+                    f"{SETTINGS['monthly_revenue' if t.customer_type == BUSINESS else 'monthly_income'].label.lower()}"
+                )
+        elif p.largest > cap_f:
+            out.append(
+                f"{label}: at the high end one {PLAIN_NAMES[p.code]} posting comes to about ${p.largest:,.0f}, "
+                f"more than this institution's limit of ${cap_f:,.0f} {per} for {who} customers, so those "
+                f"postings would be dropped; lower the high value of {label.lower()} or the related amounts"
+            )
+    return out
+
+
+def _count_problems(key: str, r: Range, name: str) -> list[str]:
+    """A count needs a whole number inside its range, or no customer can be drawn from it."""
+    if key in _COUNT_KEYS and _sound(r) and math.ceil(r.low - 1e-9) > math.floor(r.high + 1e-9):
+        return [(f"{name}: no whole number lies between {_num(r.low)} and {_num(r.high)}; "
+                 "widen the range to include one")]
     return []
 
 

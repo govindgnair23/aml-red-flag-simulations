@@ -161,15 +161,20 @@ def about_text(about: Mapping[str, Any]) -> str:
 
 
 def institution_text(institution: Profile) -> str:
-    """What the institution offers and its cash deposit limits, in plain words."""
+    """What the institution offers and its limits, in plain words (``validate_template`` refuses a
+    template whose highest values need more than a limit allows)."""
     from redflag_sim.cards.scope import CODE_WORDS
 
     off = [CODE_WORDS[c] for c in CODES if c not in institution.offered]
     lines = ["- Not offered here: " + ", ".join(off) if off else "- Every kind of transaction is offered."]
-    for ctype in CUSTOMER_TYPES:
-        daily = institution.limit("CASH_DEPOSIT", ctype).daily
-        if daily is not None:
-            lines.append(f"- Cash deposits by {TYPE_WORDS[ctype]}: at most {dollars(daily)} a day per account.")
+    for code in CODES:
+        for ctype in CUSTOMER_TYPES:
+            limit = institution.limit(code, ctype)
+            caps = [f"{dollars(v)} {w}" for v, w in ((limit.daily, "a day per account"),
+                                                     (limit.per_transaction, "per transaction")) if v is not None]
+            if caps:
+                lines.append(f"- {CODE_WORDS[code][:1].upper()}{CODE_WORDS[code][1:]} by {TYPE_WORDS[ctype]}: "
+                             f"at most {' and '.join(caps)}.")
     lines.append(f"- Tellers are open {institution.teller_hours_text()}.")
     return "\n".join(lines)
 

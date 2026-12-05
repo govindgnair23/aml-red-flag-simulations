@@ -372,7 +372,7 @@ SEASON_FACTORS: dict[str, dict[int, float]] = {
 #: Month-to-month variation of a monthly total around its profile value.
 MONTHLY_VARIATION = Normal(1.0, 0.05, low=0.85, high=1.15)
 #: Share of a daily or per-transaction cap a split deposit aims for, leaving room for the jitter.
-_CAP_HEADROOM = 0.7
+CAP_HEADROOM = 0.7
 
 
 def season_factor(seasonality: str, month: int) -> float:
@@ -429,7 +429,7 @@ class Receipts:
         limit = ctx.world.institution.limit(self.code, ctx.customer.type)
         caps = [c for c in (limit.daily, limit.per_transaction) if c is not None]
         if caps:
-            n = max(n, math.ceil(total / (_CAP_HEADROOM * float(min(caps)))))
+            n = max(n, math.ceil(total / (CAP_HEADROOM * float(min(caps)))))
         n = min(n, len(days))
         weights = [ctx.draw(f"r{i}/weight", Uniform(0.85, 1.15)) for i in range(n)]
         scale = total / sum(weights)

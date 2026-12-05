@@ -293,3 +293,66 @@ def test_non_finite_numbers_are_refused(bad):
     data["settings"]["rent"] = {"low": 1_000, "high": bad}
     with pytest.raises(TemplateError, match="rent"):
         SegmentTemplate.from_dict(data)
+
+
+# ------------------------------------------------------------------ institution limits at the high end
+def _capped(code: str, ctype: str, **limit) -> Profile:
+    return Profile.from_dict({"limits": {code: {ctype: limit}}})
+
+
+def test_cash_is_checked_against_the_daily_cap_at_the_high_end():
+    # Lows fit (5% of $20,000 = $1,000 a month); highs need far more deposits than a month has days.
+    t = business(settings={"monthly_revenue": R(20_000, 150_000), "cash_share_of_receipts": R(0.05, 0.5),
+                           "card_share_of_receipts": R(0.4, 0.9), "check_share_of_receipts": R(0, 0.1),
+                           "employees": R(1, 3), "rent": R(1_000, 2_000)})
+    capped = _capped("CASH_DEPOSIT", "business", daily=500)
+    found = problems(t, capped)
+    assert len(found) == 1 and SETTINGS["cash_share_of_receipts"].label in found[0]
+    assert "deposit limit" in found[0] and "$500" in found[0]
+
+
+def test_a_cap_the_deposit_split_can_honour_is_not_a_problem():
+    # $27,000 of cash a month at the high end: split into deposits of about $2,100 under a $3,000 cap.
+    t = business(settings={"monthly_revenue": R(40_000, 90_000), "cash_share_of_receipts": R(0.1, 0.3)})
+    assert problems(t, _capped("CASH_DEPOSIT", "business", per_transaction=3_000)) == []
+    assert problems(t, _capped("CHECK_DEPOSIT", "business", daily=1_000)) == []
+
+
+@pytest.mark.parametrize(("code", "ctype", "limit", "label"), [
+    ("PAYROLL", "individual", {"per_transaction": 1_000}, "Monthly income"),
+    ("PAYROLL", "individual", {"daily": 2_000}, "Monthly income"),
+    ("BILL_PAY", "individual", {"per_transaction": 1_000}, "Monthly housing payment"),
+    ("BILL_PAY", "business", {"daily": 3_000}, "Monthly rent"),
+    ("ACH_DEBIT", "business", {"per_transaction": 5_000}, "Number of employees"),
+    ("ACH_DEBIT", "business", {"per_transaction": 5_000}, "Regular suppliers"),
+    ("WIRE_OUT", "business", {"per_transaction": 500}, "Share of supplier payments sent abroad"),
+    ("CARD_PURCHASE", "individual", {"daily": 100}, "Card purchases per month"),
+    ("ATM_WITHDRAWAL", "individual", {"per_transaction": 50}, "ATM withdrawals per month"),
+])
+def test_a_cap_below_the_postings_a_setting_makes_is_a_problem(code, ctype, limit, label):
+    t = business(settings={"foreign_supplier_share": R(0, 0.5)}) if ctype == "business" else individual()
+    found = problems(t, _capped(code, ctype, **limit))
+    assert any(p.startswith(label) and "limit" in p for p in found), found
+
+
+def test_a_cap_above_the_postings_is_not_a_problem():
+    for code, ctype, cap in (("PAYROLL", "individual", 5_000), ("BILL_PAY", "individual", 2_000),
+                             ("ACH_DEBIT", "business", 100_000), ("ATM_WITHDRAWAL", "individual", 1_000)):
+        t = business() if ctype == "business" else individual()
+        assert problems(t, _capped(code, ctype, per_transaction=cap, daily=cap)) == [], code
+
+
+def test_a_payroll_cap_that_would_drop_every_paycheck_is_a_problem():
+    found = problems(individual(), _capped("PAYROLL", "individual", per_transaction=1_000))
+    assert len(found) == 1 and "Payroll deposit" in found[0] and "$1,000" in found[0]
+
+
+@pytest.mark.parametrize("key", ["employees", "regular_suppliers", "atm_withdrawals_per_month",
+                                 "card_purchases_per_month", "check_deposits_per_month",
+                                 "foreign_wires_per_year"])
+def test_a_count_range_without_a_whole_number_is_a_problem(key):
+    make = business if key in ("employees", "regular_suppliers") else individual
+    extra = {"foreign_countries": ("MX",)} if key == "foreign_wires_per_year" else {}
+    found = problems(make(settings={key: R(0.2, 0.8), **extra}))
+    assert any(p.startswith(SETTINGS[key].label) and "whole number" in p for p in found), found
+    assert not any("whole number" in p for p in problems(make(settings={key: R(0.5, 1.5), **extra})))
