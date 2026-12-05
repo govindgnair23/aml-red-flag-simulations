@@ -1,0 +1,286 @@
+"""R96: approved detectors run over ordinary customers from each template, alone and mixed,
+and each card's positive is replayed with the segment's ordinary activity around it."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from redflag_sim.cards import load_card
+from redflag_sim.sandbox import sandbox_mode
+from redflag_sim.sandbox.seatbelt import available as seatbelt_available
+from redflag_sim.segments import activity, checks
+from redflag_sim.segments.builtin import BUILTIN
+from redflag_sim.segments.checks import Clash, check_key, check_segments
+from redflag_sim.segments.template import SegmentTemplate
+from redflag_sim.segments.truth import draw_true_profile
+from redflag_sim.stage_b.accept import ApprovedDetector
+from redflag_sim.world import World
+from redflag_sim.world.core import use_normal_override
+from redflag_sim.world.export import export
+from redflag_sim.world.institution import Profile
+from redflag_sim.world.rules import DEFAULT_RETAIL_RULES
+
+REPO = Path(__file__).resolve().parents[2]
+STRUCTURING = REPO / "cards" / "rf_cash_structuring"
+FIXTURES = REPO / "tests" / "fixtures" / "segments"
+INSTITUTION = Profile.default()
+
+seatbelt_only = pytest.mark.skipif(
+    sandbox_mode() != "seatbelt" or not seatbelt_available(), reason="needs the macOS Seatbelt sandbox"
+)
+
+#: Every cash deposit over $1,000, one hit each.
+BIG_CASH = """
+SELECT [CAST(a.customer_id AS VARCHAR)] AS customer_ids, [CAST(t.account_id AS VARCHAR)] AS account_ids,
+       [CAST(t.txn_id AS VARCHAR)] AS txn_ids, t.ts AS window_start, t.ts AS window_end,
+       'a cash deposit over 1000' AS explanation
+FROM transactions AS t JOIN accounts AS a ON a.account_id = t.account_id
+WHERE t.code = 'CASH_DEPOSIT' AND t.amount > 1000
+"""
+
+#: Fires only when an individual and a business customer share the population: it pairs the
+#: first individual's first transaction with the first business's.
+CROSS_CUSTOMER = """
+WITH firsts AS (
+    SELECT c.type, min(c.customer_id) AS customer_id FROM customers AS c GROUP BY c.type
+), txn AS (
+    SELECT f.type, f.customer_id, min(t.account_id) AS account_id, min(t.txn_id) AS txn_id, min(t.ts) AS ts
+    FROM firsts AS f JOIN accounts AS a ON a.customer_id = f.customer_id
+    JOIN transactions AS t ON t.account_id = a.account_id
+    GROUP BY f.type, f.customer_id
+)
+SELECT [CAST(i.customer_id AS VARCHAR), CAST(b.customer_id AS VARCHAR)] AS customer_ids,
+       [CAST(i.account_id AS VARCHAR), CAST(b.account_id AS VARCHAR)] AS account_ids,
+       [CAST(i.txn_id AS VARCHAR), CAST(b.txn_id AS VARCHAR)] AS txn_ids,
+       least(i.ts, b.ts) AS window_start, greatest(i.ts, b.ts) AS window_end,
+       'an individual and a business' AS explanation
+FROM txn AS i JOIN txn AS b ON i.type = 'individual' AND b.type = 'business'
+"""
+
+#: The structuring deposits (>= $8,000) plus the customer's first smaller cash deposit.
+OVERCITE = """
+WITH big AS (
+    SELECT a.customer_id, t.account_id, t.txn_id, t.ts FROM transactions AS t
+    JOIN accounts AS a ON a.account_id = t.account_id
+    WHERE t.code = 'CASH_DEPOSIT' AND t.amount >= 8000 AND t.amount < 10000
+), small AS (
+    SELECT a.customer_id, arg_min(t.txn_id, t.ts) AS txn_id FROM transactions AS t
+    JOIN accounts AS a ON a.account_id = t.account_id
+    WHERE t.code = 'CASH_DEPOSIT' AND t.amount < 8000
+    GROUP BY a.customer_id
+)
+SELECT [CAST(b.customer_id AS VARCHAR)] AS customer_ids,
+       list(DISTINCT CAST(b.account_id AS VARCHAR)) AS account_ids,
+       list_append(list(CAST(b.txn_id AS VARCHAR) ORDER BY b.txn_id), CAST(any_value(s.txn_id) AS VARCHAR)) AS txn_ids,
+       min(b.ts) AS window_start, max(b.ts) AS window_end, 'structuring and one more' AS explanation
+FROM big AS b JOIN small AS s ON s.customer_id = b.customer_id
+GROUP BY b.customer_id
+HAVING count(*) >= 3
+"""
+
+SILENT = """
+SELECT [CAST(customer_id AS VARCHAR)] AS customer_ids, [] AS account_ids, [] AS txn_ids,
+       onboarded_date AS window_start, onboarded_date AS window_end, 'never' AS explanation
+FROM customers WHERE false
+"""
+
+BROKEN = "SELECT * FROM no_such_table"
+
+
+def _template(name: str) -> SegmentTemplate:
+    return SegmentTemplate.from_dict(json.loads((FIXTURES / f"{name}.json").read_text()))
+
+
+def _detector(tmp_path: Path, label: str, sql: str, positive: str | None = None) -> ApprovedDetector:
+    """A copy of the structuring card with a planted detector (and optionally its own positive)."""
+    card_dir = tmp_path / "cards" / label
+    (card_dir / "examples").mkdir(parents=True)
+    shutil.copy(STRUCTURING / "card.yaml", card_dir / "card.yaml")
+    source = positive if positive is not None else (STRUCTURING / "examples" / "positive.py").read_text()
+    (card_dir / "examples" / "positive.py").write_text(source)
+    (card_dir / "detector.sql").write_text(sql)
+    return ApprovedDetector.from_files(load_card(card_dir), card_dir / "detector.sql")
+
+
+def _kinds(clashes: list[Clash]) -> set[tuple[str, tuple[str, ...]]]:
+    return {(c.kind, c.segment_ids) for c in clashes}
+
+
+# --------------------------------------------------------------------------- populations
+@seatbelt_only
+def test_a_detector_that_fires_on_ordinary_customers_is_a_clash(tmp_path):
+    detector = _detector(tmp_path, "big_cash", BIG_CASH)
+    clashes = check_segments([detector], [_template("restaurant")], INSTITUTION, tmp_path / "work")
+    fired = [c for c in clashes if c.kind == "fires_on_ordinary"]
+    assert len(fired) == 1
+    clash = fired[0]
+    assert clash.flag_id == "rf_cash_structuring"
+    assert clash.segment_ids == ("restaurant",)
+    assert clash.example.startswith("Ordinary customers in Small restaurants trigger the rf_cash_structuring")
+    assert "cash deposit" in clash.example
+    assert "$" in clash.example
+    assert clash.example.endswith(".")
+
+
+@seatbelt_only
+def test_a_silent_detector_has_no_clash(tmp_path):
+    detector = ApprovedDetector.from_files(load_card(STRUCTURING), STRUCTURING / "detector.sql")
+    assert check_segments([detector], [BUILTIN["retail_salaried"]], INSTITUTION, tmp_path / "work") == []
+
+
+@seatbelt_only
+def test_mixed_populations_are_checked(tmp_path):
+    detector = _detector(tmp_path, "cross", CROSS_CUSTOMER)
+    templates = [BUILTIN["small_business"], BUILTIN["retail_salaried"]]
+    clashes = check_segments([detector], templates, INSTITUTION, tmp_path / "work", seeds=(11,), size=6)
+    fired = [c for c in clashes if c.kind == "fires_on_ordinary"]
+    assert [c.segment_ids for c in fired] == [("retail_salaried", "small_business")]
+    assert "Retail salaried and Small business" in fired[0].example
+
+
+# --------------------------------------------------------------------------- positive replay
+@seatbelt_only
+def test_overciting_ordinary_rows_is_a_clash(tmp_path):
+    detector = _detector(tmp_path, "overcite", OVERCITE)
+    clashes = check_segments([detector], [_template("restaurant")], INSTITUTION, tmp_path / "work",
+                             seeds=(11,), size=4)
+    cited = [c for c in clashes if c.kind == "cites_ordinary"]
+    assert [c.segment_ids for c in cited] == [("restaurant",)]
+    assert "1 ordinary transaction" in cited[0].example
+    assert "cash deposit" in cited[0].example
+
+
+@seatbelt_only
+def test_replay_failures_are_reported_not_skipped(tmp_path):
+    retail = [BUILTIN["retail_salaried"]]
+    fails = _detector(tmp_path, "fails", (STRUCTURING / "detector.sql").read_text(),
+                      positive="def build():\n    raise RuntimeError('cannot build this world')\n")
+    broken = _detector(tmp_path, "broken", BROKEN)
+    silent = _detector(tmp_path, "silent", SILENT)
+
+    def run(det, name):
+        return check_segments([det], retail, INSTITUTION, tmp_path / name, seeds=(11,), size=4)
+
+    failed = run(fails, "w1")
+    assert _kinds(failed) == {("replay_failed", ("retail_salaried",))}
+    assert "cannot build this world" in failed[0].example
+
+    errors = run(broken, "w2")
+    assert _kinds(errors) == {("detector_error", ("retail_salaried",))}
+    assert all("error" in c.example for c in errors)
+
+    quiet = run(silent, "w3")
+    assert _kinds(quiet) == {("positive_silent", ("retail_salaried",))}
+    assert "silent" in quiet[0].example
+
+
+@seatbelt_only
+def test_a_card_without_a_positive_is_a_replay_failure(tmp_path):
+    detector = _detector(tmp_path, "nopos", SILENT)
+    (detector.detector.parent / "examples" / "positive.py").unlink()
+    clashes = check_segments([detector], [BUILTIN["retail_salaried"]], INSTITUTION, tmp_path / "w",
+                             seeds=(11,), size=2)
+    assert _kinds(clashes) == {("replay_failed", ("retail_salaried",))}
+
+
+@seatbelt_only
+def test_no_resampling(tmp_path, monkeypatch):
+    calls = []
+    real = checks.run_detector
+
+    def counting(*args, **kwargs):
+        calls.append(args[0])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(checks, "run_detector", counting)
+    detector = _detector(tmp_path, "big_cash", BIG_CASH)
+    templates = [_template("restaurant"), BUILTIN["retail_salaried"]]
+    first = check_segments([detector], templates, INSTITUTION, tmp_path / "a", seeds=(11, 12), size=4)
+    # Two templates alone plus mixed, two seeds each, plus one replay per template and seed: no retries.
+    assert len(calls) == 3 * 2 + 2 * 2
+    second = check_segments([detector], templates, INSTITUTION, tmp_path / "b", seeds=(11, 12), size=4)
+    assert first == second
+    assert any(c.kind == "fires_on_ordinary" for c in first)
+
+
+# --------------------------------------------------------------------------- replay contract
+def _replay_world(override) -> World:
+    """The structuring positive's own build, in-process, under ``override``."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("positive_under_test", STRUCTURING / "examples" / "positive.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    use_normal_override(override)
+    try:
+        return module.build()
+    finally:
+        use_normal_override(None)
+
+
+def test_the_override_replaces_the_planted_customers_ordinary_rules():
+    template = _template("restaurant")
+    profile = draw_true_profile(World(seed=11, institution=INSTITUTION), template, "replay/restaurant")
+    world = _replay_world(profile.to_dict())
+    (model,) = world._normal_models
+    assert [r.name for r in model.rules] == [r.name for r in activity.rules_for(profile)]
+    assert world.normal_override == profile
+
+
+def test_without_an_override_the_positive_is_byte_identical(tmp_path):
+    plain = _replay_world(None)
+    assert [r.name for r in plain._normal_models[0].rules] == [r.name for r in DEFAULT_RETAIL_RULES]
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("positive_again", STRUCTURING / "examples" / "positive.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    a = export(plain, tmp_path / "a").observable_dir
+    b = export(module.build(), tmp_path / "b").observable_dir
+    for name in ("customers.csv", "accounts.csv", "transactions.csv"):
+        assert (a / name).read_bytes() == (b / name).read_bytes()
+
+
+def test_only_the_first_customer_given_a_normal_model_is_overridden():
+    profile = draw_true_profile(World(seed=11, institution=INSTITUTION), BUILTIN["retail_salaried"], "k")
+    use_normal_override(profile)
+    try:
+        world = World(seed=5, institution=INSTITUTION)
+    finally:
+        use_normal_override(None)
+    people = []
+    for i in range(2):
+        c = world.add_customer(occupation="teacher", onboarded="2024-01-01")
+        world.open_account(c, opened="2024-01-02", opening_balance=5_000)
+        people.append(c)
+    world.apply_normal_model(people[0], start=date(2025, 1, 1), end=date(2025, 2, 28), rules=DEFAULT_RETAIL_RULES)
+    world.apply_normal_model(people[1], start=date(2025, 1, 1), end=date(2025, 2, 28), rules=DEFAULT_RETAIL_RULES)
+    first, second = world._normal_models
+    assert first.rules == activity.rules_for(profile)
+    assert second.rules == tuple(DEFAULT_RETAIL_RULES)
+
+
+# --------------------------------------------------------------------------- check key
+def test_check_key_is_order_insensitive_and_covers_every_input(monkeypatch):
+    dets = [("rf_a", 1, "a" * 64), ("rf_b", 2, "b" * 64)]
+    temps = [("retail_salaried", 1, "c" * 64), ("small_business", 1, "d" * 64)]
+    key = check_key(dets, temps, 3, "e" * 64)
+    assert key == check_key(list(reversed(dets)), list(reversed(temps)), 3, "e" * 64)
+    assert len(key) == 64
+    variants = {
+        check_key([("rf_a", 2, "a" * 64), dets[1]], temps, 3, "e" * 64),
+        check_key([("rf_a", 1, "f" * 64), dets[1]], temps, 3, "e" * 64),
+        check_key(dets, [("retail_salaried", 2, "c" * 64), temps[1]], 3, "e" * 64),
+        check_key(dets, temps[:1], 3, "e" * 64),
+        check_key(dets, temps, 4, "e" * 64),
+        check_key(dets, temps, 3, "f" * 64),
+    }
+    monkeypatch.setattr(activity, "GENERATION_RULES_VERSION", activity.GENERATION_RULES_VERSION + 1)
+    variants.add(check_key(dets, temps, 3, "e" * 64))
+    assert key not in variants
+    assert len(variants) == 7

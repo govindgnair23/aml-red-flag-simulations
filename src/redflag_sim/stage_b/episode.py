@@ -42,6 +42,8 @@ from redflag_sim.world.realism import mechanical_times
 _DRIVER = Path(__file__).with_name("_episode_driver.py")
 #: The slot's true profiles, as the sandbox sees them (``inputs/profiles.json``).
 PROFILES_INPUT = "profiles.json"
+#: The segment check's replay override, as the sandbox sees it (``inputs/normal_override.json``, R96).
+NORMAL_OVERRIDE_INPUT = "normal_override.json"
 BUILD_TIMEOUT = 120.0
 
 
@@ -67,11 +69,13 @@ def run_build(
     timeout: float = BUILD_TIMEOUT,
     institution: Profile | None = None,
     profiles: Sequence[Mapping[str, Any]] = (),
+    normal_override: Mapping[str, Any] | None = None,
 ) -> BuildRun:
     """Run ``script`` in the sandbox; its exported world lands under ``out_dir``.
 
     ``profiles``: the slot's true profiles, pinned as ``inputs/profiles.json`` (the script
-    addresses them by index).
+    addresses them by index). ``normal_override``: a true profile (``inputs/normal_override.json``)
+    whose ordinary activity replaces the planted customer's (the segment check, R96).
     """
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -82,6 +86,10 @@ def run_build(
     if profiles:
         inputs[PROFILES_INPUT] = settings_dir / PROFILES_INPUT
         inputs[PROFILES_INPUT].write_text(json.dumps([dict(p) for p in profiles], sort_keys=True), encoding="utf-8")
+    if normal_override is not None:
+        inputs[NORMAL_OVERRIDE_INPUT] = settings_dir / NORMAL_OVERRIDE_INPUT
+        inputs[NORMAL_OVERRIDE_INPUT].write_text(json.dumps(dict(normal_override), sort_keys=True),
+                                                 encoding="utf-8")
     if settings is not None:
         files["settings.json"] = settings_dir / "settings.json"
         files["settings.json"].write_text(json.dumps(settings))

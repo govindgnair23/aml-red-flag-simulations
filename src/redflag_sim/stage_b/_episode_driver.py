@@ -10,12 +10,18 @@ and each intervention's name, replaced rule, evidence tag, owner and window.
 import json
 from pathlib import Path
 
-from redflag_sim.world.core import use_institution_file, use_slot_profiles
+from redflag_sim.world.core import (
+    use_institution_file,
+    use_normal_override,
+    use_slot_profiles,
+)
 
 # The runner's profile, set before the script is imported, so every World() it builds obeys it.
 use_institution_file("inputs/institution.json")
 # The slot's true profiles (runs with segments), addressed by index: add_profiled_customer(n, ...).
 use_slot_profiles("inputs/profiles.json")
+# A segment check replays a card's positive with that segment's ordinary activity (R96).
+use_normal_override("inputs/normal_override.json")
 
 import episode
 

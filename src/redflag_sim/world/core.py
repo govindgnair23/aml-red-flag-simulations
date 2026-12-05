@@ -80,6 +80,38 @@ def use_slot_profiles(source: Path | str | Sequence[Mapping[str, Any]] | None) -
     except (TrueProfileError, TypeError, ValueError) as exc:
         raise WorldInvariantError(f"the pinned slot profiles are malformed: {exc}") from None
 
+
+#: The segment profile a card's positive is replayed under (``inputs/normal_override.json``,
+#: R96); set by the sandbox driver. ``None``: no override (every build outside the segment check).
+_NORMAL_OVERRIDE: TrueProfile | None = None
+
+
+def use_normal_override(source: Path | str | Mapping[str, Any] | TrueProfile | None) -> None:
+    """Replay a positive with a segment's ordinary activity around it (R96).
+
+    While an override is set, the first customer a new world gives a normal model (the
+    *planted* customer: a positive's one customer, whose activity the red flag replaces)
+    gets ``rules_for(override)`` instead of the rules the script passes or the retail
+    default. Other customers keep their own rules. ``None`` or a missing file sets none.
+    """
+    from redflag_sim.segments.truth import TrueProfile, TrueProfileError
+
+    global _NORMAL_OVERRIDE
+    if source is None or isinstance(source, TrueProfile):
+        _NORMAL_OVERRIDE = source
+        return
+    if isinstance(source, str | Path):
+        path = Path(source)
+        if not path.is_file():
+            _NORMAL_OVERRIDE = None
+            return
+        source = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        _NORMAL_OVERRIDE = TrueProfile.from_dict(source)
+    except (TrueProfileError, TypeError, ValueError) as exc:
+        raise WorldInvariantError(f"the normal-activity override is malformed: {exc}") from None
+
+
 #: The institution's branch network, as (city, state). IDs are drawn per world.
 BRANCH_LOCATIONS: tuple[tuple[str, str], ...] = (
     ("New York", "NY"),
@@ -238,6 +270,9 @@ class World:
         #: The slot profiles pinned when this world was made, and the indices already used.
         self.slot_profiles: tuple[TrueProfile, ...] = _SLOT_PROFILES
         self._used_slot_profiles: set[int] = set()
+        #: The override the planted customer's normal model follows (R96), and that customer once chosen.
+        self.normal_override: TrueProfile | None = _NORMAL_OVERRIDE
+        self._override_customer: str | None = None
 
     # ----------------------------------------------------------------- draws
     def draw(self, name: str, dist: Distribution) -> Any:
@@ -581,6 +616,11 @@ class World:
             )
         if any(m.customer.customer_id == customer.customer_id for m in self._normal_models):
             raise WorldInvariantError(f"customer {customer.handle} already has a normal model")
+        if self.normal_override is not None and self._override_customer is None:
+            from redflag_sim.segments.activity import rules_for
+
+            self._override_customer = customer.customer_id
+            rules = rules_for(self.normal_override)
         rule_list = tuple(DEFAULT_RETAIL_RULES if rules is None else rules)
         names = [r.name for r in rule_list]
         if len(names) != len(set(names)):
