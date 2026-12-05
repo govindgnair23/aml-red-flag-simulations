@@ -16,7 +16,10 @@ that flag rather than asking the generator to repair it.
 On failure the vector is resampled inside its strata, up to ``bound`` times; then each
 dimension's full range is tried (an ``infeasible_stratum`` relaxation); then the
 example's own defaults (``{}``, an ``infeasible_settings`` relaxation). If even the
-defaults fail, the card's positive is broken and ``FeasibilityError`` is raised.
+defaults fail, the card's positive is broken and ``FeasibilityError`` is raised. In a slot
+with a segment, a card with code-valued dimensions skips its defaults (they may post a type
+the segment doesn't generate) and tries only the code values the segment supports; if none
+builds, ``FeasibilityError`` is raised rather than building off-segment.
 """
 
 from __future__ import annotations
@@ -28,13 +31,14 @@ from pathlib import Path
 from typing import Any
 
 from redflag_sim.cards import Card
-from redflag_sim.institution_cards import fallback_settings
+from redflag_sim.institution_cards import code_values, fallback_settings
 from redflag_sim.institution_runtime import active_profile
 from redflag_sim.segments.template import SegmentTemplate
 from redflag_sim.stage_a.oracle import expected_verdict
 from redflag_sim.stage_b.allocate import (
     FlagProfile,
     resample_settings,
+    segment_dimension,
     strata,
     usable_range,
 )
@@ -187,17 +191,26 @@ def probe_flag(
                                      template=template)
         if probe(flag.flag_id, settings).ok:
             return replace(flag, settings=settings, strata=_full_strata(card)), relaxations
-    outcome = probe(flag.flag_id, {})
-    fallback: dict[str, Any] = {}
-    if not outcome.ok:
-        # The defaults may use a type the institution doesn't offer: try an offered value.
-        profile = institution if institution is not None else active_profile()
-        fallback = next((s for s in fallback_settings(card, profile) if probe(flag.flag_id, s).ok), None)
+    profile = institution if institution is not None else active_profile()
+    fallback: dict[str, Any] | None = {}
+    if template is not None and code_values(card):
+        # The defaults may post a type the slot's segment doesn't generate: only in-segment values are tried.
+        fallback = next((s for s in _segment_fallbacks(card, profile, template) if probe(flag.flag_id, s).ok), None)
         if fallback is None:
             raise FeasibilityError(
-                f"{flag.flag_id}: the card's positive example fails even with its own defaults: "
-                + "; ".join(outcome.problems)
+                f"{flag.flag_id}: the card's positive example fails with every setting its slot's segment "
+                f"({template.name}) supports"
             )
+    else:
+        outcome = probe(flag.flag_id, {})
+        if not outcome.ok:
+            # The defaults may use a type the institution doesn't offer: try an offered value.
+            fallback = next((s for s in fallback_settings(card, profile) if probe(flag.flag_id, s).ok), None)
+            if fallback is None:
+                raise FeasibilityError(
+                    f"{flag.flag_id}: the card's positive example fails even with its own defaults: "
+                    + "; ".join(outcome.problems)
+                )
     relaxations.append(Relaxation(
         "infeasible_settings",
         f"{flag.flag_id} in slot {slot_index}: no feasible settings in the full ranges; the slot uses the "
@@ -205,6 +218,15 @@ def probe_flag(
         flag.flag_id, slot_index,
     ))
     return replace(flag, settings=fallback, strata={}), relaxations
+
+
+def _segment_fallbacks(card: Card, profile: Profile, template: SegmentTemplate) -> list[dict[str, Any]]:
+    """``fallback_settings`` kept to the code values the segment supports (``segment_dimension``)."""
+    out = []
+    for name, values in code_values(card).items():
+        supported = set(segment_dimension(card, card.dimension(name), template).values or ())
+        out += [{name: v} for v in values if v in supported and v in profile.offered]
+    return out
 
 
 def probe_allocation(

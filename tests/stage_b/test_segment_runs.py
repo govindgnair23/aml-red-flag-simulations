@@ -158,6 +158,32 @@ def test_a_funnel_slot_in_a_wire_only_segment_uses_wire_outflows(profiles):
     assert len({s.flag(FUNNEL).settings["outflow_channel"] for s in allocate(spec, profiles).slots}) > 1
 
 
+def test_the_last_resort_fallback_stays_inside_the_slot_segment(profiles):
+    from redflag_sim.stage_b.feasibility import FeasibilityError, ProbeOutcome, probe_flag
+
+    spec = make_spec([FUNNEL], n=1)
+    wire_only = _wire_only()
+    flag = allocate(spec, profiles, segments=(wire_only,)).slots[0].flag(FUNNEL)
+    tried = []
+
+    def off_segment_only(flag_id, settings):  # every in-segment (wire) vector fails; anything else passes
+        tried.append(dict(settings))
+        return ProbeOutcome(settings.get("outflow_channel") not in (None, "WIRE_OUT") and len(settings) == 1)
+
+    with pytest.raises(FeasibilityError, match="segment"):
+        probe_flag(spec, profiles[FUNNEL].card, flag, 0, off_segment_only, bound=1,
+                   institution=Profile.default(), template=wire_only)
+    assert {"outflow_channel": "WIRE_OUT"} in tried
+    assert not any(t.get("outflow_channel") in ("ATM_WITHDRAWAL", "CASH_WITHDRAWAL", "P2P_OUT") for t in tried)
+
+    def wires_pass(flag_id, settings):
+        return ProbeOutcome(settings == {"outflow_channel": "WIRE_OUT"})
+
+    fixed, relaxations = probe_flag(spec, profiles[FUNNEL].card, flag, 0, wires_pass, bound=1,
+                                    institution=Profile.default(), template=wire_only)
+    assert fixed.settings == {"outflow_channel": "WIRE_OUT"} and relaxations[-1].kind == "infeasible_settings"
+
+
 def test_two_flags_with_disjoint_segments_never_share_a_slot(profiles):
     both = {**profiles, "rf_ach_inflows": FlagProfile(_ach_card(), (("ach", None),))}
     assert fit.fits(_ach_card(), RETAIL) and not fit.fits(_ach_card(), BUSINESS)
