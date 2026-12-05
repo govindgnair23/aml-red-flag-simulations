@@ -16,7 +16,10 @@ from types import MappingProxyType
 from typing import Any
 
 from redflag_sim.segments.vocabulary import (
+    ATM_MEAN,
     BUSINESS,
+    CARD_PURCHASE_FLOOR,
+    COST_CAP,
     COUNTRIES,
     INDIVIDUAL,
     INDUSTRIES,
@@ -25,6 +28,9 @@ from redflag_sim.segments.vocabulary import (
     RECEIPT_SHARE_KEYS,
     SETTINGS,
     SHARE_KEYS,
+    SUPPLIER_SPEND,
+    WIRE_AMOUNT,
+    WIRE_OUT_SHARE,
     Range,
 )
 from redflag_sim.world.codes import CODES
@@ -34,6 +40,8 @@ __all__ = ["Range", "SegmentTemplate", "TemplateError", "validate_template"]
 
 _CUSTOMER_TYPES = (INDIVIDUAL, BUSINESS)
 _WEEKS_PER_MONTH = 52 / 12
+_COUNT_KEYS = frozenset({"employees", "regular_suppliers", "atm_withdrawals_per_month",
+                         "card_purchases_per_month", "foreign_wires_per_year"})
 _KIND_NAMES = {**{c: n.lower() for c, n in PLAIN_NAMES.items()}, "FOREIGN": "foreign"}
 
 
@@ -164,6 +172,7 @@ def validate_template(t: SegmentTemplate, institution: Profile) -> list[str]:
                              "(use two-letter codes such as MX)")
     found += _receipt_share_problems(t)
     found += _cost_problems(t)
+    found += _foreign_problems(t)
     found += _offered_problems(t, institution)
     found += _cash_limit_problems(t, institution)
     found += _planned_problems(t)
@@ -183,30 +192,85 @@ def _range_problems(key: str, r: Range, name: str) -> list[str]:
 
 
 def _receipt_share_problems(t: SegmentTemplate) -> list[str]:
-    ranges = [(k, t.settings[k]) for k in RECEIPT_SHARE_KEYS if isinstance(t.settings.get(k), Range)]
-    if len(ranges) < 2 or any(r.low > r.high for _, r in ranges):
+    """A business's receipt shares must be able to add up to exactly 100% inside their ranges."""
+    if t.customer_type != BUSINESS:
         return []
-    if sum(max(r.low, 0.0) for _, r in ranges) > 1.0 + 1e-9:
-        names = ", ".join(SETTINGS[k].label for k, _ in ranges)
+    ranges = {k: t.settings.get(k) for k in RECEIPT_SHARE_KEYS}
+    if any(isinstance(r, Range) and not _sound(r) for r in ranges.values()):
+        return []  # already reported as a problem of its own
+    given = {k: r for k, r in ranges.items() if isinstance(r, Range)}
+    names = ", ".join(SETTINGS[k].label for k in (given or RECEIPT_SHARE_KEYS))
+    if sum(r.low for r in given.values()) > 1.0 + 1e-9:
         return [f"{names}: the lowest values add up to more than 100% of receipts"]
+    if sum(r.high for r in given.values()) < 1.0 - 1e-9:
+        return [(f"{names}: the highest values add up to less than 100% of receipts, so some receipts "
+                 "would arrive by no channel; raise a share's high value")]
     return []
+
+
+def _lowest_costs(t: SegmentTemplate) -> tuple[float, float, str] | None:
+    """(lowest monthly costs, lowest revenue or income, what they are) or None when not computable."""
+    def low(key: str) -> float:
+        r = t.settings.get(key)
+        return math.ceil(r.low) if isinstance(r, Range) and key in _COUNT_KEYS else (
+            r.low if isinstance(r, Range) else 0.0)
+
+    def high(key: str) -> float:
+        r = t.settings.get(key)
+        return r.high if isinstance(r, Range) else 0.0
+
+    volume_key = "monthly_revenue" if t.customer_type == BUSINESS else "monthly_income"
+    volume = t.settings.get(volume_key)
+    keys = ("rent", "employees", "regular_suppliers") if t.customer_type == BUSINESS else (
+        "housing_payment", "atm_withdrawals_per_month", "card_purchases_per_month", "foreign_wires_per_year")
+    if not isinstance(volume, Range) or any(
+            isinstance(r, Range) and not _sound(r) for r in (volume, *(t.settings.get(k) for k in keys))):
+        return None  # already reported as a problem of its own
+    if t.customer_type == BUSINESS:
+        suppliers = SUPPLIER_SPEND.low * volume.low if high("regular_suppliers") > 0 else 0.0
+        costs = low("rent") + low("employees") * PAYROLL_PER_EMPLOYEE.low + suppliers
+        what = (f"rent, payroll{' and supplier payments' if suppliers else ''} come to at least ${costs:,.0f} "
+                f"a month ({SETTINGS['rent'].label} and {SETTINGS['employees'].label})")
+    else:
+        wires = low("foreign_wires_per_year") / 12 * WIRE_OUT_SHARE * WIRE_AMOUNT.low * volume.low
+        costs = (low("housing_payment") + low("atm_withdrawals_per_month") * ATM_MEAN
+                 + low("card_purchases_per_month") * CARD_PURCHASE_FLOOR + wires)
+        what = (f"housing, card purchases and cash withdrawals come to at least ${costs:,.0f} a month "
+                f"({SETTINGS['housing_payment'].label})")
+    return costs, volume.low, what
 
 
 def _cost_problems(t: SegmentTemplate) -> list[str]:
-    revenue, rent, staff = (t.settings.get(k) for k in ("monthly_revenue", "rent", "employees"))
-    if not isinstance(revenue, Range):
+    """The lowest costs must fit under COST_CAP of the lowest revenue (or income), so every
+    customer drawn from the template can pay its way with every fact inside its range."""
+    lowest = _lowest_costs(t)
+    if lowest is None:
         return []
-    if any(isinstance(r, Range) and not _sound(r) for r in (revenue, rent, staff)):
-        return []  # already reported as a problem of its own
-    costs = (rent.low if isinstance(rent, Range) else 0.0) + (
-        staff.low * PAYROLL_PER_EMPLOYEE.low if isinstance(staff, Range) else 0.0)
-    if costs > revenue.high:
+    costs, volume, what = lowest
+    if costs > COST_CAP * volume + 1e-6:
+        label = SETTINGS["monthly_revenue" if t.customer_type == BUSINESS else "monthly_income"].label.lower()
         return [(
-            f"Costs can exceed revenue: rent and payroll come to at least ${costs:,.0f} a month "
-            f"({SETTINGS['rent'].label} and {SETTINGS['employees'].label}), but "
-            f"{SETTINGS['monthly_revenue'].label.lower()} is at most ${revenue.high:,.0f}"
+            f"Costs can exceed revenue: {what}, more than {COST_CAP:.0%} of the lowest {label} "
+            f"(${volume:,.0f}); lower those costs or raise the {label}"
         )]
     return []
+
+
+def _foreign_problems(t: SegmentTemplate) -> list[str]:
+    out = []
+    active = "foreign_supplier_share" if t.customer_type == BUSINESS else "foreign_wires_per_year"
+    rate = t.settings.get(active)
+    if not (isinstance(rate, Range) and rate.high > 0):
+        return []
+    if t.customer_type == BUSINESS:
+        suppliers = t.settings.get("regular_suppliers")
+        if not (isinstance(suppliers, Range) and suppliers.low >= 1):
+            out.append(f"{SETTINGS[active].label}: foreign supplier payments need at least one regular supplier "
+                       f"(set the low value of {SETTINGS['regular_suppliers'].label.lower()} to 1 or more)")
+    if not t.settings.get("foreign_countries"):
+        out.append(f"{SETTINGS[active].label} is above zero: name at least one country in "
+                   f"{SETTINGS['foreign_countries'].label.lower()}")
+    return out
 
 
 def _offered_problems(t: SegmentTemplate, institution: Profile) -> list[str]:

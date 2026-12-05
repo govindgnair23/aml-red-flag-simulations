@@ -165,6 +165,55 @@ def test_receipt_shares_with_lows_past_one_are_one_problem():
         assert SETTINGS[key].label in found[0]
 
 
+def test_receipt_shares_that_cannot_reach_one_are_one_problem():
+    t = business(settings={"cash_share_of_receipts": R(0.1, 0.2), "card_share_of_receipts": R(0.4, 0.6),
+                           "check_share_of_receipts": R(0.0, 0.1)})
+    found = problems(t)
+    assert len(found) == 1 and "less than 100%" in found[0]
+    assert SETTINGS["card_share_of_receipts"].label in found[0]
+    missing = business()
+    missing = replace(missing, settings={k: v for k, v in missing.settings.items()
+                                         if k not in ("card_share_of_receipts", "check_share_of_receipts")})
+    assert any("less than 100%" in p for p in problems(missing))
+    exact = business(settings={"cash_share_of_receipts": R(0.2, 0.2), "card_share_of_receipts": R(0.7, 0.7),
+                               "check_share_of_receipts": R(0.1, 0.1)})
+    assert problems(exact) == []
+
+
+def test_lowest_costs_must_fit_under_the_cost_cap():
+    # rent 5,000 + 2 x 2,800 payroll + suppliers at 15% of 15,000 = 12,850 > 85% of 15,000 (12,750)
+    t = business(settings={"monthly_revenue": R(15_000, 40_000), "employees": R(2, 4), "rent": R(5_000, 6_000)})
+    found = problems(t)
+    assert len(found) == 1 and "costs can exceed revenue" in found[0].lower()
+    assert SETTINGS["rent"].label in found[0] and "85%" in found[0]
+    no_suppliers = business(settings={"monthly_revenue": R(15_000, 40_000), "employees": R(2, 4),
+                                      "rent": R(5_000, 6_000), "regular_suppliers": R(0, 0),
+                                      "foreign_supplier_share": R(0, 0)})
+    assert problems(no_suppliers) == []  # 10,600 fits under 12,750 without suppliers
+    person = individual(settings={"monthly_income": R(2_000, 3_000), "housing_payment": R(1_700, 1_900)})
+    found = problems(person)
+    assert len(found) == 1 and "costs can exceed revenue" in found[0].lower()
+    assert SETTINGS["housing_payment"].label in found[0]
+
+
+def test_foreign_activity_needs_suppliers_and_countries():
+    no_suppliers = business(settings={"regular_suppliers": R(0, 4), "foreign_supplier_share": R(0, 0.2)})
+    found = problems(no_suppliers)
+    assert len(found) == 1 and "at least one regular supplier" in found[0]
+    no_countries = business()
+    no_countries = replace(no_countries, settings={k: v for k, v in no_countries.settings.items()
+                                                   if k != "foreign_countries"})
+    found = problems(no_countries)
+    assert len(found) == 1 and "name at least one country" in found[0]
+    assert problems(replace(no_countries, settings={**no_countries.settings,
+                                                    "foreign_supplier_share": R(0, 0)})) == []
+    wires = individual(settings={"foreign_wires_per_year": R(0, 4)})
+    found = problems(wires)
+    assert len(found) == 1 and "name at least one country" in found[0]
+    assert SETTINGS["foreign_wires_per_year"].label in found[0]
+    assert problems(individual(settings={"foreign_wires_per_year": R(0, 4), "foreign_countries": ("MX",)})) == []
+
+
 def test_unknown_country_is_a_problem():
     found = problems(business(settings={"foreign_countries": ("ZZ",)}))
     assert len(found) == 1 and "ZZ" in found[0] and SETTINGS["foreign_countries"].label in found[0]
@@ -195,7 +244,7 @@ def test_a_kind_the_institution_does_not_offer_is_a_problem():
 def test_cash_above_what_the_deposit_limit_allows_is_a_problem():
     capped = Profile.from_dict({"limits": {"CASH_DEPOSIT": {"business": {"daily": 500}}}})
     t = business(settings={"monthly_revenue": R(80_000, 90_000), "cash_share_of_receipts": R(0.5, 0.6),
-                           "card_share_of_receipts": R(0.1, 0.2), "check_share_of_receipts": R(0, 0.1)})
+                           "card_share_of_receipts": R(0.1, 0.3), "check_share_of_receipts": R(0, 0.1)})
     found = problems(t, capped)
     assert len(found) == 1 and SETTINGS["cash_share_of_receipts"].label in found[0]
     assert "deposit limit" in found[0]

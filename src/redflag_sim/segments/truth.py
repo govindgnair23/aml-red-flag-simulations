@@ -2,18 +2,22 @@
 
 A true profile is the answer key's account of who a customer is (R90, R93). It is drawn from
 named draws ``"{key}/fact/{setting}"``, so the same seed and key give the same customer, and
-it is drawn **jointly** so every profile is feasible:
+it is drawn **jointly** so every profile is feasible with every fact inside its range:
 
 - revenue (or income) first;
-- receipt shares inside their ranges and summing to 1 (scaled to 1 only when the ranges
-  cannot reach it);
-- payroll, supplier payments and rent (housing, card spending and cash for individuals) inside
-  their ranges where they fit, and capped so monthly costs are at most ``COST_CAP`` of revenue;
+- receipt shares drawn inside their ranges, then normalised with bounds (the shortfall or
+  excess is shared out in proportion to each share's room), so they stay inside their ranges
+  and sum to 1;
+- each cost drawn inside its range, below what the budget (``COST_CAP`` of revenue) leaves
+  once the lowest values of the costs still to draw are set aside;
 - an opening balance of two to three months of costs.
 
+``validate_template`` refuses a template whose lowest costs or receipt shares can't fit, so a
+valid template always draws; an invalid one raises ``TrueProfileError`` instead of bending a fact.
+
 Facts hold every setting the template names plus derived figures the activity needs
-(``DERIVED_FACTS``). Settings the template leaves out are drawn from neutral defaults
-(nothing for activity settings, a few years for account age).
+(``DERIVED_FACTS``). Settings the template leaves out are zero (no activity), the first
+choice, or a few years of account age.
 """
 
 from __future__ import annotations
@@ -25,7 +29,10 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from redflag_sim.segments.vocabulary import (
+    ATM_MEAN,
     BUSINESS,
+    CARD_PURCHASE_FLOOR,
+    COST_CAP,
     COUNTRIES,
     INDIVIDUAL,
     INDUSTRIES,
@@ -33,6 +40,9 @@ from redflag_sim.segments.vocabulary import (
     PAYROLL_PER_EMPLOYEE,
     RECEIPT_SHARE_KEYS,
     SETTINGS,
+    SUPPLIER_SPEND,
+    WIRE_AMOUNT,
+    WIRE_OUT_SHARE,
     Range,
 )
 from redflag_sim.world.draws import Choice, IntRange, Uniform
@@ -43,24 +53,16 @@ if TYPE_CHECKING:
 
 FactValue = float | int | str | tuple[str, ...]
 
-#: Monthly costs never exceed this share of monthly revenue (or income).
-COST_CAP = 0.85
-#: Supplier payments as a share of revenue (a business with suppliers spends at least the low end).
-SUPPLIER_SPEND = Range(0.15, 0.35)
-#: Card spending as a share of income, and the least an average purchase costs.
+__all__ = [
+    "ATM_MEAN", "COST_CAP", "WIRE_OUT_SHARE", "TrueProfile", "TrueProfileError", "draw_true_profile",
+]
+
+#: Card spending as a share of income.
 CARD_SPEND = Range(0.15, 0.30)
-CARD_PURCHASE_FLOOR = 8.0
-#: An individual's typical foreign wire, as a share of monthly income.
-WIRE_AMOUNT = Range(0.05, 0.15)
-#: Average ATM withdrawal (the mean of ``AtmWithdrawal``'s default amounts) and share of wires sent out.
-ATM_MEAN = 96.0
-WIRE_OUT_SHARE = 0.5
 #: Opening balance in months of costs.
 OPENING_MONTHS = Range(2.0, 3.0)
 #: Account age when the template has no setting for it.
 DEFAULT_YEARS = Range(1.0, 10.0)
-#: Countries for foreign activity when the template names none.
-DEFAULT_FOREIGN_COUNTRIES = ("CA", "MX")
 
 DERIVED_FACTS: dict[str, frozenset[str]] = {
     BUSINESS: frozenset({"monthly_payroll", "monthly_supplier_payments", "foreign_suppliers", "opening_balance"}),
@@ -163,9 +165,11 @@ class _Drawer:
         return min(max(round(value, digits), low), max(low, high))
 
     def count(self, setting: str, low: float, high: float) -> int:
-        lo, hi = math.ceil(low), math.floor(high)
-        if lo > hi:  # no whole number inside the range: the nearest one
-            return round((low + high) / 2)
+        lo, hi = math.ceil(low - 1e-9), math.floor(high + 1e-9)
+        if lo > hi:
+            raise TrueProfileError(
+                f"{SETTINGS[setting].label}: no whole number fits between {low:g} and {high:g} within the "
+                "template's ranges and its cost limit; the template should not have passed validation")
         return int(self.world.draw(self.name(setting), IntRange(lo, hi)))
 
     def choice(self, setting: str) -> str:
@@ -173,7 +177,9 @@ class _Drawer:
         return str(self.world.draw(self.name(setting), Choice(tuple(options))))
 
     def countries(self) -> tuple[str, ...]:
-        options = tuple(self.template.settings.get("foreign_countries") or DEFAULT_FOREIGN_COUNTRIES)
+        options = tuple(self.template.settings.get("foreign_countries") or ())
+        if not options:
+            return ()
         order = sorted(options, key=lambda c: self.world.draw(self.name(f"foreign_countries/{c}"), Uniform(0, 1)))
         k = int(self.world.draw(self.name("foreign_countries"), IntRange(1, min(3, len(order)))))
         return tuple(sorted(order[:k]))
@@ -184,55 +190,58 @@ def _cents(x: float) -> float:
 
 
 def draw_true_profile(world: World, template: SegmentTemplate, key: str) -> TrueProfile:
-    """Draw one customer's true profile from ``template`` with named draws under ``key``."""
+    """Draw one customer's true profile from ``template`` with named draws under ``key``.
+
+    Raises ``TrueProfileError`` for a template ``validate_template`` would refuse (costs or
+    receipt shares that can't fit, foreign activity without countries).
+    """
     d = _Drawer(world, template, key)
-    common: dict[str, FactValue] = {}
     if template.customer_type == BUSINESS:
-        facts = _business(d)
-        years_key = "years_trading"
+        facts, years_key, foreign = _business(d), "years_trading", "foreign_supplier_share"
     else:
-        facts = _individual(d)
-        years_key = "years_as_customer"
+        facts, years_key, foreign = _individual(d), "years_as_customer", "foreign_wires_per_year"
     years = d.range(years_key, DEFAULT_YEARS)
-    common[years_key] = d.uniform(years_key, years.low, years.high, 1)
-    common["foreign_countries"] = d.countries()
+    facts[years_key] = d.uniform(years_key, years.low, years.high, 1)
+    facts["foreign_countries"] = d.countries()
+    if facts[foreign] and not facts["foreign_countries"]:
+        raise TrueProfileError(f"{SETTINGS[foreign].label} is above zero but the template names no country")
     return TrueProfile(
         profile_id=world.draws.token(f"{key}/profile_id", 12),
         segment_id=template.segment_id,
         template_version=template.version,
         customer_type=template.customer_type,
         industry=str(world.draw(d.name("industry"), Choice(tuple(template.industries)))),
-        facts={**facts, **common},
+        facts=facts,
     )
 
 
+def bounded_shares(ranges: Mapping[str, Range], drawn: Mapping[str, float]) -> dict[str, float]:
+    """Shares inside their ``ranges`` that sum to 1, as close to ``drawn`` as the bounds allow.
+
+    The shortfall (or excess) is shared out in proportion to each share's room up to its high
+    (or down to its low), so no share leaves its range. Requires sum(lows) <= 1 <= sum(highs).
+    """
+    lows, highs = sum(r.low for r in ranges.values()), sum(r.high for r in ranges.values())
+    if lows > 1 + 1e-9 or highs < 1 - 1e-9:
+        raise TrueProfileError(f"receipt shares cannot add up to 100% inside their ranges "
+                               f"(lowest {lows:.0%}, highest {highs:.0%})")
+    shares = {k: min(max(drawn[k], r.low), r.high) for k, r in ranges.items()}
+    gap = 1.0 - sum(shares.values())
+    room = {k: (r.high - shares[k]) if gap > 0 else (shares[k] - r.low) for k, r in ranges.items()}
+    total = sum(room.values())
+    if total > 0 and gap:
+        shares = {k: v + gap * room[k] / total for k, v in shares.items()}
+    return {k: min(max(v, ranges[k].low), ranges[k].high) for k, v in shares.items()}
+
+
 def _shares(d: _Drawer) -> dict[str, float]:
-    """Receipt shares inside their ranges summing to 1: lows first, the rest spread at random."""
     ranges = {k: d.range(k) for k in RECEIPT_SHARE_KEYS}
-    lows = {k: r.low for k, r in ranges.items()}
-    room = {k: r.high - r.low for k, r in ranges.items()}
-    weights = {k: d.world.draw(d.name(k), Uniform(0, 1)) for k in RECEIPT_SHARE_KEYS}
-    shares = dict(lows)
-    rest = 1.0 - sum(lows.values())
-    open_keys = [k for k in RECEIPT_SHARE_KEYS if room[k] > 0]
-    while rest > 1e-12 and open_keys:
-        total = sum(weights[k] * room[k] for k in open_keys) or float(len(open_keys))
-        given = {k: min(room[k], rest * (weights[k] * room[k] or 1.0) / total) for k in open_keys}
-        for k, g in given.items():
-            shares[k] += g
-            room[k] -= g
-        rest -= sum(given.values())
-        open_keys = [k for k in open_keys if room[k] > 1e-12]
-    total = sum(shares.values())
-    if total <= 0:  # no share settings at all: card settlements carry everything
-        shares = {k: 0.0 for k in RECEIPT_SHARE_KEYS}
-        shares["card_share_of_receipts"] = 1.0
-    elif abs(total - 1.0) > 1e-9:  # the ranges cannot reach 100%: scale to it
-        shares = {k: v / total for k, v in shares.items()}
-    return shares
+    drawn = {k: d.world.draw(d.name(k), Uniform(r.low, r.high)) for k, r in ranges.items()}
+    return bounded_shares(ranges, drawn)
 
 
 def _business(d: _Drawer) -> dict[str, FactValue]:
+    """Revenue, then each cost inside its range and inside what the budget leaves."""
     revenue_r = d.range("monthly_revenue")
     revenue = d.uniform("monthly_revenue", revenue_r.low, revenue_r.high)
     budget = COST_CAP * revenue
@@ -241,22 +250,18 @@ def _business(d: _Drawer) -> dict[str, FactValue]:
 
     suppliers = d.count("regular_suppliers", suppliers_r.low, suppliers_r.high)
     supplier_floor = SUPPLIER_SPEND.low * revenue if suppliers else 0.0
-    room = budget - rent_r.low - supplier_floor
-    fits = math.floor(room / PAYROLL_PER_EMPLOYEE.low) if room > 0 else 0
-    employees = d.count("employees", staff_r.low, max(staff_r.low, min(staff_r.high, fits)))
-    per_head_cap = room / employees if employees else PAYROLL_PER_EMPLOYEE.high
+    room = budget - rent_r.low - supplier_floor  # what payroll may take
+    employees = d.count("employees", staff_r.low, min(staff_r.high, room / PAYROLL_PER_EMPLOYEE.low))
     per_head = d.uniform("payroll_per_employee", PAYROLL_PER_EMPLOYEE.low,
-                         min(PAYROLL_PER_EMPLOYEE.high, max(PAYROLL_PER_EMPLOYEE.low, per_head_cap)))
-    payroll = employees * per_head
+                         min(PAYROLL_PER_EMPLOYEE.high, room / employees if employees else PAYROLL_PER_EMPLOYEE.high))
+    payroll = _cents(employees * per_head)
     rent = d.uniform("rent", rent_r.low, min(rent_r.high, budget - payroll - supplier_floor))
     spend = 0.0
     if suppliers:
         share = d.world.draw(d.name("supplier_spend"), Uniform(SUPPLIER_SPEND.low, SUPPLIER_SPEND.high))
-        spend = max(min(share * revenue, budget - payroll - rent), supplier_floor)
-    total = payroll + rent + spend
-    if total > budget:  # even the lowest costs the template allows outrun the cap: scale them all
-        factor = budget / total
-        payroll, rent, spend = payroll * factor, rent * factor, spend * factor
+        spend = _cents(max(min(share * revenue, budget - payroll - rent), supplier_floor))
+    if payroll + rent + spend > budget + 0.01:
+        raise TrueProfileError(_TOO_COSTLY)
 
     foreign_share = d.uniform("foreign_supplier_share", foreign_r.low, foreign_r.high, 4) if suppliers else 0.0
     foreign_suppliers = 0
@@ -268,18 +273,24 @@ def _business(d: _Drawer) -> dict[str, FactValue]:
         "monthly_revenue": revenue,
         **_shares(d),
         "employees": employees,
-        "monthly_payroll": _cents(payroll),
+        "monthly_payroll": payroll,
         "regular_suppliers": suppliers,
-        "monthly_supplier_payments": _cents(spend),
+        "monthly_supplier_payments": spend,
         "foreign_supplier_share": foreign_share,
         "foreign_suppliers": foreign_suppliers,
-        "rent": _cents(rent),
+        "rent": rent,
         "seasonality": d.choice("seasonality"),
         "opening_balance": _opening(d, payroll + rent + spend),
     }
 
 
+_TOO_COSTLY = ("the template's lowest costs exceed what its lowest revenue (or income) can carry; "
+               "the template should not have passed validation")
+
+
 def _individual(d: _Drawer) -> dict[str, FactValue]:
+    """Income, then each cost inside its range and inside what the budget leaves, keeping room
+    for the lowest values of the costs still to draw."""
     income_r = d.range("monthly_income")
     income = d.uniform("monthly_income", income_r.low, income_r.high)
     budget = COST_CAP * income
@@ -287,37 +298,45 @@ def _individual(d: _Drawer) -> dict[str, FactValue]:
         d.range("atm_withdrawals_per_month")
     housing_r, checks_r, wires_r = d.range("housing_payment"), d.range("check_deposits_per_month"), \
         d.range("foreign_wires_per_year")
+    housing_low = housing_r.low
+    atm_low = math.ceil(atm_r.low - 1e-9) * ATM_MEAN
+    card_low = math.ceil(card_r.low - 1e-9) * CARD_PURCHASE_FLOOR
 
-    cards = d.count("card_purchases_per_month", card_r.low, card_r.high)
-    atm = d.count("atm_withdrawals_per_month", atm_r.low, atm_r.high)
-    wires = d.count("foreign_wires_per_year", wires_r.low, wires_r.high)
-    wire_amount = income * d.world.draw(d.name("foreign_wire_amount"), Uniform(WIRE_AMOUNT.low, WIRE_AMOUNT.high)) \
-        if wires else 0.0
+    per_wire = WIRE_OUT_SHARE * WIRE_AMOUNT.low * income / 12  # the least one wire a year costs a month
+    free = budget - housing_low - atm_low - card_low
+    wires = d.count("foreign_wires_per_year", wires_r.low, min(wires_r.high, free / per_wire if per_wire else 0))
+    wire_amount, wire_cost = 0.0, 0.0
+    if wires:
+        most = free / (wires / 12 * WIRE_OUT_SHARE * income)
+        fraction = d.world.draw(d.name("foreign_wire_amount"), Uniform(WIRE_AMOUNT.low, max(
+            WIRE_AMOUNT.low, min(WIRE_AMOUNT.high, most))))
+        wire_amount = _cents(income * fraction)
+        wire_cost = wires / 12 * WIRE_OUT_SHARE * wire_amount
+    atm = d.count("atm_withdrawals_per_month", atm_r.low,
+                  min(atm_r.high, (budget - housing_low - card_low - wire_cost) / ATM_MEAN))
     atm_cost = atm * ATM_MEAN
-    wire_cost = wires / 12 * WIRE_OUT_SHARE * wire_amount
+    cards = d.count("card_purchases_per_month", card_r.low,
+                    min(card_r.high, (budget - housing_low - atm_cost - wire_cost) / CARD_PURCHASE_FLOOR))
     card_floor = cards * CARD_PURCHASE_FLOOR
     housing = d.uniform("housing_payment", housing_r.low,
                         min(housing_r.high, budget - atm_cost - wire_cost - card_floor))
     card_spend = 0.0
     if cards:
         share = d.world.draw(d.name("monthly_card_spend"), Uniform(CARD_SPEND.low, CARD_SPEND.high))
-        card_spend = max(min(share * income, budget - housing - atm_cost - wire_cost), card_floor)
-    flexible = housing + card_spend + wire_cost
-    if atm_cost + flexible > budget:  # the lowest costs outrun the cap: scale what can scale
-        factor = max(0.0, budget - atm_cost) / flexible if flexible else 0.0
-        housing, card_spend, wire_amount = housing * factor, card_spend * factor, wire_amount * factor
-        wire_cost *= factor
+        card_spend = _cents(max(min(share * income, budget - housing - atm_cost - wire_cost), card_floor))
+    if housing + card_spend + atm_cost + wire_cost > budget + 0.01:
+        raise TrueProfileError(_TOO_COSTLY)
     return {
         "monthly_income": income,
         "income_source": d.choice("income_source"),
         "cash_income_share": d.uniform("cash_income_share", cash_r.low, cash_r.high, 4),
         "card_purchases_per_month": cards,
-        "monthly_card_spend": _cents(card_spend),
+        "monthly_card_spend": card_spend,
         "atm_withdrawals_per_month": atm,
-        "housing_payment": _cents(housing),
+        "housing_payment": housing,
         "check_deposits_per_month": d.count("check_deposits_per_month", checks_r.low, checks_r.high),
         "foreign_wires_per_year": wires,
-        "foreign_wire_amount": _cents(wire_amount),
+        "foreign_wire_amount": wire_amount,
         "opening_balance": _opening(d, housing + card_spend + atm_cost + wire_cost),
     }
 

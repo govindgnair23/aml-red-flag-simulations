@@ -14,8 +14,13 @@ from pathlib import Path
 import pytest
 
 from redflag_sim.segments import activity, verify
-from redflag_sim.segments.template import Range, SegmentTemplate
-from redflag_sim.segments.truth import TrueProfile, draw_true_profile
+from redflag_sim.segments.template import Range, SegmentTemplate, validate_template
+from redflag_sim.segments.truth import (
+    TrueProfile,
+    TrueProfileError,
+    bounded_shares,
+    draw_true_profile,
+)
 from redflag_sim.segments.vocabulary import RECEIPT_SHARE_KEYS
 from redflag_sim.world import World
 from redflag_sim.world.export import export
@@ -52,22 +57,29 @@ def _volume(p: TrueProfile) -> float:
 
 
 # ------------------------------------------------------------------ draws
+def _assert_in_range(t: SegmentTemplate, p: TrueProfile) -> None:
+    assert p.segment_id == t.segment_id and p.template_version == t.version
+    assert p.industry in t.industries
+    for key, value in t.settings.items():
+        fact = p.facts[key]
+        if isinstance(value, Range):
+            assert value.low - 1e-9 <= fact <= value.high + 1e-9, (key, fact, value)
+        elif key == "foreign_countries":
+            assert fact and set(fact) <= set(value)
+        else:
+            assert fact in value
+    if t.customer_type == "business":
+        assert math.isclose(sum(p.facts[k] for k in RECEIPT_SHARE_KEYS), 1.0, abs_tol=1e-9)
+    assert _costs(p) <= 0.85 * _volume(p) + 0.02, p.facts
+    assert p.facts["opening_balance"] >= 2 * _costs(p) - 0.01
+
+
 def test_facts_stay_inside_the_template_ranges() -> None:
     world = World(seed=11)
     for t in (RESTAURANT, LEAN, SALARIED):
+        assert validate_template(t, Profile.default()) == []
         for i in range(200):
-            p = draw_true_profile(world, t, f"t/{t.segment_id}/{i}")
-            assert p.segment_id == t.segment_id and p.template_version == t.version
-            assert p.industry in t.industries
-            for key, value in t.settings.items():
-                fact = p.facts[key]
-                if isinstance(value, Range):
-                    assert value.low - 1e-9 <= fact <= value.high + 1e-9, (key, fact, value)
-                elif key == "foreign_countries":
-                    assert fact and set(fact) <= set(value)
-                else:
-                    assert fact in value
-            assert p.facts["opening_balance"] >= 2 * _costs(p) - 0.01
+            _assert_in_range(t, draw_true_profile(world, t, f"t/{t.segment_id}/{i}"))
 
 
 def test_a_profile_round_trips_and_its_id_is_neutral() -> None:
@@ -85,28 +97,76 @@ def test_unknown_facts_and_words_outside_the_vocabulary_are_refused() -> None:
         TrueProfile.from_dict({**p, "industry": "structuring front"})
 
 
-def _corners(t: SegmentTemplate) -> list[SegmentTemplate]:
-    keys = [k for k, v in t.settings.items() if isinstance(v, Range)]
+def _corners(t: SegmentTemplate, keys: list[str]) -> list[SegmentTemplate]:
+    """Every combination of range ends for ``keys`` (each range pinned to its low or its high)."""
     out = []
     for ends in itertools.product((0, 1), repeat=len(keys)):
         settings = dict(t.settings)
         for key, end in zip(keys, ends, strict=True):
-            r = t.settings[key]
-            v = r.low if end == 0 else r.high
+            v = (t.settings[key].low, t.settings[key].high)[end]
             settings[key] = Range(v, v)
         out.append(replace(t, settings=settings))
     return out
 
 
-@pytest.mark.parametrize("base", [RESTAURANT, SALARIED], ids=lambda t: t.segment_id)
-def test_extreme_template_corners_are_feasible(base: SegmentTemplate) -> None:
-    world = World(seed=5)
-    for n, t in enumerate(_corners(base)):
-        p = draw_true_profile(world, t, f"corner/{n}")
-        if t.customer_type == "business":
-            assert math.isclose(sum(p.facts[k] for k in RECEIPT_SHARE_KEYS), 1.0, abs_tol=1e-9)
-        assert _costs(p) <= 0.85 * _volume(p) + 0.01, (n, p.facts)
-        assert all(not isinstance(v, float) or v >= 0 for v in p.facts.values())
+@pytest.mark.parametrize("base", [RESTAURANT, LEAN, SALARIED], ids=lambda t: t.segment_id)
+def test_extreme_template_corners_keep_every_fact_in_range(base: SegmentTemplate) -> None:
+    keys = [k for k, v in base.settings.items() if isinstance(v, Range) and k not in RECEIPT_SHARE_KEYS]
+    world, valid, refused = World(seed=5), 0, 0
+    for n, t in enumerate(_corners(base, keys)):
+        if validate_template(t, Profile.default()):
+            refused += 1
+            continue
+        valid += 1
+        for j in range(5):
+            _assert_in_range(t, draw_true_profile(world, t, f"corner/{n}/{j}"))
+    assert valid >= 16
+    if base is RESTAURANT:
+        assert refused  # the costliest corners are refused at validation, never bent at draw time
+
+
+def test_receipt_share_corners_stay_in_range_and_sum_to_one() -> None:
+    world = World(seed=6)
+    corners = _corners(RESTAURANT, list(RECEIPT_SHARE_KEYS))
+    pinned = [t for t in corners if not validate_template(t, Profile.default())]
+    assert len(pinned) < len(corners)  # most all-pinned corners can't reach 100% and are refused
+    # each share pinned to an end, the others free: the rest must absorb the gap inside their ranges
+    for key in RECEIPT_SHARE_KEYS:
+        for end in ("low", "high"):
+            v = getattr(RESTAURANT.settings[key], end)
+            t = replace(RESTAURANT, settings={**RESTAURANT.settings, key: Range(v, v)})
+            if validate_template(t, Profile.default()):
+                continue
+            for j in range(20):
+                _assert_in_range(t, draw_true_profile(world, t, f"share/{key}/{end}/{j}"))
+    ranges = {"a": Range(0.2, 0.45), "b": Range(0.45, 0.75), "c": Range(0.0, 0.1)}
+    for drawn in ({"a": 0.2, "b": 0.45, "c": 0.0}, {"a": 0.45, "b": 0.75, "c": 0.1}, {"a": 0.44, "b": 0.46, "c": 0.0}):
+        shares = bounded_shares(ranges, drawn)
+        assert math.isclose(sum(shares.values()), 1.0, abs_tol=1e-12)
+        assert all(ranges[k].low <= v <= ranges[k].high for k, v in shares.items()), shares
+    exact = {"a": Range(0.3, 0.3), "b": Range(0.6, 0.6), "c": Range(0.1, 0.1)}
+    assert bounded_shares(exact, {"a": 0.3, "b": 0.6, "c": 0.1}) == {"a": 0.3, "b": 0.6, "c": 0.1}
+    with pytest.raises(TrueProfileError, match="100%"):
+        bounded_shares({"a": Range(0.1, 0.2), "b": Range(0.1, 0.2)}, {"a": 0.1, "b": 0.1})
+
+
+def test_a_template_validation_refuses_is_never_bent_at_draw_time() -> None:
+    world = World(seed=7)
+    no_countries = replace(RESTAURANT, settings={k: v for k, v in RESTAURANT.settings.items()
+                                                 if k != "foreign_countries"})
+    no_countries = replace(no_countries, settings={**no_countries.settings, "foreign_supplier_share": Range(0.1, 0.2)})
+    assert validate_template(no_countries, Profile.default())
+    with pytest.raises(TrueProfileError, match="country"):
+        draw_true_profile(world, no_countries, "k")
+    costly = replace(RESTAURANT, settings={**RESTAURANT.settings, "monthly_revenue": Range(20_000, 20_000),
+                                           "rent": Range(6_000, 6_000), "employees": Range(8, 8)})
+    assert validate_template(costly, Profile.default())
+    with pytest.raises(TrueProfileError):
+        draw_true_profile(world, costly, "k")
+    short = replace(RESTAURANT, settings={**RESTAURANT.settings, "card_share_of_receipts": Range(0.1, 0.2)})
+    assert validate_template(short, Profile.default())
+    with pytest.raises(TrueProfileError, match="100%"):
+        draw_true_profile(world, short, "k")
 
 
 def test_declared_volume_is_a_band_not_the_truth() -> None:

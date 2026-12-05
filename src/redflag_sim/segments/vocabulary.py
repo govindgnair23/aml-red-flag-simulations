@@ -111,6 +111,17 @@ RECEIPT_SHARE_KEYS = ("cash_share_of_receipts", "card_share_of_receipts", "check
 
 #: Payroll per employee per month. Used to check that a business's costs fit its revenue.
 PAYROLL_PER_EMPLOYEE = Range(2_800, 4_200)
+#: Monthly costs never exceed this share of monthly revenue (or income). A template is valid
+#: only if its lowest costs fit under it, so every drawn profile keeps every fact in range.
+COST_CAP = 0.85
+#: Supplier payments as a share of revenue, for a business with regular suppliers.
+SUPPLIER_SPEND = Range(0.15, 0.35)
+#: The least an average card purchase costs, and the average ATM withdrawal.
+CARD_PURCHASE_FLOOR = 8.0
+ATM_MEAN = 96.0
+#: An individual's typical foreign wire as a share of monthly income, and the share sent out.
+WIRE_AMOUNT = Range(0.05, 0.15)
+WIRE_OUT_SHARE = 0.5
 
 INDUSTRIES: tuple[str, ...] = (
     "restaurant", "cafe", "bakery", "hardware store", "grocery store", "pharmacy", "hair salon",

@@ -11,8 +11,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from redflag_sim.segments.truth import ATM_MEAN, WIRE_OUT_SHARE, TrueProfile
-from redflag_sim.segments.vocabulary import BUSINESS
+from redflag_sim.segments.truth import TrueProfile
+from redflag_sim.segments.vocabulary import ATM_MEAN, BUSINESS, WIRE_OUT_SHARE
 from redflag_sim.world.draws import Fixed, IntRange, LogNormal
 from redflag_sim.world.rules import (
     AtmWithdrawal,
