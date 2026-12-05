@@ -250,6 +250,8 @@ class Service(SegmentsMixin):
         self.store.run(f"UPDATE cards SET {sets} WHERE id = ?", *fields.values(), card_id)
         if new != "excluded":
             set_status(card_dir, new)
+        if row["state"] == "approved" and new != "approved":
+            self.queue_segment_checks()  # the approved set changed: check what is left (R96)
         return new
 
     def _insert_card_row(self, card: Card, *, triage: str, reason: str, tags: str | None = None) -> None:
@@ -402,6 +404,8 @@ class Service(SegmentsMixin):
             shutil.rmtree(run, ignore_errors=True)
         self._audit(card_id, "deleted", version, {"previous_state": row["state"], "by": getpass.getuser(),
                                                  "was_approved": row["approved_version"] is not None})
+        if row["state"] == "approved":
+            self.queue_segment_checks()  # the approved set changed: check what is left (R96)
 
     def delete_intake_item(self, session: Session, item_id: int) -> None:
         """Remove a Triage entry (and its draft card, if it has one)."""

@@ -257,6 +257,19 @@ def test_approving_a_card_checks_it_against_approved_segments(svc, fake_checks, 
     _start(service, session)
 
 
+def test_a_card_leaving_approval_queues_a_check(svc, fake_checks):
+    service, session = svc
+    _ready(service, session, RETAIL, flags=(STRUCT, FUNNEL))
+    assert fake_checks.calls[-1][0] == [STRUCT, FUNNEL]
+    before = len(_check_jobs(service))
+    service.edit_param(session, FUNNEL, "c2.min_states", 3)  # sent back: no longer approved
+    assert service.card_state(FUNNEL) == "meaning_approved"
+    assert len(_check_jobs(service)) == before + 1
+    jobs.run_pending(service)
+    assert fake_checks.calls[-1] == ([STRUCT], [(RETAIL, 1)])
+    _start(service, session)
+
+
 def test_a_pending_check_blocks_the_run(svc):
     service, session = svc
     approve_directly(service, STRUCT)
