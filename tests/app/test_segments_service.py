@@ -304,13 +304,34 @@ def test_a_failed_check_blocks_the_run_and_is_started_again(svc, monkeypatch):
 
 def test_an_unselected_clashing_card_blocks_the_run(svc, fake_checks):
     service, session = svc
-    fake_checks.clashes = [Clash(FUNNEL, (RETAIL,), "cites_ordinary",
+    fake_checks.clashes = [Clash(FUNNEL, (RETAIL,), "fires_on_ordinary",
+                                 "Ordinary customers in Retail salaried trigger the rf_funnel_account detector.")]
+    _ready(service, session, RETAIL, flags=(STRUCT, FUNNEL))
+    with pytest.raises(NotAllowed, match="trigger the Funnel account detector"):
+        _start(service, session, flag_ids=[STRUCT])  # the final check would fail on it
+    _nothing_created(service)
+
+
+@pytest.mark.parametrize("kind", ["cites_ordinary", "replay_failed", "positive_silent"])
+def test_a_replay_clash_blocks_only_runs_that_plant_that_card(svc, fake_checks, kind):
+    service, session = svc
+    fake_checks.clashes = [Clash(FUNNEL, (RETAIL,), kind,
                                  "Replaying the rf_funnel_account positive example, the detector also cited 2 "
                                  "ordinary transactions.")]
     _ready(service, session, RETAIL, flags=(STRUCT, FUNNEL))
     with pytest.raises(NotAllowed, match="also cited 2 ordinary transactions"):
-        _start(service, session, flag_ids=[STRUCT])
+        _start(service, session, flag_ids=[FUNNEL])
     _nothing_created(service)
+    assert _start(service, session, flag_ids=[STRUCT])  # not planted, so not refused
+
+
+def test_a_detector_error_blocks_every_run_on_its_segment(svc, fake_checks):
+    service, session = svc
+    fake_checks.clashes = [Clash(FUNNEL, (RETAIL,), "detector_error",
+                                 "The rf_funnel_account detector raised an error.")]
+    _ready(service, session, RETAIL, flags=(STRUCT, FUNNEL))
+    with pytest.raises(NotAllowed, match="Funnel account detector raised an error"):
+        _start(service, session, flag_ids=[STRUCT])
 
 
 def test_a_mixed_clash_blocks_every_run_on_its_segments(svc, fake_checks):

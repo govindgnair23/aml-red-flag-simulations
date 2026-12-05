@@ -22,8 +22,10 @@ readable); it uses the service's store, session check and audit trail.
   whose activity a segment lacks (``NeedsWidening``, R92a) before any other fit refusal, then
   refuses a red flag left in no segment, then needs the all-approved key settled with no clash
   whose population includes a segment of S. A mixed-population clash names every approved
-  segment, so it blocks every run; a clash of an unchosen segment alone doesn't. A clash of any
-  approved detector counts, chosen or not (Stage B's final check runs them all). A missing or
+  segment, so it blocks every run; a clash of an unchosen segment alone doesn't. A population
+  clash (``fires_on_ordinary``, ``detector_error``) of any approved detector counts, chosen or not
+  (Stage B's final check runs them all); a replay clash (``cites_ordinary``, ``replay_failed``,
+  ``positive_silent``) counts only when the run selects that card. A missing or
   failed check is queued (in the app; the CLI only refuses) and the run refused meanwhile.
 """
 
@@ -71,6 +73,11 @@ SEGMENT_ID = re.compile(r"[a-z][a-z0-9_]{1,47}")
 SEGMENT_STATES = ("draft", "approved", "needs_review", "retired")
 #: Check results that settle a check key; ``pending`` and ``failed`` don't.
 FINAL = ("passed", "clashes")
+#: Clash kinds that block every run on their segments, selected card or not: the detector fires (or
+#: errors) on ordinary customers, so Stage B's final check would fail. ``Clash`` doesn't say whether a
+#: ``detector_error`` came from the ordinary population or the replay, so it counts here. The other
+#: (replay) kinds block only runs that plant that card (R96).
+POPULATION_KINDS = frozenset({"fires_on_ordinary", "detector_error"})
 #: The year a preview customer is generated over.
 PREVIEW_PERIOD = (date(2025, 1, 1), date(2025, 12, 31))
 _KIND_ORDER = (*CODES, fit.FOREIGN)
@@ -439,11 +446,17 @@ class SegmentsMixin:
         return str(clash["example"]).replace(clash["flag_id"], plain_name(clash["flag_id"]))
 
     def _clashes_naming(self, row: dict[str, Any], segment_ids: Sequence[str],
-                        flag_ids: Sequence[str] | None = None) -> list[str]:
-        """Plain examples of the row's clashes whose population includes any of ``segment_ids``."""
+                        flag_ids: Sequence[str] | None = None, *, selected: Sequence[str] | None = None) -> list[str]:
+        """Plain examples of the row's clashes whose population includes any of ``segment_ids``.
+
+        ``selected``: the run's red flags; a replay clash then counts only for a selected card,
+        a population clash (``POPULATION_KINDS``) always.
+        """
         chosen, wanted = set(segment_ids), set(flag_ids or ())
         out: list[str] = []
         for clash in row["detail"].get("clashes", []):
+            if selected is not None and clash["kind"] not in POPULATION_KINDS and clash["flag_id"] not in selected:
+                continue
             if set(clash["segment_ids"]) & chosen and (not wanted or clash["flag_id"] in wanted):
                 example = self._plain_example(clash)
                 if example not in out:
@@ -576,18 +589,20 @@ class SegmentsMixin:
             eligible_segments(list(flag_ids), cards, templates, left)
         except AllocationError as exc:
             raise NotAllowed(str(exc)) from None
-        self._require_check(templates, start_missing=start_missing)
+        self._require_check(flag_ids, templates, start_missing=start_missing)
         return templates, left
 
-    def _require_check(self, templates: Sequence[SegmentTemplate], *, start_missing: bool) -> None:
-        """The settled all-approved check must hold no clash naming a chosen segment (R96)."""
+    def _require_check(self, flag_ids: Sequence[str], templates: Sequence[SegmentTemplate], *,
+                       start_missing: bool) -> None:
+        """The settled all-approved check must hold no clash naming a chosen segment that this run's
+        cards would meet (R96): a population clash of any card, a replay clash of a selected one."""
         key, _, cards = self._current_check()
         if not cards:
             return
         row = self._check_row(key)
         names = ", ".join(t.name for t in templates)
         if row is not None and row["result"] in FINAL:
-            examples = self._clashes_naming(row, [t.segment_id for t in templates])
+            examples = self._clashes_naming(row, [t.segment_id for t in templates], selected=list(flag_ids))
             if examples:
                 raise NotAllowed(f"Approved red flags clash with {names}, so the run can't start: "
                                  f"{' '.join(examples)} Adjust the segment, or send the red flag back for review.")
