@@ -223,3 +223,24 @@ def test_kinds_follow_the_settings():
     assert "FOREIGN" not in individual().kinds()
     with_wires = individual(settings={"foreign_wires_per_year": R(1, 4), "foreign_countries": ("MX",)})
     assert {"WIRE_IN", "WIRE_OUT", "FOREIGN"} <= with_wires.kinds()
+
+
+def test_income_and_revenue_claim_only_the_activity_they_generate():
+    assert "ACH_CREDIT" not in individual().kinds()
+    assert "ACH_CREDIT" not in SETTINGS["monthly_income"].kinds
+    card_off = business(settings={"card_share_of_receipts": R(0, 0)})
+    assert "ACH_CREDIT" not in card_off.kinds()
+    assert "ACH_CREDIT" in business().kinds()
+    found = problems(business(planned_kinds=frozenset({"ACH_CREDIT"}),
+                              settings={"card_share_of_receipts": R(0, 0)}))
+    assert any("never happens" in p for p in found)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_numbers_are_refused(bad):
+    found = problems(business(settings={"rent": R(bad, 4_000)}))
+    assert len(found) == 1 and SETTINGS["rent"].label in found[0]
+    data = business().to_dict()
+    data["settings"]["rent"] = {"low": 1_000, "high": bad}
+    with pytest.raises(TemplateError, match="rent"):
+        SegmentTemplate.from_dict(data)

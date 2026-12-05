@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -131,6 +132,8 @@ def _read_value(key: str, raw: Any) -> Range | tuple[str, ...]:
         low, high = raw.get("low"), raw.get("high")
         if any(isinstance(v, bool) or not isinstance(v, int | float) for v in (low, high)):
             raise TemplateError(f"setting {key} needs numbers for low and high")
+        if not (math.isfinite(low) and math.isfinite(high)):  # type: ignore[arg-type]
+            raise TemplateError(f"setting {key} needs finite numbers for low and high")
         return Range(float(low), float(high))  # type: ignore[arg-type]
     if isinstance(raw, list | tuple):
         return tuple(raw)
@@ -168,6 +171,8 @@ def validate_template(t: SegmentTemplate, institution: Profile) -> list[str]:
 
 
 def _range_problems(key: str, r: Range, name: str) -> list[str]:
+    if not (math.isfinite(r.low) and math.isfinite(r.high)):
+        return [f"{name} must be a plain number, not infinite or not-a-number"]
     if r.low > r.high:
         return [f"{name}: the low value ({_num(r.low)}) is above the high value ({_num(r.high)})"]
     if r.low < 0:
@@ -191,6 +196,8 @@ def _cost_problems(t: SegmentTemplate) -> list[str]:
     revenue, rent, staff = (t.settings.get(k) for k in ("monthly_revenue", "rent", "employees"))
     if not isinstance(revenue, Range):
         return []
+    if any(isinstance(r, Range) and not _sound(r) for r in (revenue, rent, staff)):
+        return []  # already reported as a problem of its own
     costs = (rent.low if isinstance(rent, Range) else 0.0) + (
         staff.low * PAYROLL_PER_EMPLOYEE.low if isinstance(staff, Range) else 0.0)
     if costs > revenue.high:
@@ -241,6 +248,10 @@ def _planned_problems(t: SegmentTemplate) -> list[str]:
     generated = t.kinds()
     return [f"Planned {_KIND_NAMES[k]} activity never happens in this segment: no setting is above zero "
             "for it" for k in sorted(t.planned_kinds - generated)]
+
+
+def _sound(r: Range) -> bool:
+    return math.isfinite(r.low) and math.isfinite(r.high) and 0 <= r.low <= r.high
 
 
 def _num(x: float) -> str:

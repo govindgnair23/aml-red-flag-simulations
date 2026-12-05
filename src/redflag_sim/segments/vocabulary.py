@@ -10,12 +10,12 @@ setting that lists it can be above zero (``SegmentTemplate.kinds``). The mapping
 codes the default normal-model rules post for the same activity
 (``DEFAULT_RETAIL_RULES``, ``DEFAULT_SMALL_BUSINESS_RULES``):
 
-- individual: pay and income arrive as ``PAYROLL`` / ``ACH_CREDIT``, cash income as
+- individual: income arrives as ``PAYROLL`` (as the default ``Salary`` rule posts it), cash income as
   ``CASH_DEPOSIT``, spending on ``CARD_PURCHASE``, cash out at ``ATM_WITHDRAWAL``, housing as
   ``BILL_PAY``, checks as ``CHECK_DEPOSIT``, foreign wires as ``WIRE_IN`` / ``WIRE_OUT`` plus
   ``FOREIGN``;
-- business: receipts as ``CASH_DEPOSIT`` / ``ACH_CREDIT`` (card settlements) /
-  ``CHECK_DEPOSIT``, payroll and suppliers as ``ACH_DEBIT``, foreign suppliers as
+- business: receipts by channel: ``CASH_DEPOSIT``, ``ACH_CREDIT`` (card settlements) and
+  ``CHECK_DEPOSIT`` follow their share settings (revenue itself only sets the scale), payroll and suppliers as ``ACH_DEBIT``, foreign suppliers as
   ``WIRE_OUT`` plus ``FOREIGN``, rent as ``BILL_PAY``.
 
 Shares are stored as fractions from 0 to 1.
@@ -66,7 +66,7 @@ _IND, _BIZ = frozenset({INDIVIDUAL}), frozenset({BUSINESS})
 
 SETTINGS: dict[str, Setting] = dict([
     # individuals
-    _s("monthly_income", "Monthly income", "range", "$", _IND, ("PAYROLL", "ACH_CREDIT")),
+    _s("monthly_income", "Monthly income", "range", "$", _IND, ("PAYROLL",)),
     _s("income_source", "Income source", "choice", "", _IND,
        choices=("salary", "hourly", "self_employed", "benefits", "pension")),
     _s("cash_income_share", "Share of income received in cash", "range", "% of income by value", _IND,
@@ -82,7 +82,7 @@ SETTINGS: dict[str, Setting] = dict([
        ("WIRE_IN", "WIRE_OUT", "FOREIGN")),
     _s("years_as_customer", "Years as a customer", "range", "years", _IND),
     # businesses
-    _s("monthly_revenue", "Monthly revenue", "range", "$", _BIZ, ("ACH_CREDIT",)),
+    _s("monthly_revenue", "Monthly revenue", "range", "$", _BIZ),  # scale only; channels come from the shares
     _s("cash_share_of_receipts", "Share of receipts paid in cash", "range", "% of gross receipts by value",
        _BIZ, ("CASH_DEPOSIT",)),
     _s("card_share_of_receipts", "Share of receipts paid by card", "range", "% of gross receipts by value",
