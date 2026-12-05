@@ -189,7 +189,7 @@ def _run_stage_b(args: argparse.Namespace) -> int:
         return 2
     service = Service(paths)
     try:
-        segments, left_out = _cli_segments(args, spec, service, run_dir, {a.flag_id for a in approved})
+        spec, segments, left_out = _cli_segments(args, spec, service, run_dir, {a.flag_id for a in approved})
     except AppError as exc:
         print(f"Can't run: {exc}")
         return 2
@@ -219,7 +219,11 @@ def _run_stage_b(args: argparse.Namespace) -> int:
 
 
 def _cli_segments(args: argparse.Namespace, spec, service, run_dir: Path, approved: set[str]):
-    """The run's segment templates and ``left_out``, under the app's gate (``segment_run_gate``).
+    """The spec naming its segments, the run's segment templates and ``left_out``, under the app's
+    gate (``segment_run_gate``).
+
+    The returned spec carries the templates' refs (sorted by id, as ``run_stage_b`` pins them), so
+    the app records the same spec the run pins and can resume it.
 
     ``--segments`` uses the approved versions and needs their passed check (the CLI never starts
     one: open the app). Without it, a spec naming segments is a resume: the versions pinned in
@@ -239,7 +243,15 @@ def _cli_segments(args: argparse.Namespace, spec, service, run_dir: Path, approv
         ids = [s.strip() for s in args.segments.split(",") if s.strip()]
         flags = [f for f in spec.flag_ids if f in approved]  # others are left out by the run's guard
         templates, left = service.segment_run_gate(flags, ids, left_out, start_missing=False)
-        return templates, left
+        if templates and not spec.segments:
+            from dataclasses import replace
+
+            from redflag_sim.stage_b.spec import SegmentRef
+
+            refs = tuple(SegmentRef(t.segment_id, t.version, t.sha256())
+                         for t in sorted(templates, key=lambda t: t.segment_id))
+            spec = replace(spec, segments=refs)
+        return spec, templates, left
     if spec.segments:
         if not (run_dir / "segments.json").is_file():
             raise AppError("this run spec names segments; choose them with --segments so they are checked")
@@ -250,10 +262,10 @@ def _cli_segments(args: argparse.Namespace, spec, service, run_dir: Path, approv
         if args.leave_out and left_out_record(left_out) != left:
             raise AppError("this run was started with other --leave-out choices; resume it without --leave-out "
                            "or with the same ones")
-        return service.pinned_segments(spec.segments), left
+        return spec, service.pinned_segments(spec.segments), left
     if left_out:
         raise AppError("--leave-out needs --segments")
-    return [], {}
+    return spec, [], {}
 
 
 if __name__ == "__main__":

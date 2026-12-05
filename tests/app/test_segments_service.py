@@ -655,6 +655,48 @@ def test_the_cli_applies_the_same_check_gate(tmp_path, monkeypatch, fake_checks,
     assert seen[-1] == [(RETAIL, 1)]
 
 
+def test_a_cli_segment_run_is_recorded_with_its_segments_and_resumes_in_the_app(tmp_path, monkeypatch,
+                                                                               fake_checks):
+    from redflag_sim import cli
+    from redflag_sim.app.store import HOME_ENV
+    from redflag_sim.stage_a import backends
+    from redflag_sim.stage_b import pipeline
+
+    home = tmp_path / "home"
+    monkeypatch.setenv(HOME_ENV, str(home))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    service = Service(AppPaths(home), token=TOKEN, port=PORT, author_factory=_factory)
+    service.store.set_setting("institution_confirmed", True)
+    session = service.open_session(TOKEN, HEADERS)
+    approve_directly(service, STRUCT)
+    service.approve_segment(session, RETAIL)
+    jobs.run_pending(service)
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"run_id": "run_cli_res", "flag_ids": [STRUCT], "n_episodes": 2,
+                                "period_start": START.isoformat(), "period_end": END.isoformat(), "seed": 3}))
+
+    class Fake:
+        label, spec = "fake", "fake:model"
+
+    monkeypatch.setattr(backends, "make_backend", lambda *a, **k: Fake())
+    seen = []
+
+    def fake_run(spec, approved, author, run_dir, **kwargs):
+        seen.append(([r.segment_id for r in spec.segments],
+                     [(t.segment_id, t.version) for t in kwargs.get("segments", ())]))
+        raise BackendError("the model provider is not reachable")
+
+    monkeypatch.setattr(pipeline, "run_stage_b", fake_run)
+    assert cli.main(["run", str(spec), "--segments", RETAIL]) == 1
+    row = service.run("run_cli_res")
+    assert row["status"] == "stopped"
+    assert [(s["segment_id"], s["version"]) for s in row["spec"]["segments"]] == [(RETAIL, 1)]
+    assert seen[0][0] == [RETAIL]  # the pipeline gets the same spec the app recorded
+    service.resume_run(session, "run_cli_res")
+    jobs.run_pending(service)
+    assert seen[-1] == ([RETAIL], [(RETAIL, 1)]) and len(seen) == 2
+
+
 # ------------------------------------------------------------------ a real run (sandboxed builds)
 @needs_os_sandbox
 def test_a_run_pins_its_segments_and_the_bundle_names_them(tmp_path, fake_checks):
