@@ -349,6 +349,8 @@ flowchart LR
 
 - [ ] **Unit 4: Profile library with explicit profile selection**
 
+> **Superseded (2026-12-05)** by `docs/plans/2026-12-02-001-feat-customer-segments-plan.md` (customer segments, R83–R97). Do not implement this unit; the segments plan replaces it.
+
 **Goal:** Customers get everyday activity from a named profile, with no change for scripts that don't use one.
 
 **Requirements:** R57, R44
@@ -383,6 +385,8 @@ flowchart LR
 **Verification:** The world suite and the committed example regression pass.
 
 - [ ] **Unit 5: Profile store, sign-off page, re-checks and run guard**
+
+> **Superseded (2026-12-05)** by `docs/plans/2026-12-02-001-feat-customer-segments-plan.md` (customer segments, R83–R97). Do not implement this unit; the segments plan replaces it.
 
 **Goal:** The user sees, adjusts and signs off profiles in plain language. Changes are versioned, re-checked and enforced at run time.
 

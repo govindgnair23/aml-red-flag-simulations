@@ -62,6 +62,7 @@ Rules:
   - `detect/`: detector runner and `Hit`
   - `stage_a/`, `stage_b/`: agent wrappers, prompts, pipelines (Stage A: examples, detector, variant sweep and oracle, checks, scenarios and edge questions)
   - `intake/`: pasted text or PDF → red flag statements → triage and draft cards (AI card author)
+  - `segments/`: customer segments: fixed vocabulary, templates, true profiles, activity, verification, fit, checks against approved detectors, the drafting agent and built-in segments
   - `app/`: the local app: SQLite store, card state machine, jobs and worker, service layer, launcher, keys, estimates, evidence pack; `app/ui/` holds the Streamlit pages
 - `cards/<flag_id>/`: `card.yaml`, `examples/`, `detector.sql|py`, `review.md`
 - `tests/`: mirrors the package (`tests/world`, `tests/detect`, ...)

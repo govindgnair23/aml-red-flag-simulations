@@ -126,6 +126,8 @@ The detector and generator design (Stages A and B) doesn't change.
 
 **Normal behavior profiles (added 2026-11-11)**
 
+> **R57–R59 are replaced (2026-12-05)** by R83–R92 in `docs/brainstorms/2026-12-02-customer-segments-requirements.md` (customer segments, with approval in the app). Kept here for history; implement the segments requirements instead.
+
 - R57. **A library of normal behavior profiles, picked from who the customer is.** The engine chooses a customer's everyday activity from their type, segment and occupation or industry, instead of one retail default.
   - Individuals: salaried, hourly or gig worker, self-employed, retiree, student, benefits recipient.
   - Businesses: cash-intensive (restaurant, convenience store, car wash), retail store, professional services, construction and trades, import/export, money services business, nonprofit, shell or holding company (little organic activity).

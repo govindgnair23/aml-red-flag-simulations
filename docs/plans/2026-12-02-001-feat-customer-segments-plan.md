@@ -1,7 +1,7 @@
 ---
 title: "feat: Customer segments and normal behaviour (project A)"
 type: feat
-status: active
+status: completed
 date: 2026-12-02
 origin: docs/brainstorms/2026-12-02-customer-segments-requirements.md
 supersedes: docs/plans/2026-11-11-002-feat-red-flag-type-coverage-plan.md Units 4–5
@@ -380,9 +380,9 @@ Expected: all pass
 **Files:**
 - Modify: `docs/architecture.md` (segments package, the one generation path, true profiles in the answer key, the drafting agent's isolation rule, R92a, the check keys), `docs/plans/2026-11-11-002-feat-red-flag-type-coverage-plan.md` (mark Units 4–5 superseded by this plan; Unit 6 stays), `docs/brainstorms/2026-11-10-red-flag-type-coverage-requirements.md` (note R57–R59 replaced by R83–R92), `AGENTS.md` (project structure: `segments/`)
 
-- [ ] **Step 1: Update the four documents.**
-- [ ] **Step 2: Tick this plan's tasks and set `status: completed`.**
-- [ ] **Step 3: Commit** (`Document customer segments`)
+- [x] **Step 1: Update the four documents.**
+- [x] **Step 2: Tick this plan's tasks and set `status: completed`.**
+- [x] **Step 3: Commit** (`Document customer segments`)
 
 ## User revision (2026-12-05)
 
