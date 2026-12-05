@@ -186,7 +186,7 @@ Expected: PASS
   - `check_episode` adds `_profile_problems(slot, run)`: every bank customer in the episode world must have been created from a distinct slot profile, and `verify.mismatches` on that customer's own accounts, skipping **every** intervention window in the episode (a linked customer's activity may change during another customer's window), must be empty. Problems are phrased as generator feedback.
   - Bundle: `answer/true_profiles.json` merged from all sources; `manifest.json` gains `segments` (id, version, sha) and `generation_rules_version`; the report names each template version used (R88).
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_activity_kinds_of_the_repo_cards`: structuring gives `{"CASH_DEPOSIT"}`; the funnel card's kinds include its debit and credit codes.
   - `test_a_flag_is_only_allocated_to_segments_it_fits` and `test_a_flag_fitting_no_segment_is_refused_with_the_reason` (Review Focus 4).
   - `test_slot_profiles_are_drawn_from_the_slot_segment_and_reproducible`.
@@ -197,19 +197,19 @@ Expected: PASS
   - `test_true_profiles_reach_the_answer_key_only`: `answer/true_profiles.json` exists; nothing under `observable/` or `investigator/` contains a profile key or a `profile_id`.
   - `test_a_run_without_segments_still_works_and_resumes`: an old-format `spec.json` loads and the fixture e2e run completes with `DefaultBackground`.
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
 Run: `uv run pytest tests/stage_b/test_segment_runs.py -q`
 Expected: FAIL
 
-- [ ] **Step 3: Implement** as in Interfaces. The generator's `slot.json` gains `profiles`; the prompt tells it to create every bank customer with `world.add_profiled_customer(slot["profiles"][n], history_start=..., end=...)` and never to call `apply_normal_model` for them. The generator sees only these profiles, never other customers' profiles or detectors.
+- [x] **Step 3: Implement** as in Interfaces. The generator's `slot.json` gains `profiles`; the prompt tells it to create every bank customer with `world.add_profiled_customer(slot["profiles"][n], history_start=..., end=...)` and never to call `apply_normal_model` for them. The generator sees only these profiles, never other customers' profiles or detectors.
 
-- [ ] **Step 4: Run the Stage B and Stage A suites**
+- [x] **Step 4: Run the Stage B and Stage A suites**
 
 Run: `uv run pytest tests/stage_b tests/stage_a -q`
 Expected: PASS
 
-- [ ] **Step 5: Commit** (`Run Stage B on customer segments`)
+- [x] **Step 5: Commit** (`Run Stage B on customer segments`)
 
 ### Task 5: Checking templates against approved detectors
 
