@@ -266,7 +266,7 @@ Expected: PASS
   - **Widening offers (R92a, the user's middle path).** `start_run` raises `NeedsWidening(offers: list[WideningOffer])` before any other refusal about fit, with `WideningOffer(segment_id: str, flag_id: str, missing: tuple[str, ...], message: str)` and `message` in plain words ("Small restaurants don't send foreign wires. Add rare ordinary foreign supplier wires to their normal?"). `Service.widen_segment(session, segment_id, flag_id) -> int` queues a `segment_draft` job that redrafts from the current approved version with `planned_kinds` widened by the missing kinds (the author still gets kinds only); the result is a new **draft** version the user reviews and approves, with its checks, before the run can start. `start_run(..., left_out: Mapping[str, Sequence[str]] = {})` records a "No": `left_out[flag_id]` lists segments that flag must not be placed in; the allocator honours it.
   - `start_run(..., segment_ids: list[str])` and `redflag-sim run --segments` are refused when the list is empty, a segment isn't approved, a flag is left in no segment (`fit.fits` reasons plus the user's "No"s), or there is no **successful** `segment_checks` row for the exact `check_key` of (all approved detectors, the chosen templates' pinned versions, the current institution); a pending check says "still checking", a clash shows its example. `run_stage_b_job` and resume load the pinned template versions, never the latest.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_saving_needs_a_session_and_a_valid_template` (Review Focus 3).
   - `test_versions_are_frozen_and_adjusting_makes_a_new_version`.
   - `test_approval_submits_one_check_and_a_clash_blocks_the_pairing`: with a fake clashing detector, `start_run` naming that flag and segment is refused with the plain example; another segment still runs.
@@ -285,19 +285,19 @@ Expected: PASS
   - `test_institution_about_does_not_change_the_profile_hash`.
   - `test_a_run_pins_its_segments_and_the_bundle_names_them`.
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
 Run: `uv run pytest tests/app/test_segments_service.py -q`
 Expected: FAIL
 
-- [ ] **Step 3: Implement** as in Interfaces, following `start_stage_a` / `run_stage_a_job` for the job and `approve` for audit rows (`segment_saved`, `segment_approved`, `segment_needs_review`).
+- [x] **Step 3: Implement** as in Interfaces, following `start_stage_a` / `run_stage_a_job` for the job and `approve` for audit rows (`segment_saved`, `segment_approved`, `segment_needs_review`).
 
-- [ ] **Step 4: Run the app suite**
+- [x] **Step 4: Run the app suite**
 
 Run: `uv run pytest tests/app -q`
 Expected: PASS
 
-- [ ] **Step 5: Commit** (`Store, approve and check customer segments in the app`)
+- [x] **Step 5: Commit** (`Store, approve and check customer segments in the app`)
 
 ### Task 7: The segment author (suggest, draft, ask me more)
 
