@@ -496,6 +496,26 @@ def test_a_no_answers_the_widening_offer(svc):
                left_out={FOREIGN: [RETAIL, BUSINESS]})
 
 
+def test_an_app_home_from_before_segments_opens_with_empty_left_out(tmp_path):
+    import sqlite3
+
+    paths = AppPaths(tmp_path / "home")
+    paths.db.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(paths.db) as con:  # the runs table as it was before customer segments
+        con.execute("CREATE TABLE runs (run_id TEXT PRIMARY KEY, spec TEXT NOT NULL, run_dir TEXT NOT NULL, "
+                    "job_id INTEGER, status TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '{}', "
+                    "created TEXT NOT NULL, finished TEXT)")
+        con.execute("INSERT INTO runs(run_id, spec, run_dir, status, created) VALUES (?, ?, ?, 'short', ?)",
+                    ("run_old", json.dumps({"run_id": "run_old", "flag_ids": [STRUCT]}), str(tmp_path / "r"), now()))
+    service = Service(paths, token=TOKEN, port=PORT)
+    with sqlite3.connect(paths.db) as con:
+        assert "left_out" in {r[1] for r in con.execute("PRAGMA table_info(runs)")}
+    row = service.run("run_old")
+    assert row["left_out"] == {} and row["status"] == "short"
+    assert [r["run_id"] for r in service.runs()] == ["run_old"]
+    assert {r["segment_id"] for r in service.segments()} == set(BUILTIN)  # the built-ins are added on open
+
+
 # ------------------------------------------------------------------ pinned versions on resume
 def _stopping_run_stage_b(monkeypatch, seen):
     from redflag_sim.stage_b import pipeline
