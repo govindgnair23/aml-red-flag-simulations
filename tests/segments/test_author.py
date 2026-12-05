@@ -21,12 +21,13 @@ from redflag_sim.segments.author import (
     Question,
     SegmentAuthorError,
     Suggestion,
+    draft,
     draft_template,
     questions_for,
     suggest_segments,
 )
 from redflag_sim.segments.builtin import BUILTIN
-from redflag_sim.segments.template import SegmentTemplate
+from redflag_sim.segments.template import SegmentTemplate, validate_template
 from redflag_sim.world.institution import Profile
 
 REPO = Path(__file__).resolve().parents[2]
@@ -164,17 +165,100 @@ def test_a_planned_kind_the_draft_lacks_is_repaired(tmp_path):
     assert "never happens" in author.calls[1]["message"]
 
 
+def _base_dict(base: SegmentTemplate, **settings) -> dict:
+    data = json.loads(json.dumps(base.to_dict()))
+    data["settings"].update(settings)
+    return data
+
+
 def test_a_base_template_is_edited_and_keeps_its_identity(tmp_path):
     base = BUILTIN["small_business"]
-    widened = _with(foreign_supplier_share={"low": 0.0, "high": 0.2}, foreign_countries=["MX"])
+    widened = _base_dict(base, foreign_supplier_share={"low": 0.0, "high": 0.2}, foreign_countries=["MX"])
     dropped = {**widened, "settings": {k: v for k, v in widened["settings"].items() if k != "rent"}}
     author = FakeAuthor([{"template.json": dropped}, {"template.json": widened}])
-    template = draft_template(base.name, base.description, ABOUT, Profile.default(),
-                              frozenset({"WIRE_OUT", "FOREIGN"}), author, tmp_path / "ws", base=base)
+    result = draft(base.name, base.description, ABOUT, Profile.default(), frozenset({"WIRE_OUT", "FOREIGN"}),
+                   author, tmp_path / "ws", base=base, added_kinds=frozenset({"WIRE_OUT", "FOREIGN"}))
+    template = result.template
     assert (template.segment_id, template.name) == ("small_business", "Small business")
     assert json.loads(author.calls[0]["files"]["template.json"])["settings"]["rent"] == {"low": 1500, "high": 4500}
     assert "Monthly rent" in author.calls[1]["message"]  # a dropped setting must be kept
     assert template.planned_kinds == {"WIRE_OUT", "FOREIGN"}
+    assert result.changed == ("foreign_supplier_share", "foreign_countries") and result.forced == ()
+
+
+@pytest.mark.parametrize(("bad", "says"), [
+    ({"monthly_revenue": {"low": 20000, "high": 25000}}, "Monthly revenue"),  # narrows a range it may not touch
+    ({"cash_share_of_receipts": {"low": 0.0, "high": 0.0},
+      "card_share_of_receipts": {"low": 0.85, "high": 1.0}}, "Share of receipts paid in cash"),  # zeroes cash
+    ({"rent": {"low": 1000, "high": 6000}}, "Monthly rent"),  # unrelated, even widened
+])
+def test_a_widening_changes_only_settings_for_the_added_activity(tmp_path, bad, says):
+    base = BUILTIN["small_business"]
+    good = {"foreign_supplier_share": {"low": 0.0, "high": 0.2}, "foreign_countries": ["MX"]}
+    author = FakeAuthor([{"template.json": _base_dict(base, **good, **bad)}, {"template.json": _base_dict(base, **good)}])
+    result = draft(base.name, base.description, ABOUT, Profile.default(), frozenset({"WIRE_OUT", "FOREIGN"}),
+                   author, tmp_path / "ws", base=base, added_kinds=frozenset({"WIRE_OUT", "FOREIGN"}))
+    assert says in author.calls[1]["message"] and "keep" in author.calls[1]["message"]
+    assert result.template.settings == BUILTIN["small_business"].settings | {
+        "foreign_supplier_share": result.template.settings["foreign_supplier_share"],
+        "foreign_countries": ("MX",)}
+
+
+def test_a_widening_never_narrows_or_changes_industries(tmp_path):
+    base = BUILTIN["small_business"]
+    narrowed = _base_dict(base, foreign_supplier_share={"low": 0.0, "high": 0.2}, foreign_countries=["MX"],
+                          regular_suppliers={"low": 2, "high": 3})  # makes the added kind, but narrows
+    narrowed["industries"] = ["restaurant"]
+    author = FakeAuthor([{"template.json": narrowed}])
+    with pytest.raises(SegmentAuthorError) as info:
+        draft(base.name, base.description, ABOUT, Profile.default(), frozenset({"WIRE_OUT", "FOREIGN"}),
+              author, tmp_path / "ws", base=base, added_kinds=frozenset({"WIRE_OUT", "FOREIGN", "ACH_DEBIT"}))
+    assert "never narrows" in str(info.value) and "industries" in str(info.value)
+
+
+def test_a_change_validation_forces_is_kept_and_noted(tmp_path):
+    base = BUILTIN["retail_salaried"]
+    base = SegmentTemplate.from_dict(_base_dict(base, cash_income_share={"low": 0.3, "high": 0.5},
+                                                monthly_income={"low": 4000, "high": 6000}))
+    # The institution now takes at most $40 a day in cash per account: at least $1,200 a month in cash
+    # no longer fits, so the widening must lower the cash share although it adds only foreign wires.
+    profile = Profile.default().to_dict()
+    profile.setdefault("limits", {})["CASH_DEPOSIT"] = {"individual": {"daily": 40}}
+    institution = Profile.from_dict(profile)
+    assert validate_template(base, institution)
+    widened = _base_dict(base, foreign_wires_per_year={"low": 0, "high": 3}, foreign_countries=["MX"],
+                         cash_income_share={"low": 0.2, "high": 0.5})
+    author = FakeAuthor([{"template.json": widened}])
+    result = draft(base.name, base.description, ABOUT, institution, frozenset({"WIRE_OUT", "FOREIGN"}), author,
+                   tmp_path / "ws", base=base, added_kinds=frozenset({"WIRE_IN", "WIRE_OUT", "FOREIGN"}))
+    assert result.forced == ("cash_income_share",)
+    assert set(result.changed) == {"cash_income_share", "foreign_wires_per_year", "foreign_countries"}
+
+
+def test_an_answers_redraft_changes_only_what_was_asked(tmp_path):
+    base = SegmentTemplate.from_dict({**SHOPS, "segment_id": "corner_shops", "version": 2, "name": "Corner shops",
+                                      "description": "Small local shops", "planned_kinds": []})
+    sneaky = _with(cash_share_of_receipts={"low": 0.3, "high": 0.4}, years_trading={"low": 3, "high": 9})
+    honest = _with(cash_share_of_receipts={"low": 0.3, "high": 0.4})
+    author = FakeAuthor([{"template.json": sneaky}, {"template.json": honest}])
+    result = draft(base.name, base.description, ABOUT, Profile.default(), frozenset(), author, tmp_path / "ws",
+                   base=base, answers={"cash_share_of_receipts": "About a third."})
+    assert "Years trading" in author.calls[1]["message"] and "wasn't asked" in author.calls[1]["message"]
+    assert result.changed == ("cash_share_of_receipts",)
+
+
+def test_the_hint_names_only_the_draft_customer_types_settings(tmp_path):
+    base = BUILTIN["small_business"]
+    author = FakeAuthor([{"template.json": _base_dict(base, cash_share_of_receipts={"low": 0.05, "high": 0.15})}])
+    draft(base.name, base.description, ABOUT, Profile.default(), frozenset({"CASH_DEPOSIT"}), author,
+          tmp_path / "ws", base=base)
+    message = author.calls[0]["message"]
+    assert "Share of receipts paid in cash" in message
+    assert "Share of income received in cash" not in message
+    fresh = FakeAuthor([{"template.json": SHOPS}])
+    _draft(fresh, tmp_path / "ws2", planned_kinds=frozenset({"CASH_DEPOSIT"}))
+    assert "Share of income received in cash (individuals)" in fresh.calls[0]["message"]
+    assert "Share of receipts paid in cash (businesses)" in fresh.calls[0]["message"]
 
 
 def test_answers_reach_the_redraft(tmp_path):
@@ -381,3 +465,47 @@ def test_drafting_needs_a_session(tmp_path):
     service, _ = _service(tmp_path, FakeAuthor([{}]))
     with pytest.raises(AppError):
         service.draft_segment(None, "Corner shops", "Small local shops", [])
+
+
+def test_dropped_kinds_are_recorded_and_unfit_flags_explained(tmp_path):
+    """Planning a red flag a business segment can't hold here: the drop is recorded and explained (R89, R92)."""
+    shops = _with(foreign_supplier_share={"low": 0.0, "high": 0.0})
+    author = FakeAuthor([{"template.json": shops}])
+    service, session = _service(tmp_path, author)
+    profile = Profile.default().to_dict()
+    profile["offered"] = [c for c in profile["offered"] if c != "WIRE_OUT"]
+    profile.get("limits", {}).pop("WIRE_OUT", None)
+    service.save_institution(session, Profile.from_dict(profile))
+    _add_card(service, "rf_funnel_account", approved=False)
+    job_id = service.draft_segment(session, "Corner shops", "Small local shops", ["rf_funnel_account"])
+    warnings = jobs.get(service.store, job_id)["payload"]["warnings"]
+    assert warnings == [("Funnel account needs cash withdrawals at a teller, wires sent and person-to-person "
+                         "payments sent, which no segment setting can make at this institution.")]
+    jobs.run_pending(service)
+    assert jobs.get(service.store, job_id)["state"] == "done", jobs.get(service.store, job_id)["error"]
+    notes = service.segment_draft_notes("corner_shops")
+    assert set(notes["dropped_kinds"]) == {"ATM_WITHDRAWAL", "CASH_WITHDRAWAL", "P2P_OUT", "WIRE_OUT"}
+    lines = service.segment_planned_fit("corner_shops")
+    assert lines[0] == warnings[0]
+    assert any(line.startswith("Funnel account won't fit Corner shops: no setting for business customers makes")
+               for line in lines)
+    assert all("rf_" not in line for line in lines)
+    audit = service.store.all("SELECT * FROM audit WHERE event = 'segment_saved'")
+    assert "dropped_kinds" in audit[-1]["record"]
+
+
+def test_an_answers_redraft_records_what_changed(tmp_path):
+    question = {"setting": "cash_share_of_receipts", "text": "How much of their takings is cash?"}
+    author = FakeAuthor([
+        {"template.json": SHOPS},
+        {"questions.json": {"questions": [question]}},
+        {"template.json": _with(cash_share_of_receipts={"low": 0.3, "high": 0.4})},
+    ])
+    service, session = _service(tmp_path, author)
+    service.draft_segment(session, "Corner shops", "Small local shops", [])
+    jobs.run_pending(service)
+    service.ask_more(session, "corner_shops")
+    jobs.run_pending(service)
+    service.answer_questions(session, "corner_shops", {"cash_share_of_receipts": "About a third."})
+    jobs.run_pending(service)
+    assert service.segment_draft_notes("corner_shops", 2)["changed"] == ["Share of receipts paid in cash"]

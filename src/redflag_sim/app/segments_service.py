@@ -482,10 +482,7 @@ class SegmentsMixin:
     def _missing_kinds(self, card: Card, template: SegmentTemplate, institution: Profile) -> tuple[str, ...]:
         """Kinds ``template`` would need for ``card`` to fit, among those its settings can make at this
         institution; empty when it fits or can't be widened to fit."""
-        makeable = set()
-        for setting in SETTINGS.values():
-            if template.customer_type in setting.customer_types:
-                makeable |= {k for k in setting.kinds if k == fit.FOREIGN or k in institution.offered}
+        makeable = fit.makeable_kinds(template.customer_type, institution)
         missing: set[str] = set()
         for kinds in fit.condition_kinds(card):
             if not kinds or kinds & template.kinds():
@@ -531,6 +528,7 @@ class SegmentsMixin:
             "about_revision": int(self.institution_about().get("revision", 0)),
         }
         job_id = jobs.submit(self.store, "segment_draft", payload=payload)
+        self._remember_planned_cards(job_id, [flag_id])
         self._audit(f"segment:{segment_id}", "segment_widening_requested", template.version,
                     {"flag_id": flag_id, "added_kinds": list(missing), "job": job_id, "by": getpass.getuser()})
         return job_id
@@ -593,21 +591,77 @@ class SegmentsMixin:
         if len(description) > MAX_SEGMENT_DESCRIPTION:
             raise AppError(f"Describe the segment in a sentence or two (at most {MAX_SEGMENT_DESCRIPTION} "
                            "characters).")
+        from redflag_sim.stage_b.ground_truth import plain_name
+
         planned = list(dict.fromkeys(planned_card_ids or ()))
+        institution = active_profile(self.paths)
+        anywhere = fit.makeable_kinds("individual", institution) | fit.makeable_kinds("business", institution)
         kinds: set[str] = set()
+        warnings: list[str] = []
         for card_id in planned:
             self._row(card_id)  # any card in the app, approved or not
-            kinds |= fit.activity_kinds(self.card(card_id))
+            needed = fit.activity_kinds(self.card(card_id))
+            kinds |= needed
+            if needed - anywhere:
+                warnings.append(f"{plain_name(card_id)} needs {_kind_words(sorted(needed - anywhere), 'and')}, "
+                                "which no segment setting can make at this institution.")
         segment_id = self._new_segment_id(name)
         payload = {  # activity kinds only: the author never sees the cards (R86)
-            "segment_id": segment_id, "name": name, "description": description,
-            "planned_kinds": sorted(kinds), "about_revision": int(self.institution_about().get("revision", 0)),
+            "segment_id": segment_id, "name": name, "description": description, "planned_kinds": sorted(kinds),
+            "warnings": warnings, "about_revision": int(self.institution_about().get("revision", 0)),
         }
         job_id = jobs.submit(self.store, "segment_draft", payload=payload)
+        self._remember_planned_cards(job_id, planned)
         self._audit(f"segment:{segment_id}", "segment_draft_requested", 0, {
-            "name": name, "planned_card_ids": planned, "planned_kinds": sorted(kinds), "job": job_id,
-            "by": getpass.getuser()})
+            "name": name, "planned_card_ids": planned, "planned_kinds": sorted(kinds), "warnings": warnings,
+            "job": job_id, "by": getpass.getuser()})
         return job_id
+
+    def _remember_planned_cards(self, job_id: int, card_ids: Sequence[str]) -> None:
+        """The planned cards of a draft job, kept outside its payload (only code reads them, for the fit
+        check after drafting; the author gets activity kinds only, R86)."""
+        planned = dict(self.store.setting("segment_planned_cards") or {})
+        planned[str(job_id)] = list(card_ids)
+        self.store.set_setting("segment_planned_cards", planned)
+
+    def _planned_fit_lines(self, template: SegmentTemplate, card_ids: Sequence[str],
+                           institution: Profile) -> list[str]:
+        """Plain lines for each planned red flag the drafted template doesn't fit, with the reason."""
+        from redflag_sim.stage_b.ground_truth import plain_name
+
+        makeable = fit.makeable_kinds(template.customer_type, institution)
+        lines: list[str] = []
+        for card_id in card_ids:
+            if not (self.paths.card_dir(card_id) / "card.yaml").is_file():
+                continue  # deleted meanwhile: nothing to check
+            card = self.card(card_id)
+            for kinds in fit.condition_kinds(card):
+                if not kinds or kinds & template.kinds():
+                    continue
+                offered = {k for k in kinds if k == fit.FOREIGN or k in institution.offered}
+                if not offered:
+                    reason = f"{_kind_words(sorted(kinds), 'or')} aren't offered here"
+                elif not kinds & makeable:
+                    reason = (f"no setting for {template.customer_type} customers makes "
+                              f"{_kind_words(sorted(offered), 'or')}")
+                else:
+                    reason = f"its customers have no {_kind_words(sorted(kinds), 'or')} in their normal activity"
+                line = f"{plain_name(card_id)} won't fit {template.name}: {reason}."
+                if line not in lines:
+                    lines.append(line)
+        return lines
+
+    def segment_draft_notes(self, segment_id: str, version: int | None = None) -> dict[str, Any]:
+        """What code noticed about a drafted version: ``dropped_kinds``, ``changed`` / ``forced`` (setting
+        labels), ``planned_fit`` (plain lines) and ``planned_card_ids``; empty for a version not drafted
+        by the author."""
+        if version is None:
+            version = self.segment(segment_id).version
+        return ((self.store.setting("segment_draft_notes") or {}).get(segment_id) or {}).get(str(version), {})
+
+    def segment_planned_fit(self, segment_id: str, version: int | None = None) -> list[str]:
+        """Plain lines for the review page: planned red flags this version won't fit, and why (R89, R92)."""
+        return list(self.segment_draft_notes(segment_id, version).get("planned_fit", []))
 
     def run_segment_draft_job(self, job: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
         """The worker's side: draft (or redraft from ``base_version``) with the segment author and save the
@@ -615,10 +669,12 @@ class SegmentsMixin:
         from redflag_sim.segments.author import (
             NotExpressible,
             SegmentAuthorError,
-            draft_template,
+            draft,
         )
 
         payload = job["payload"]
+        institution = active_profile(self.paths)
+        planned_cards = (self.store.setting("segment_planned_cards") or {}).get(str(job["id"]), [])
         base = None
         if payload.get("base_version") is not None:
             base = self.segment(payload["segment_id"], int(payload["base_version"]))
@@ -628,20 +684,36 @@ class SegmentsMixin:
         answers = {str(k): str(v) for k, v in (payload.get("answers") or {}).items()}
         author = self._author()
         jobs.progress(self.store, job["id"], f"Drafting {name}")
+        added = payload.get("added_kinds")
         try:
-            template = draft_template(
-                name, description, self.institution_about(), active_profile(self.paths),
+            result = draft(
+                name, description, self.institution_about(), institution,
                 frozenset(payload.get("planned_kinds") or ()), author,
                 self.paths.runs / f"segment_draft_{job['id']}", answers=answers, base=base,
-                segment_id=payload["segment_id"])
+                segment_id=payload["segment_id"], added_kinds=frozenset(added) if added is not None else None)
         except NotExpressible as exc:
             raise AppError(f"{name} can't be described with the settings yet (coming later): {exc}.") from None
         except SegmentAuthorError as exc:
             raise AppError(f"The AI could not draft a valid segment: {exc}.") from None
-        self._store_draft(template, {
-            "job": job["id"], "drafted_by": getattr(author, "label", ""), "planned_kinds": sorted(template.planned_kinds),
+        template = result.template
+        notes = {
+            "planned_card_ids": list(planned_cards),
+            "dropped_kinds": sorted(result.dropped_kinds),
+            "changed": [SETTINGS[k].label for k in result.changed],
+            "forced": [SETTINGS[k].label for k in result.forced],
+            "planned_fit": [*payload.get("warnings", []),
+                            *self._planned_fit_lines(template, planned_cards, institution)],
+        }
+        version = self._store_draft(template, {
+            "job": job["id"], "drafted_by": getattr(author, "label", ""),
+            "planned_kinds": sorted(template.planned_kinds),
             "from_version": base.version if base is not None else None, "answers": answers,
+            **{k: v for k, v in notes.items() if k != "planned_card_ids"},
+            "changed_keys": list(result.changed), "forced_keys": list(result.forced),
         })
+        stored = dict(self.store.setting("segment_draft_notes") or {})
+        stored.setdefault(template.segment_id, {})[str(version)] = notes
+        self.store.set_setting("segment_draft_notes", stored)
         return self._usage(author), getattr(author, "label", "")
 
     def ask_more(self, session: Session | None, segment_id: str) -> int:
@@ -700,6 +772,7 @@ class SegmentsMixin:
             "about_revision": int(self.institution_about().get("revision", 0)),
         }
         job_id = jobs.submit(self.store, "segment_draft", payload=payload)
+        self._remember_planned_cards(job_id, self.segment_draft_notes(segment_id).get("planned_card_ids", []))
         self._audit(f"segment:{segment_id}", "segment_questions_answered", template.version,
                     {"answers": kept, "job": job_id, "by": getpass.getuser()})
         return job_id

@@ -13,14 +13,19 @@ sets a non-US ``counterparty_country``.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 from redflag_sim.cards import Card
 from redflag_sim.cards.scope import CODE_WORDS
 from redflag_sim.institution_cards import _condition_codes
 from redflag_sim.segments.template import SegmentTemplate
+from redflag_sim.segments.vocabulary import SETTINGS
 from redflag_sim.world.codes import CODES
 
-__all__ = ["FOREIGN", "KIND_WORDS", "activity_kinds", "condition_kinds", "fits", "kind_words", "supported"]
+if TYPE_CHECKING:
+    from redflag_sim.world.institution import Profile
+
+__all__ = ["FOREIGN", "KIND_WORDS", "activity_kinds", "condition_kinds", "fits", "kind_words", "makeable_kinds", "supported"]
 
 FOREIGN = "FOREIGN"
 KIND_WORDS = {**CODE_WORDS, FOREIGN: "payments to or from other countries"}
@@ -54,6 +59,16 @@ def activity_kinds(card: Card) -> frozenset[str]:
     out: set[str] = set()
     for kinds in condition_kinds(card):
         out |= kinds
+    return frozenset(out)
+
+
+def makeable_kinds(customer_type: str, institution: Profile) -> frozenset[str]:
+    """Kinds some setting of this customer type can generate at this institution (``FOREIGN`` always
+    counts; a code only when the institution offers it). The one rule for what drafting can add."""
+    out: set[str] = set()
+    for setting in SETTINGS.values():
+        if customer_type in setting.customer_types:
+            out |= {k for k in setting.kinds if k == FOREIGN or k in institution.offered}
     return frozenset(out)
 
 
