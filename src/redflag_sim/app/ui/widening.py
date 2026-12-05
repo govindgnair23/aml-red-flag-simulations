@@ -10,6 +10,7 @@ from collections.abc import Sequence
 
 import streamlit as st
 
+from redflag_sim.app import jobs
 from redflag_sim.app.service import AppError, Session
 from redflag_sim.app.ui.common import service
 from redflag_sim.stage_b.ground_truth import plain_name
@@ -47,6 +48,30 @@ def _drop(offer: dict) -> None:
     st.session_state[_OFFERS] = [o for o in st.session_state.get(_OFFERS, []) if o != offer]
 
 
+def _show_drafting() -> None:
+    """Each widening draft this session asked for: being drafted (or drafted), with a link to review it.
+    A draft job that failed is shown once with its plain error and then forgotten."""
+    drafting: dict[str, int] = st.session_state.get(_DRAFTING, {})
+    for segment_id, job_id in list(drafting.items()):
+        name = _name(segment_id)
+        job = jobs.get(service().store, job_id)
+        if job is None or job["state"] == "failed":
+            drafting.pop(segment_id)
+            error = (job or {}).get("error") or "the job is gone."
+            for prefix in ("AppError: ", "NotAllowed: "):  # the app's own errors are already plain words
+                error = error.removeprefix(prefix)
+            st.error(f"The new version of {name} couldn't be drafted: {error} Answer the question again to "
+                     "try once more, or leave the red flag out of this segment.")
+            continue
+        if job["state"] in jobs.ACTIVE:
+            st.info(f"A new version of {name} is being drafted with the activity added. Review and approve it, "
+                    "then start the run again.")
+        else:
+            st.info(f"A new version of {name} was drafted with the activity added. Review and approve it, then "
+                    "start the run again.")
+        st.page_link("pages/segments.py", label=f"Review and approve the new version of {name}", icon="👥")
+
+
 def show(session: Session, flag_ids: Sequence[str], segment_ids: Sequence[str]) -> None:
     """Each open offer for the red flags and segments chosen now, with Yes and No; then the answers so far."""
     offers = [o for o in st.session_state.get(_OFFERS, [])
@@ -61,13 +86,12 @@ def show(session: Session, flag_ids: Sequence[str], segment_ids: Sequence[str]) 
             cols = st.columns(2)
             if cols[0].button("Yes, add it", key=f"widen_yes_{i}"):
                 try:
-                    service().widen_segment(session, offer["segment_id"], offer["flag_id"])
+                    job_id = service().widen_segment(session, offer["segment_id"], offer["flag_id"])
                 except AppError as exc:
                     st.error(str(exc))
                 else:
-                    st.session_state.setdefault(_DRAFTING, [])
-                    if offer["segment_id"] not in st.session_state[_DRAFTING]:
-                        st.session_state[_DRAFTING].append(offer["segment_id"])
+                    drafting = st.session_state.setdefault(_DRAFTING, {})
+                    drafting[offer["segment_id"]] = job_id
                     st.session_state["segment_id"] = offer["segment_id"]
                     _drop(offer)
                     st.rerun()
@@ -78,11 +102,7 @@ def show(session: Session, flag_ids: Sequence[str], segment_ids: Sequence[str]) 
                     kept.append(offer["segment_id"])
                 _drop(offer)
                 st.rerun()
-    for segment_id in st.session_state.get(_DRAFTING, []):
-        name = _name(segment_id)
-        st.info(f"A new version of {name} is being drafted with the activity added. Review and approve it, then "
-                "start the run again.")
-        st.page_link("pages/segments.py", label=f"Review and approve the new version of {name}", icon="👥")
+    _show_drafting()
     answers = st.session_state.get(_LEFT_OUT, {})
     for flag_id, left in left_out(flag_ids, segment_ids).items():
         for segment_id in left:

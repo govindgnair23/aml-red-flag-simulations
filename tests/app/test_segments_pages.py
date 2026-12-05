@@ -285,6 +285,25 @@ def test_yes_to_a_widening_offer_drafts_a_new_version_and_links_to_it(ui):
     assert service.runs() == []
 
 
+def test_a_failed_widening_draft_is_cleared_and_its_error_shown(ui):
+    service, session = ui
+    at = _widening_setup(service, session)
+    _button(at, YES).click().run()
+    [job] = service.store.all("SELECT * FROM jobs WHERE kind = 'segment_draft'")
+    service.store.run("UPDATE jobs SET state = 'failed', error = ? WHERE id = ?",
+                      "AppError: Retail salaried can't be described with the settings yet (coming later): "
+                      "wires abroad.",
+                      job["id"])
+    at.run()
+    assert not at.exception, at.exception
+    text = _text(at)
+    assert "can't be described with the settings yet" in text and "AppError" not in text
+    assert "is being drafted" not in text
+    assert not any("review and approve" in label.lower() for label in _labels(at))
+    at.run()
+    assert "can't be described with the settings yet" not in _text(at)  # shown once, then cleared
+
+
 # ------------------------------------------------------------------ the institution's kind (R83)
 def test_institution_kind_and_lines_are_saved(ui):
     service, _ = ui
