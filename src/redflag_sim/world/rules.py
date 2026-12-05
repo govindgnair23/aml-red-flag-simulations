@@ -142,6 +142,8 @@ class Salary:
 
     def propose(self, ctx: RuleContext) -> list[Transaction]:
         amount = ctx.stable_draw("amount", self.amount)
+        if amount <= 0:  # a profile with no payroll income keeps the rule (and its name) but posts nothing
+            return []
         employer = ctx.stable_fake("employer").company()
         postings = []
         for i, pay_day in enumerate(self.pay_days):
@@ -166,6 +168,8 @@ class Rent:
 
     def propose(self, ctx: RuleContext) -> list[Transaction]:
         amount = ctx.stable_draw("amount", self.amount)
+        if amount <= 0:  # a profile with no rent or housing payment keeps the rule (and its name)
+            return []
         landlord = ctx.stable_fake("landlord").company()
         # Days 3–5: after the first payroll, which rolls forward to the 3rd at the latest.
         day = ctx.pick("day", ctx.days()[2:5])

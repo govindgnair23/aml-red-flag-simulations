@@ -65,8 +65,7 @@ def _business(p: TrueProfile) -> tuple[Rule, ...]:
         SupplierPayments(foreign, spend * foreign_share, "WIRE_OUT", tuple(f["foreign_countries"]),
                          first=suppliers - foreign, name="supplier_wires"),
     ]
-    if float(f["rent"]) > 0:
-        rules.append(Rent(amount=Fixed(float(f["rent"]))))
+    rules.append(Rent(amount=Fixed(float(f["rent"]))))  # posts nothing at zero; the name stays replaceable
     return tuple(rules)
 
 
@@ -76,12 +75,10 @@ def _individual(p: TrueProfile) -> tuple[Rule, ...]:
     cards, card_spend = int(f["card_purchases_per_month"]), float(f["monthly_card_spend"])
     atm = int(f["atm_withdrawals_per_month"])
     average = card_spend / cards if cards else 1.0
-    rules: list[Rule] = []
-    if income * (1 - cash_share) > 0:
-        rules.append(Salary(amount=Fixed(round(income * (1 - cash_share) / 2, 2))))
-    if float(f["housing_payment"]) > 0:
-        rules.append(Rent(amount=Fixed(float(f["housing_payment"]))))
-    rules += [
+    # Every rule is present whatever the facts (a zero posts nothing), so each name stays replaceable.
+    rules: list[Rule] = [
+        Salary(amount=Fixed(round(income * (1 - cash_share) / 2, 2))),
+        Rent(amount=Fixed(float(f["housing_payment"]))),
         CardSpend(count=_around(cards), amount=LogNormal(median=max(average, 1.0) / math.exp(CARD_SIGMA**2 / 2),
                                                           sigma=CARD_SIGMA)),
         Receipts("cash_deposits", "CASH_DEPOSIT", income * cash_share, typical=600),

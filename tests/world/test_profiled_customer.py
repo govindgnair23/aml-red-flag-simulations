@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -11,13 +12,14 @@ import pytest
 
 from redflag_sim.cards import load_card
 from redflag_sim.segments import activity
-from redflag_sim.segments.template import SegmentTemplate
+from redflag_sim.segments.template import Range, SegmentTemplate, validate_template
 from redflag_sim.segments.truth import draw_true_profile
 from redflag_sim.stage_a.examples import run_example
 from redflag_sim.stage_a.tools import background_world, background_worlds
-from redflag_sim.world import Uniform, World, WorldInvariantError
+from redflag_sim.world import Fixed, Uniform, World, WorldInvariantError
 from redflag_sim.world.export import export
-from redflag_sim.world.rules import CashDeposits
+from redflag_sim.world.institution import Profile
+from redflag_sim.world.rules import CashDeposits, Payments
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURES = REPO / "tests" / "fixtures" / "segments"
@@ -105,6 +107,41 @@ def test_profile_rules_keep_replaceable_names(t: SegmentTemplate) -> None:
     ledger = world.build()
     window = [x for x in ledger if x.code == "CASH_DEPOSIT" and date(2025, 3, 10) <= x.ts.date() <= date(2025, 3, 14)]
     assert len(window) == 3 and all(x.evidence == "planted" for x in window)
+
+
+#: The replaceable names the brief lists, per customer type: present whatever the facts are.
+BRIEF_NAMES = {
+    "business": ("card_settlements", "supplier_payments", "staff_payroll", "rent", "cash_deposits"),
+    "individual": ("salary", "rent", "card_spend", "cash_deposits", "atm_withdrawals"),
+}
+ZEROED = {
+    "business": {"rent": Range(0, 0), "employees": Range(0, 0), "regular_suppliers": Range(0, 0),
+                 "foreign_supplier_share": Range(0, 0), "cash_share_of_receipts": Range(0, 0),
+                 "check_share_of_receipts": Range(0, 0), "card_share_of_receipts": Range(1, 1)},
+    "individual": {"housing_payment": Range(0, 0), "cash_income_share": Range(1, 1),
+                   "card_purchases_per_month": Range(0, 0), "atm_withdrawals_per_month": Range(0, 0),
+                   "check_deposits_per_month": Range(0, 0), "foreign_wires_per_year": Range(0, 0)},
+}
+
+
+@pytest.mark.parametrize("t", [RESTAURANT, SALARIED], ids=lambda t: t.segment_id)
+def test_every_replaceable_name_survives_zero_valued_facts(t: SegmentTemplate) -> None:
+    zeroed = replace(t, settings={**t.settings, **ZEROED[t.customer_type]})
+    assert validate_template(zeroed, Profile.default()) == []
+    world = World(seed=12)
+    profile = draw_true_profile(world, zeroed, "slot/0")
+    names = [r.name for r in activity.rules_for(profile)]
+    assert set(BRIEF_NAMES[t.customer_type]) <= set(names) and len(names) == len(set(names))
+    customer = world.add_profiled_customer(profile, history_start=START, end=END)
+    for i, name in enumerate(BRIEF_NAMES[t.customer_type]):
+        day = date(2025, 2 + i, 10)
+        world.intervene(customer, window=(day, day), replace=name, name=f"planted_{i}", evidence="planted",
+                        rule=Payments(name=f"planted_{i}", code="ACH_CREDIT", count=1, amount=Fixed(500)))
+    ledger = world.build()
+    assert sum(1 for x in ledger if x.evidence == "planted") == len(BRIEF_NAMES[t.customer_type])
+    zero_codes = {"business": {"BILL_PAY", "ACH_DEBIT", "CASH_DEPOSIT"},
+                  "individual": {"PAYROLL", "BILL_PAY", "CARD_PURCHASE", "ATM_WITHDRAWAL"}}[t.customer_type]
+    assert not {x.code for x in ledger if x.evidence is None} & zero_codes
 
 
 # ------------------------------------------------------------------ nothing else moves
