@@ -145,47 +145,122 @@ def test_every_replaceable_name_survives_zero_valued_facts(t: SegmentTemplate) -
 
 
 # ------------------------------------------------------------------ nothing else moves
-#: Hashes of customers/accounts/transactions CSVs built before profiled customers existed.
+#: SHA-256 of customers, accounts, transactions and branches CSVs for every committed example (positive and
+#: near misses) and every fixed background world, as the code before this branch (ffb5869) builds them.
 GOLDEN = {
-    "rf_cash_structuring": ("5f1ee0288ea0ec4e9d8b75303b472641a9c7631b4b0574a32aa20931fbad86ae",
-                            "864b0897c882abb70e39133c9bacca183aa6d5db8221030271599b8ffc78089a",
-                            "ee99c0cc5ad5591a04d79f8a4d67fbc41bab3d2625e10d9bd85bde41c8d38dc0"),
-    "rf_funnel_account": ("82350e8b813fd977ae806790b68fc0a4fa9f6e730ef05cbb3253184f9f9036d4",
-                          "5811af43108db070ba11ac687cfb34eb8fea5634eeb4aac6313fc1cdd1dfb7a4",
-                          "5ffe1d173ad620c04e207fb6d3a2de57017f23a53ac6fe7c589438c0c872d39d"),
-    "seed_20260930": ("a748c21be47fea9d6ee78689d2af7503a888d713a1b4058775d50bc0ca68d609",
-                      "4a6f28304c9943bf8f30879c4a5aa05cae21dda4d1384838e7caa889c796e06a",
-                      "f198fcc61e1063b927a01170f6b2dcdbd4068195e4441432a0421ac8ba1717d8"),
-    "seed_20261001": ("f79a5b8e4a8f09ec19b7008a0fc277bbaa6b002b359c1387f166480d15cd6b33",
-                      "d321cdfdf8eb1e8c4f798888d4ec1912a4cbb2ed1388a757d689a04dbf406b67",
-                      "584909cc63474fb25d94e3c643e5a9c5e4841eddd784bd52114f2eb2ede17013"),
-    "seed_20261002": ("83dae8f563b6644f2a8fa5d63f0132fa0fa275a42c6f4fb3b4b3f9f724d9990f",
-                      "351b23925d49b6b105471404a6efa3b8a7c8806d827b986e6945e0b333b20a98",
-                      "bc44341e78b7285408d5d9aa5340118b2fb0d7c05f72c564aab387c678fe1f67"),
-    "seed_20261003": ("8525a956c631ca86fd7a6b843df1b554b159669e1624c7430f14b8a134dbf467",
-                      "dad4848fe09f9b78a0dd5fddc07fcfc5e707f4b17508557413af3374a3eb8589",
-                      "b0b34c51b90efc6f798cbbfde0a658dedb26e00a88cdfbed1a1b1dd7f2b4e0d6"),
-    "seed_20261004": ("3401fb36cff4ad478ac5d449758a41ab228b369c50d242c973f74970d8589ba5",
-                      "b16e3c27f4b898963b661277135b30c262ce1b33197375bf75649ded5d56aa9d",
-                      "5169e97fffcd05cf347e2e00cc6bf919a3d945ff71c5c1deaf1bfbc566316316"),
-    "smoke": ("32f401d686ac74b1a54749c8fa5d5be60b0a7314a03af6836dfc284055550a34",
-              "f26513dfae5431d47d830d087faac46b695c76953192fa15189b031bc6d38975",
-              "75ef01098783c7c8adffe55dc3d196c8f99d09231ba4f85e7968f021326e8acd"),
+    "rf_cash_structuring/near_miss_c1": (
+        "5f1ee0288ea0ec4e9d8b75303b472641a9c7631b4b0574a32aa20931fbad86ae",
+        "864b0897c882abb70e39133c9bacca183aa6d5db8221030271599b8ffc78089a",
+        "f10f3475969e14533cffdb887b90a1fe768329974ffcfb2ad91ac2de44fce791",
+        "28dbcd80b960d6fe9384d70d6eb710ebc3525e929a1806f07e88283e181872db",
+    ),
+    "rf_cash_structuring/near_miss_c2": (
+        "5f1ee0288ea0ec4e9d8b75303b472641a9c7631b4b0574a32aa20931fbad86ae",
+        "864b0897c882abb70e39133c9bacca183aa6d5db8221030271599b8ffc78089a",
+        "9c94bfca93184b43497937bc7e9114b33a33ed8cf5f66cf5dbb1218c3da8fb00",
+        "28dbcd80b960d6fe9384d70d6eb710ebc3525e929a1806f07e88283e181872db",
+    ),
+    "rf_cash_structuring/near_miss_c3": (
+        "5f1ee0288ea0ec4e9d8b75303b472641a9c7631b4b0574a32aa20931fbad86ae",
+        "864b0897c882abb70e39133c9bacca183aa6d5db8221030271599b8ffc78089a",
+        "b1c6d264bbb02dd98ca54ee848ffbd085bfcb9eab48902a6de469dff18163f37",
+        "28dbcd80b960d6fe9384d70d6eb710ebc3525e929a1806f07e88283e181872db",
+    ),
+    "rf_cash_structuring/near_miss_c4": (
+        "5f1ee0288ea0ec4e9d8b75303b472641a9c7631b4b0574a32aa20931fbad86ae",
+        "864b0897c882abb70e39133c9bacca183aa6d5db8221030271599b8ffc78089a",
+        "8473eb9fe66ddcae9871bce99f9adafce7b9f14c9f912c40d4bb4a7158b9311d",
+        "28dbcd80b960d6fe9384d70d6eb710ebc3525e929a1806f07e88283e181872db",
+    ),
+    "rf_cash_structuring/positive": (
+        "5f1ee0288ea0ec4e9d8b75303b472641a9c7631b4b0574a32aa20931fbad86ae",
+        "864b0897c882abb70e39133c9bacca183aa6d5db8221030271599b8ffc78089a",
+        "ee99c0cc5ad5591a04d79f8a4d67fbc41bab3d2625e10d9bd85bde41c8d38dc0",
+        "28dbcd80b960d6fe9384d70d6eb710ebc3525e929a1806f07e88283e181872db",
+    ),
+    "rf_funnel_account/near_miss_c1": (
+        "82350e8b813fd977ae806790b68fc0a4fa9f6e730ef05cbb3253184f9f9036d4",
+        "5811af43108db070ba11ac687cfb34eb8fea5634eeb4aac6313fc1cdd1dfb7a4",
+        "dc2b773b5423152924331c37e0867a2350d45b54d10a7a3b5277e2e59dde39a9",
+        "402b9ccc36f3a23bbd0b786b463585e5cf5bf0e8d5e63f7b480ca8183c50c726",
+    ),
+    "rf_funnel_account/near_miss_c2": (
+        "82350e8b813fd977ae806790b68fc0a4fa9f6e730ef05cbb3253184f9f9036d4",
+        "5811af43108db070ba11ac687cfb34eb8fea5634eeb4aac6313fc1cdd1dfb7a4",
+        "ded8acc0b84ba60575025168c80d99142640554e05abb934da3743474a4403fc",
+        "402b9ccc36f3a23bbd0b786b463585e5cf5bf0e8d5e63f7b480ca8183c50c726",
+    ),
+    "rf_funnel_account/near_miss_c3": (
+        "82350e8b813fd977ae806790b68fc0a4fa9f6e730ef05cbb3253184f9f9036d4",
+        "5811af43108db070ba11ac687cfb34eb8fea5634eeb4aac6313fc1cdd1dfb7a4",
+        "0fefb1d4cd11358eb225fa34cfd47cc1f0454126180618d2e1d045ea3c4eb09f",
+        "402b9ccc36f3a23bbd0b786b463585e5cf5bf0e8d5e63f7b480ca8183c50c726",
+    ),
+    "rf_funnel_account/near_miss_c4": (
+        "82350e8b813fd977ae806790b68fc0a4fa9f6e730ef05cbb3253184f9f9036d4",
+        "5811af43108db070ba11ac687cfb34eb8fea5634eeb4aac6313fc1cdd1dfb7a4",
+        "b23bb1af8e185f68f926bd95fbef0ad68419fa771f508135e0d4517415b2167b",
+        "402b9ccc36f3a23bbd0b786b463585e5cf5bf0e8d5e63f7b480ca8183c50c726",
+    ),
+    "rf_funnel_account/positive": (
+        "82350e8b813fd977ae806790b68fc0a4fa9f6e730ef05cbb3253184f9f9036d4",
+        "5811af43108db070ba11ac687cfb34eb8fea5634eeb4aac6313fc1cdd1dfb7a4",
+        "5ffe1d173ad620c04e207fb6d3a2de57017f23a53ac6fe7c589438c0c872d39d",
+        "402b9ccc36f3a23bbd0b786b463585e5cf5bf0e8d5e63f7b480ca8183c50c726",
+    ),
+    "seed_20260930": (
+        "a748c21be47fea9d6ee78689d2af7503a888d713a1b4058775d50bc0ca68d609",
+        "4a6f28304c9943bf8f30879c4a5aa05cae21dda4d1384838e7caa889c796e06a",
+        "f198fcc61e1063b927a01170f6b2dcdbd4068195e4441432a0421ac8ba1717d8",
+        "f79cad00a8e49e0ed1ace161795ebc3cec1162a5d2963c5826fb4ac789ca199d",
+    ),
+    "seed_20261001": (
+        "f79a5b8e4a8f09ec19b7008a0fc277bbaa6b002b359c1387f166480d15cd6b33",
+        "d321cdfdf8eb1e8c4f798888d4ec1912a4cbb2ed1388a757d689a04dbf406b67",
+        "584909cc63474fb25d94e3c643e5a9c5e4841eddd784bd52114f2eb2ede17013",
+        "2ad15e8c2c822f3515ca7a5383ad69283dbe28dcee2841f06dfcda2e642c737a",
+    ),
+    "seed_20261002": (
+        "83dae8f563b6644f2a8fa5d63f0132fa0fa275a42c6f4fb3b4b3f9f724d9990f",
+        "351b23925d49b6b105471404a6efa3b8a7c8806d827b986e6945e0b333b20a98",
+        "bc44341e78b7285408d5d9aa5340118b2fb0d7c05f72c564aab387c678fe1f67",
+        "f9b3d59a3e9c3dda8f34a51e79b6f99b4a957da310be050d9981b45e206854c4",
+    ),
+    "seed_20261003": (
+        "8525a956c631ca86fd7a6b843df1b554b159669e1624c7430f14b8a134dbf467",
+        "dad4848fe09f9b78a0dd5fddc07fcfc5e707f4b17508557413af3374a3eb8589",
+        "b0b34c51b90efc6f798cbbfde0a658dedb26e00a88cdfbed1a1b1dd7f2b4e0d6",
+        "fa40fe58542a789daf07757709af8a2190551d5557f5461a66a87cdb8955b138",
+    ),
+    "seed_20261004": (
+        "3401fb36cff4ad478ac5d449758a41ab228b369c50d242c973f74970d8589ba5",
+        "b16e3c27f4b898963b661277135b30c262ce1b33197375bf75649ded5d56aa9d",
+        "5169e97fffcd05cf347e2e00cc6bf919a3d945ff71c5c1deaf1bfbc566316316",
+        "a4a90171167a2b189d3ad256ae617c52ca82408e0b418a2d944b3bf8fe0b6aa4",
+    ),
+    "smoke": (
+        "32f401d686ac74b1a54749c8fa5d5be60b0a7314a03af6836dfc284055550a34",
+        "f26513dfae5431d47d830d087faac46b695c76953192fa15189b031bc6d38975",
+        "75ef01098783c7c8adffe55dc3d196c8f99d09231ba4f85e7968f021326e8acd",
+        "f79cad00a8e49e0ed1ace161795ebc3cec1162a5d2963c5826fb4ac789ca199d",
+    ),
 }
 
 
 def _hashes(observable: Path) -> tuple[str, ...]:
     return tuple(hashlib.sha256((observable / f"{t}.csv").read_bytes()).hexdigest()
-                 for t in ("customers", "accounts", "transactions"))
+                 for t in ("customers", "accounts", "transactions", "branches"))
 
 
 def test_existing_defaults_are_untouched(tmp_path: Path) -> None:
+    """Committed examples run only in the sandbox (run_example); background worlds in-process."""
     built = {}
-    for card in ("rf_cash_structuring", "rf_funnel_account"):
-        run = run_example(REPO / "cards" / card / "examples" / "positive.py", tmp_path / card)
-        assert run.ok, run.error
-        built[card] = _hashes(run.observable_dir)
-        assert not (run.world_dir / "answer" / "true_profiles.json").exists()
+    for card_dir in sorted(p for p in (REPO / "cards").iterdir() if (p / "examples").is_dir()):
+        for script in sorted((card_dir / "examples").glob("*.py")):
+            run = run_example(script, tmp_path / card_dir.name / script.stem)
+            assert run.ok, (script.name, run.error)
+            built[f"{card_dir.name}/{script.stem}"] = _hashes(run.observable_dir)
+            assert not (run.world_dir / "answer" / "true_profiles.json").exists()
     for observable in background_worlds(tmp_path / "background"):
         built[observable.parent.name] = _hashes(observable)
     built["smoke"] = _hashes(background_world(tmp_path / "smoke"))
