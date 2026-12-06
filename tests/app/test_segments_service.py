@@ -522,6 +522,8 @@ def _stopping_run_stage_b(monkeypatch, seen):
 
     def fake(spec, approved, author, run_dir, **kwargs):
         seen.append(([(t.segment_id, t.version) for t in kwargs.get("segments", ())], kwargs.get("left_out")))
+        run_dir.mkdir(parents=True, exist_ok=True)  # the real pipeline pins the spec before any model call
+        (run_dir / "spec.json").write_text(json.dumps(spec.to_dict()))
         raise BackendError("the model provider is not reachable")
 
     monkeypatch.setattr(pipeline, "run_stage_b", fake)
@@ -799,3 +801,60 @@ def test_a_run_pins_its_segments_and_the_bundle_names_them(tmp_path, fake_checks
     report = service.run_report(run_id)
     assert "Retail salaried (retail_salaried), version 1" in report
     assert "Small business (small_business), version 1" in report
+
+
+# ------------------------------------------------------------------ the gate binds the queued run (Codex I1)
+def test_a_card_approved_while_the_run_is_queued_stops_it_before_it_starts(svc, fake_checks, monkeypatch):
+    service, session = svc
+    _ready(service, session, RETAIL)
+    seen = []
+    _stopping_run_stage_b(monkeypatch, seen)
+    run_id = _start(service, session)
+    # Approved while the run waits: its detector never passed the check with this run's segments.
+    fake_checks.clashes = [Clash(FUNNEL, (RETAIL,), "fires_on_ordinary", "Ordinary customers trip it.")]
+    approve_directly(service, FUNNEL)
+    jobs.run_pending(service)
+    assert seen == []  # the pipeline never started
+    row = service.run(run_id)
+    assert row["status"] == "failed"
+    assert "changed after this run was queued" in row["message"] and "Start a new run" in row["message"]
+    assert row["summary"]["resumable"] is False
+    with pytest.raises(NotAllowed, match="can't fix"):
+        service.resume_run(session, run_id)
+
+
+def test_an_institution_changed_while_the_run_is_queued_stops_it_before_it_starts(svc, monkeypatch):
+    from redflag_sim.world.institution import save_profile
+
+    service, session = svc
+    _ready(service, session, RETAIL)
+    seen = []
+    _stopping_run_stage_b(monkeypatch, seen)
+    run_id = _start(service, session)
+    # The app refuses a save while a job waits; the file can still change under it.
+    with pytest.raises(NotAllowed, match="wait for it to finish"):
+        service.save_institution(session, _without("WIRE_IN").with_version(2))
+    save_profile(_without("WIRE_IN").with_version(2), service.paths.institution)
+    jobs.run_pending(service)
+    assert seen == []
+    row = service.run(run_id)
+    assert row["status"] == "failed" and "institution" in row["message"]
+
+
+def test_a_run_queued_under_an_unchanged_combination_starts(svc, monkeypatch):
+    service, session = svc
+    _ready(service, session, RETAIL)
+    seen = []
+    _stopping_run_stage_b(monkeypatch, seen)
+    run_id = _start(service, session)
+    gate = json.loads(service.store.one("SELECT gate FROM runs WHERE run_id = ?", run_id)["gate"])
+    key, _, _ = service._current_check()
+    assert gate["check_key"] == key
+    assert gate["institution"] == [service.institution().version, service.institution().sha256()]
+    jobs.run_pending(service)
+    assert seen == [([(RETAIL, 1)], {})]
+    # A resume rests on the run's own pins (R88), not on today's combination.
+    approve_directly(service, FUNNEL)
+    service.resume_run(session, run_id)
+    jobs.run_pending(service)
+    assert len(seen) == 2

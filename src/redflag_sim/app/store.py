@@ -108,7 +108,8 @@ CREATE TABLE IF NOT EXISTS runs (
     summary TEXT NOT NULL DEFAULT '{}',
     created TEXT NOT NULL,
     finished TEXT,
-    left_out TEXT
+    left_out TEXT,
+    gate TEXT
 );
 CREATE TABLE IF NOT EXISTS segments (
     segment_id TEXT NOT NULL,
@@ -187,7 +188,7 @@ class AppPaths:
 
 
 #: Columns added after the first release, as (table, column); added to older homes on open.
-ADDED_COLUMNS = (("cards", "tags"), ("intake_items", "tags"), ("runs", "left_out"))
+ADDED_COLUMNS = (("cards", "tags"), ("intake_items", "tags"), ("runs", "left_out"), ("runs", "gate"))
 
 
 class Store:

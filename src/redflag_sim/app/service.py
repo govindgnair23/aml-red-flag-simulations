@@ -871,14 +871,41 @@ class Service(SegmentsMixin):
         except SpecError as exc:
             raise AppError(str(exc)) from None
         run_dir = self.paths.runs / f"stage_b_{run_id}"
-        self.store.run("INSERT INTO runs(run_id, spec, run_dir, status, created, left_out) "
-                       "VALUES (?, ?, ?, 'queued', ?, ?)",
-                       run_id, json.dumps(spec.to_dict()), str(run_dir), now(), json.dumps(left))
+        self.store.run("INSERT INTO runs(run_id, spec, run_dir, status, created, left_out, gate) "
+                       "VALUES (?, ?, ?, 'queued', ?, ?, ?)",
+                       run_id, json.dumps(spec.to_dict()), str(run_dir), now(), json.dumps(left),
+                       json.dumps(self._run_gate(bool(refs))))
         job_id = jobs.submit(self.store, "stage_b",
                              payload={"run_id": run_id, "n_episodes": spec.n_episodes, "resume": False})
         self.store.run("UPDATE runs SET job_id = ? WHERE run_id = ?", job_id, run_id)
         self._audit(run_id, "run_started", 0, {"spec": spec.to_dict(), "left_out": left, "by": getpass.getuser()})
         return run_id
+
+    def _run_gate(self, segmented: bool) -> dict[str, Any]:
+        """What a queued run was let through under: the institution and, with segments, the settled
+        check key of every approved detector, template and the institution (R96)."""
+        institution = active_profile(self.paths)
+        key = self._current_check()[0] if segmented else None
+        return {"institution": [institution.version, institution.sha256()], "check_key": key}
+
+    def _gate_problem(self, row: dict[str, Any]) -> str | None:
+        """Why a run that never started can't start now: what it would use is not what passed its gate.
+
+        Runs whose pins exist (``spec.json``) already started under the gate; a resume rests on those
+        pins (R88). Runs recorded before the gate was stored have nothing to compare.
+        """
+        raw = row.get("gate")
+        if not raw or (Path(row["run_dir"]) / "spec.json").is_file():
+            return None
+        gate = json.loads(raw)
+        then = self._run_gate(gate.get("check_key") is not None)
+        if then["institution"] != gate["institution"]:
+            return ("The institution's settings changed after this run was queued, so it was never checked under "
+                    "them. Start a new run.")
+        if then["check_key"] != gate["check_key"]:
+            return ("The approved red flags or customer segments changed after this run was queued, so what it "
+                    "would use now never passed the segment check. Start a new run.")
+        return None
 
     def resume_run(self, session: Session, run_id: str) -> int:
         """Queue a new job for a failed or stopped run; finished episodes are kept. Returns the job id."""
@@ -915,6 +942,10 @@ class Service(SegmentsMixin):
         row = self.run(run_id)
         self.store.run("UPDATE runs SET status = 'running' WHERE run_id = ?", run_id)
         spec = RunSpec.from_dict(row["spec"])
+        problem = self._gate_problem(row)
+        if problem:
+            self._end_run(run_id, "failed", {"message": problem, "resumable": False})
+            raise AppError(problem)
         try:  # exactly the pinned versions, never the latest (R88)
             segments = self.pinned_segments(spec.segments)
         except AppError as exc:
