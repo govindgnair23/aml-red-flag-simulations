@@ -9,9 +9,13 @@ not allowed):
    runs them all, so an unselected card that fires on ordinary customers would fail a run).
    Any hit is a ``fires_on_ordinary`` clash.
 2. **Positive replay.** Each card's committed positive (``examples/positive.py`` next to its
-   detector) is rebuilt in the sandbox with ``inputs/normal_override.json``, a true profile
-   drawn from the template, so the planted customer carries that segment's ordinary activity
-   (``world.core.use_normal_override``). The card's detector then runs on it:
+   detector) is first built once without an override, to find its *evidence owner*: the
+   customer owning the accounts its evidence rows post to (``evidence_owner``). It is then
+   rebuilt in the sandbox with ``inputs/normal_override.json``: a true profile drawn from the
+   template and that customer's position, so the evidence owner (not merely the first customer
+   given a normal model) carries that segment's ordinary activity
+   (``world.core.use_normal_override``). A replay whose override did not reach that customer is
+   ``replay_failed``. The card's detector then runs on it:
    - a hit citing an ordinary row (not evidence) is ``cites_ordinary``
      (``stage_a.checks.overcitation_check``);
    - a positive that fails to build is ``replay_failed``, a detector that errors is
@@ -52,7 +56,7 @@ from redflag_sim.world import World
 from redflag_sim.world.institution import Profile
 from redflag_sim.world.measure import read_csv, transaction_rows
 
-__all__ = ["DEFAULT_SEEDS", "DEFAULT_SIZE", "Clash", "ClashKind", "check_key", "check_segments"]
+__all__ = ["DEFAULT_SEEDS", "DEFAULT_SIZE", "Clash", "ClashKind", "check_key", "check_segments", "evidence_owner"]
 
 ClashKind = Literal["fires_on_ordinary", "cites_ordinary", "replay_failed", "detector_error", "positive_silent"]
 
@@ -161,6 +165,9 @@ def check_segments(
 
     for det in dets:
         positive = det.detector.parent / "examples" / f"{POSITIVE}.py"
+        owner: int | str | None = None
+        if positive.is_file():
+            owner = _baseline_owner(det, positive, institution, work_dir)
         for template in temps:
             ids = (template.segment_id,)
             if not positive.is_file():
@@ -168,25 +175,68 @@ def check_segments(
                             f"The {det.flag_id} card has no committed positive example to replay with "
                             f"{_names((template,))} ordinary activity.")
                 continue
+            if isinstance(owner, str):
+                clashes.add(det.flag_id, ids, "replay_failed", owner)
+                continue
             for seed in seeds:
-                _replay(det, template, seed, positive, institution, work_dir, clashes)
+                _replay(det, template, seed, positive, institution, work_dir, clashes, owner)
     return clashes.result()
+
+
+def evidence_owner(world_dir: Path) -> int | None:
+    """The position (creation order, as in ``customers.csv``) of the customer owning the most
+    evidence rows of an exported world, the first such customer on a tie; None without evidence."""
+    evidence = {r["txn_id"] for r in read_csv(world_dir / "answer" / "evidence.csv")}
+    owners = {a["account_id"]: a["customer_id"] for a in read_csv(world_dir / "observable" / "accounts.csv")}
+    counts: dict[str, int] = {}
+    for row in read_csv(world_dir / "observable" / "transactions.csv"):
+        if row["txn_id"] in evidence and row["account_id"] in owners:
+            counts[owners[row["account_id"]]] = counts.get(owners[row["account_id"]], 0) + 1
+    order = [c["customer_id"] for c in read_csv(world_dir / "observable" / "customers.csv")]
+    ranked = [i for i, cid in enumerate(order) if counts.get(cid)]
+    if not ranked:
+        return None
+    return max(ranked, key=lambda i: (counts[order[i]], -i))
+
+
+def _baseline_owner(det: ApprovedDetector, positive: Path, institution: Profile, work_dir: Path) -> int | str:
+    """The evidence owner's position from one build without an override, or why it can't be found."""
+    out = work_dir / "replays" / _safe(det.flag_id) / f"v{det.version}" / "baseline"
+    run = run_build(positive, out, institution=institution)
+    if not run.ok or run.world_dir is None:
+        return (f"The {det.flag_id} positive example failed to build as committed, so the customer its red flag "
+                f"is planted on can't be found: {_short(run.error, work_dir)}")
+    owner = evidence_owner(run.world_dir) if (run.world_dir / "answer" / "evidence.csv").is_file() else None
+    if owner is None:
+        return (f"The {det.flag_id} positive example built, but tagged no evidence rows, so the customer its red "
+                "flag is planted on is unknown.")
+    return owner
 
 
 def _replay(
     det: ApprovedDetector, template: SegmentTemplate, seed: int, positive: Path,
-    institution: Profile, work_dir: Path, clashes: _Clashes,
+    institution: Profile, work_dir: Path, clashes: _Clashes, owner: int | None = None,
 ) -> None:
     ids = (template.segment_id,)
     who = _names((template,))
     profile = draw_true_profile(World(seed=seed, institution=institution), template, f"replay/{template.segment_id}")
     out = work_dir / "replays" / _safe(det.flag_id) / f"v{det.version}" / template.segment_id / f"seed_{seed}"
-    run = run_build(positive, out, institution=institution, normal_override=profile.to_dict())
+    override = {"profile": profile.to_dict(), "customer": owner}
+    run = run_build(positive, out, institution=institution, normal_override=override)
     if not run.ok or run.world_dir is None:
         clashes.add(det.flag_id, ids, "replay_failed",
                     f"The {det.flag_id} positive example failed to build with {who} ordinary activity "
                     f"around it: {_short(run.error, work_dir)}")
         return
+    if owner is not None:
+        order = [c["customer_id"] for c in read_csv(run.world_dir / "observable" / "customers.csv")]
+        reached = run.meta.get("override_customer")
+        if owner >= len(order) or reached != order[owner]:
+            clashes.add(det.flag_id, ids, "replay_failed",
+                        f"The {det.flag_id} positive example built, but {who} ordinary activity never reached the "
+                        "customer its red flag is planted on (that customer was given no ordinary activity), so "
+                        "the replay checks nothing.")
+            return
     observable = run.world_dir / "observable"
     result = run_detector(det.detector, observable, flag_id=det.flag_id)
     if not result.ok:

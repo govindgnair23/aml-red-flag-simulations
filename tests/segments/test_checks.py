@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import shutil
-from datetime import date
 from pathlib import Path
 
 import pytest
@@ -305,23 +304,61 @@ def test_without_an_override_the_committed_positive_builds_as_before(tmp_path):
     assert digest.hexdigest() == STRUCTURING_POSITIVE_SHA
 
 
-def test_only_the_first_customer_given_a_normal_model_is_overridden():
-    profile = draw_true_profile(World(seed=11, institution=INSTITUTION), BUILTIN["retail_salaried"], "k")
-    use_normal_override(profile)
+LINKED_POSITIVE = FIXTURES / "override_linked_positive.py"
+
+
+def _linked_world(override) -> World:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("override_linked_fixture", LINKED_POSITIVE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    use_normal_override(override)
     try:
-        world = World(seed=5, institution=INSTITUTION)
+        return module.build()
     finally:
         use_normal_override(None)
-    people = []
-    for i in range(2):
-        c = world.add_customer(occupation="teacher", onboarded="2024-01-01")
-        world.open_account(c, opened="2024-01-02", opening_balance=5_000)
-        people.append(c)
-    world.apply_normal_model(people[0], start=date(2025, 1, 1), end=date(2025, 2, 28), rules=DEFAULT_RETAIL_RULES)
-    world.apply_normal_model(people[1], start=date(2025, 1, 1), end=date(2025, 2, 28), rules=DEFAULT_RETAIL_RULES)
-    first, second = world._normal_models
-    assert first.rules == activity.rules_for(profile)
-    assert second.rules == tuple(DEFAULT_RETAIL_RULES)
+
+
+def test_the_evidence_owner_is_found_from_a_build_without_the_override(tmp_path):
+    from redflag_sim.world.export import export
+
+    export(_linked_world(None), tmp_path / "baseline")
+    assert checks.evidence_owner(tmp_path / "baseline") == 1  # created second, after a clean counterparty
+
+
+def test_the_override_targets_the_evidence_owner_not_the_first_customer_given_a_normal_model():
+    """The counterparty gets its normal model first; the override still lands on the planted customer."""
+    profile = draw_true_profile(World(seed=11, institution=INSTITUTION), BUILTIN["retail_salaried"], "k")
+    world = _linked_world({"profile": profile.to_dict(), "customer": 1})
+    counterparty, planted = world.customers
+    by_customer = {m.customer.customer_id: m.rules for m in world._normal_models}
+    assert by_customer[planted.customer_id] == activity.rules_for(profile)
+    assert by_customer[counterparty.customer_id] == tuple(DEFAULT_RETAIL_RULES)
+    assert world._override_customer == planted.customer_id
+    world.build()  # the intervention's replace="cash_deposits" still resolves
+
+
+def test_an_override_whose_customer_never_gets_a_normal_model_is_not_applied():
+    profile = draw_true_profile(World(seed=11, institution=INSTITUTION), BUILTIN["retail_salaried"], "k")
+    world = _linked_world({"profile": profile.to_dict(), "customer": 5})
+    assert world._override_customer is None
+    assert all(m.rules == tuple(DEFAULT_RETAIL_RULES) for m in world._normal_models)
+
+
+@seatbelt_only
+def test_the_sandbox_build_reports_which_customer_got_the_override(tmp_path):
+    from redflag_sim.stage_b.episode import run_build
+
+    profile = draw_true_profile(World(seed=11, institution=INSTITUTION), BUILTIN["retail_salaried"], "k")
+    run = run_build(LINKED_POSITIVE, tmp_path / "b", institution=INSTITUTION,
+                    normal_override={"profile": profile.to_dict(), "customer": 1})
+    assert run.ok, run.error
+    customers = (run.world_dir / "observable" / "customers.csv").read_text().splitlines()
+    assert run.meta["override_customer"] == customers[2].split(",")[0]
+    missed = run_build(LINKED_POSITIVE, tmp_path / "m", institution=INSTITUTION,
+                       normal_override={"profile": profile.to_dict(), "customer": 5})
+    assert missed.ok and missed.meta["override_customer"] is None
 
 
 # --------------------------------------------------------------------------- check key

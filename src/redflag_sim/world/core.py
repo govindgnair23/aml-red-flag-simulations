@@ -84,19 +84,25 @@ def use_slot_profiles(source: Path | str | Sequence[Mapping[str, Any]] | None) -
 #: The segment profile a card's positive is replayed under (``inputs/normal_override.json``,
 #: R96); set by the sandbox driver. ``None``: no override (every build outside the segment check).
 _NORMAL_OVERRIDE: TrueProfile | None = None
+#: Which customer the override is for: its position in creation order (``world.customers``).
+#: ``None``: the first customer given a normal model.
+_NORMAL_OVERRIDE_TARGET: int | None = None
 
 
 def use_normal_override(source: Path | str | Mapping[str, Any] | TrueProfile | None) -> None:
     """Replay a positive with a segment's ordinary activity around it (R96).
 
-    While an override is set, the first customer a new world gives a normal model (the
-    *planted* customer: a positive's one customer, whose activity the red flag replaces)
-    gets ``rules_for(override)`` instead of the rules the script passes or the retail
-    default. Other customers keep their own rules. ``None`` or a missing file sets none.
+    ``source`` is ``{"profile": <true profile>, "customer": n}`` (the segment check's form):
+    while it is set, the ``n``-th customer a new world creates (0-based, creation order; the
+    positive's *evidence owner*, found by the parent from a build without the override) gets
+    ``rules_for(profile)`` when it is given a normal model, instead of the rules the script
+    passes. A bare true profile targets the first customer given a normal model. Other
+    customers keep their own rules. ``None`` or a missing file sets none.
     """
     from redflag_sim.segments.truth import TrueProfile, TrueProfileError
 
-    global _NORMAL_OVERRIDE
+    global _NORMAL_OVERRIDE, _NORMAL_OVERRIDE_TARGET
+    _NORMAL_OVERRIDE_TARGET = None
     if source is None or isinstance(source, TrueProfile):
         _NORMAL_OVERRIDE = source
         return
@@ -107,8 +113,16 @@ def use_normal_override(source: Path | str | Mapping[str, Any] | TrueProfile | N
             return
         source = json.loads(path.read_text(encoding="utf-8"))
     try:
-        _NORMAL_OVERRIDE = TrueProfile.from_dict(source)
+        if isinstance(source, Mapping) and "profile" in source:
+            target = source.get("customer")
+            if target is not None and (isinstance(target, bool) or not isinstance(target, int) or target < 0):
+                raise ValueError(f"customer must be a customer's position (0, 1, ...), got {target!r}")
+            _NORMAL_OVERRIDE = TrueProfile.from_dict(source["profile"])
+            _NORMAL_OVERRIDE_TARGET = target
+        else:
+            _NORMAL_OVERRIDE = TrueProfile.from_dict(source)
     except (TrueProfileError, TypeError, ValueError) as exc:
+        _NORMAL_OVERRIDE = None
         raise WorldInvariantError(f"the normal-activity override is malformed: {exc}") from None
 
 
@@ -272,6 +286,7 @@ class World:
         self._used_slot_profiles: set[int] = set()
         #: The override the planted customer's normal model follows (R96), and that customer once chosen.
         self.normal_override: TrueProfile | None = _NORMAL_OVERRIDE
+        self.normal_override_target: int | None = _NORMAL_OVERRIDE_TARGET
         self._override_customer: str | None = None
 
     # ----------------------------------------------------------------- draws
@@ -616,7 +631,7 @@ class World:
             )
         if any(m.customer.customer_id == customer.customer_id for m in self._normal_models):
             raise WorldInvariantError(f"customer {customer.handle} already has a normal model")
-        if self.normal_override is not None and self._override_customer is None:
+        if self.normal_override is not None and self._override_customer is None and self._override_target(customer):
             from redflag_sim.segments.activity import rules_for
 
             self._override_customer = customer.customer_id
@@ -627,6 +642,12 @@ class World:
             raise WorldInvariantError(f"normal-model rule names must be unique: {names}")
         self._normal_models.append(NormalModel(customer, account, start_date, end_date, rule_list))
         self._invalidate()
+
+    def _override_target(self, customer: Customer) -> bool:
+        target = self.normal_override_target
+        if target is None:
+            return True
+        return target < len(self.customers) and self.customers[target].customer_id == customer.customer_id
 
     def intervene(
         self,

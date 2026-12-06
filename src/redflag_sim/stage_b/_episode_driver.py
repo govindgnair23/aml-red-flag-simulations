@@ -53,4 +53,6 @@ meta = {
     "declared": declared,
     "interventions": interventions,
 }
+if world.normal_override is not None:  # the segment check: which customer the override reached
+    meta["override_customer"] = world._override_customer
 Path("out/meta.json").write_text(json.dumps(meta, default=str))

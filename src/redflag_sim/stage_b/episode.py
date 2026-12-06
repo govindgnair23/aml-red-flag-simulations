@@ -75,8 +75,10 @@ def run_build(
     """Run ``script`` in the sandbox; its exported world lands under ``out_dir``.
 
     ``profiles``: the slot's true profiles, pinned as ``inputs/profiles.json`` (the script
-    addresses them by index). ``normal_override``: a true profile (``inputs/normal_override.json``)
-    whose ordinary activity replaces the planted customer's (the segment check, R96).
+    addresses them by index). ``normal_override``: ``{"profile": <true profile>, "customer": n}``
+    (``inputs/normal_override.json``): the profile's ordinary activity replaces that of the
+    ``n``-th customer created, the positive's evidence owner (the segment check, R96); the
+    build's meta then says which customer it reached (``override_customer``).
     """
     if out_dir.exists():
         shutil.rmtree(out_dir)
