@@ -35,6 +35,7 @@ from typing import Any
 from redflag_sim.institution_cards import unrunnable
 from redflag_sim.institution_runtime import active_profile
 from redflag_sim.seeding import derive_effective_seed
+from redflag_sim.segments import activity
 from redflag_sim.segments.template import SegmentTemplate
 from redflag_sim.stage_a.backends import AuthorBackend
 from redflag_sim.stage_b import bundle, report
@@ -354,6 +355,9 @@ def run_stage_b(
         _pin(run_dir / "segments.json", [segment_record(t) for t in templates], "set of segment templates")
         # The user's "No" answers (R92a) are part of the run: a resume can't change them.
         _pin(run_dir / "left_out.json", left, "choice of segments to leave red flags out of")
+        # Ordinary activity comes from code: a resume after that code changed would mix two generations.
+        _pin(run_dir / "generation_rules.json", {"generation_rules_version": activity.GENERATION_RULES_VERSION},
+             "version of the rules that generate ordinary activity (this app was updated since the run started)")
 
     progress("Planning the episodes")
     plan_options: dict[str, Any] = {"segments": templates, "left_out": left} if templates else {}

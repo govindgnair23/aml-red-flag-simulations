@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from redflag_sim.segments.activity import GENERATION_RULES_VERSION
+from redflag_sim.segments import activity
 from redflag_sim.segments.template import SegmentTemplate
 from redflag_sim.stage_b.accept import ApprovedDetector
 from redflag_sim.stage_b.ground_truth import write_ground_truth
@@ -137,7 +137,7 @@ def manifest(
     if segments:  # only runs with segments, so other manifests keep their form
         out["segments"] = [{"segment_id": t.segment_id, "version": t.version, "sha256": t.sha256()}
                            for t in sorted(segments, key=lambda t: t.segment_id)]
-        out["generation_rules_version"] = GENERATION_RULES_VERSION
+        out["generation_rules_version"] = activity.GENERATION_RULES_VERSION  # pinned by the run
         out["profile_set"] = {"sha256": None, "status": SEGMENTS_STATUS}
     return out
 

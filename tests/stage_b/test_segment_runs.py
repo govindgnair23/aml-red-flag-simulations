@@ -572,6 +572,29 @@ def test_the_left_out_choice_is_pinned_and_a_resume_cant_change_it(tmp_path):
                     left_out={STRUCT: ["small_business"]}, **kwargs)
 
 
+def test_the_generation_rules_version_is_pinned_and_a_resume_under_another_is_refused(tmp_path, monkeypatch):
+    from redflag_sim.segments import activity
+
+    root = _cards_root(tmp_path)
+    approved = _approved(root, [STRUCT])
+
+    def stop(spec, approved, institution, work_dir, *, segments=(), left_out=None):
+        raise AllocationError("stopped after the pins (test)")
+
+    run_dir = tmp_path / "run"
+    kwargs = {"institution": Profile.default(), "planner": stop, "segments": SEGMENTS}
+    with pytest.raises(AllocationError):
+        run_stage_b(_segment_spec("run-r", (STRUCT,)), approved, ProfiledAuthor(), run_dir, **kwargs)
+    pinned = json.loads((run_dir / "generation_rules.json").read_text())
+    assert pinned == {"generation_rules_version": activity.GENERATION_RULES_VERSION}
+    monkeypatch.setattr(activity, "GENERATION_RULES_VERSION", activity.GENERATION_RULES_VERSION + 1)
+    with pytest.raises(RunError, match="different version of the rules that generate ordinary activity"):
+        run_stage_b(_segment_spec("run-r", (STRUCT,)), approved, ProfiledAuthor(), run_dir, **kwargs)
+    monkeypatch.undo()
+    with pytest.raises(AllocationError):  # the same version resumes
+        run_stage_b(_segment_spec("run-r", (STRUCT,)), approved, ProfiledAuthor(), run_dir, **kwargs)
+
+
 @seatbelt_only
 def test_a_run_without_segments_still_works_and_resumes(tmp_path, monkeypatch):
     old = {"run_id": "run-old", "flag_ids": [STRUCT], "n_episodes": 1, "period_start": "2024-07-01",
