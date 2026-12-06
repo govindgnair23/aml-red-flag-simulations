@@ -269,3 +269,45 @@ def test_generated_codes_are_the_template_kinds(tmp_path: Path) -> None:
         codes = {r["code"] for r in rows if r["account_id"] in own}
         foreign = any(r["counterparty_country"] not in ("", "US") for r in rows if r["account_id"] in own)
         assert codes | ({"FOREIGN"} if foreign else set()) <= t.kinds(), t.segment_id
+
+
+# ------------------------------------------------------------------ validation gaps (Codex I9)
+def test_a_binding_card_cap_drops_no_card_purchase() -> None:
+    """A $500 card cap passes validation (typical purchases fit); the rare larger draw is held under
+    the cap rather than dropped, so the customer's purchases stay what the profile says."""
+    from redflag_sim.segments.builtin import BUILTIN
+
+    retail = BUILTIN["retail_salaried"]
+    capped = Profile.from_dict({"limits": {"CARD_PURCHASE": {"individual": {"per_transaction": 500}}}})
+    assert validate_template(retail, capped) == []
+    for seed in range(40):
+        counts = []
+        for institution in (Profile.default(), capped):
+            world, (c,) = _profiled_world(seed, (retail,), start=date(2025, 1, 1), end=date(2025, 12, 31),
+                                          institution=institution)
+            own = {a.account_id for a in world.accounts_of(c)}
+            cards = [t for t in world.build() if t.code == "CARD_PURCHASE" and t.account_id in own]
+            counts.append(len(cards))
+            if institution is capped:
+                assert max(t.amount for t in cards) <= 500, seed
+        assert counts[0] == counts[1], (seed, counts)
+
+
+@pytest.mark.parametrize(("ctype", "key"), [("individual", "monthly_income"), ("business", "monthly_revenue")])
+def test_the_setting_generation_scales_from_is_required(ctype: str, key: str) -> None:
+    base = SALARIED if ctype == "individual" else RESTAURANT
+    missing = replace(base, settings={k: v for k, v in base.settings.items() if k != key})
+    from redflag_sim.segments.vocabulary import SETTINGS
+
+    found = validate_template(missing, Profile.default())
+    assert any(SETTINGS[key].label in p and "needs" in p for p in found), found
+    zero = replace(base, settings={**base.settings, key: Range(0, 0)})
+    assert any(SETTINGS[key].label in p for p in validate_template(zero, Profile.default()))
+
+
+@pytest.mark.parametrize("ctype", ["individual", "business"])
+def test_an_empty_occupation_or_industry_list_is_refused(ctype: str) -> None:
+    base = SALARIED if ctype == "individual" else RESTAURANT
+    found = validate_template(replace(base, industries=()), Profile.default())
+    word = "occupation" if ctype == "individual" else "industry"
+    assert any(word in p for p in found), found

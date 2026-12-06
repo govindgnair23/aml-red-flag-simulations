@@ -192,6 +192,15 @@ def validate_template(t: SegmentTemplate, institution: Profile) -> list[str]:
     """Plain-language problems with a template at this institution; empty means valid."""
     found: list[str] = []
     label = {k: SETTINGS[k].label for k in SETTINGS}
+    if not t.industries:
+        word = "industry" if t.customer_type == BUSINESS else "occupation"
+        found.append(f"name at least one {word} for this segment's customers")
+    volume = "monthly_revenue" if t.customer_type == BUSINESS else "monthly_income"
+    given = t.settings.get(volume)
+    if not isinstance(given, Range):
+        found.append(f"{label[volume]}: this segment needs it (every customer's activity and costs scale from it)")
+    elif _sound(given) and not given.high > 0:
+        found.append(f"{label[volume]} must be above zero (every customer's activity and costs scale from it)")
     for key, value in t.settings.items():
         if isinstance(value, Range):
             found += _range_problems(key, value, label[key]) or _count_problems(key, value, label[key])

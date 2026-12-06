@@ -30,7 +30,8 @@ from redflag_sim.world.rules import (
 __all__ = ["ATM_MEAN", "GENERATION_RULES_VERSION", "WIRE_OUT_SHARE", "declared_fields", "rules_for"]
 
 #: Bump when ``rules_for`` or the rules it uses generate different rows from the same profile.
-GENERATION_RULES_VERSION = 1
+#: 2: card purchases and personal check deposits are held under the institution's caps.
+GENERATION_RULES_VERSION = 2
 
 #: Declared expected monthly volume is rounded down to a multiple of this (R93a).
 VOLUME_BAND = {BUSINESS: 5_000, "individual": 1_000}
@@ -80,11 +81,11 @@ def _individual(p: TrueProfile) -> tuple[Rule, ...]:
         Salary(amount=Fixed(round(income * (1 - cash_share) / 2, 2))),
         Rent(amount=Fixed(float(f["housing_payment"]))),
         CardSpend(count=_around(cards), amount=LogNormal(median=max(average, 1.0) / math.exp(CARD_SIGMA**2 / 2),
-                                                          sigma=CARD_SIGMA)),
+                                                          sigma=CARD_SIGMA), capped=True),
         Receipts("cash_deposits", "CASH_DEPOSIT", income * cash_share, typical=600),
         AtmWithdrawal(count=_around(atm)),
         Payments(name="check_deposits", code="CHECK_DEPOSIT", count=int(f["check_deposits_per_month"]),
-                 amount=LogNormal(median=CHECK_MEDIAN, sigma=0.6)),
+                 amount=LogNormal(median=CHECK_MEDIAN, sigma=0.6), capped=True),
         ForeignWires(per_year=float(f["foreign_wires_per_year"]), amount=float(f["foreign_wire_amount"]),
                      countries=tuple(f["foreign_countries"]), out_share=WIRE_OUT_SHARE),
     ]

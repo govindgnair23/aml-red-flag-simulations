@@ -188,23 +188,61 @@ MERCHANTS = (
 )
 
 
+class _Allowance:
+    """What a rule may still post of one code per day on its account under the institution's caps.
+
+    A rule whose amounts are unbounded (log-normal) uses it to hold a rare large draw under the
+    per-transaction and daily caps, where it would otherwise be dropped. Amounts already under
+    the caps pass unchanged.
+    """
+
+    def __init__(self, ctx: RuleContext, code: str) -> None:
+        limit = ctx.world.institution.limit(code, ctx.customer.type)
+        self.per = None if limit.per_transaction is None else float(limit.per_transaction)
+        self.daily = None if limit.daily is None else float(limit.daily)
+        self.used: dict[date, float] = {}
+
+    def fit(self, amount: float, day: date) -> float | None:
+        """``amount`` (or the most the caps leave, to the cent below) for a posting on ``day``; None when
+        less than a dollar is left."""
+        room = [c for c in (self.per, None if self.daily is None else self.daily - self.used.get(day, 0.0))
+                if c is not None]
+        if room and amount > min(room):
+            amount = math.floor(min(room) * 100) / 100
+        if amount < 1.0:
+            return None
+        self.used[day] = self.used.get(day, 0.0) + round(amount, 2)
+        return amount
+
+
 @dataclass(frozen=True)
 class CardSpend:
-    """Everyday card purchases between 08:00 and 22:00."""
+    """Everyday card purchases between 08:00 and 22:00.
+
+    ``capped`` holds each purchase under the institution's card caps (profiled customers), instead
+    of leaving a rare large one to be dropped.
+    """
 
     count: Distribution = Poisson(18)
     amount: Distribution = LogNormal(median=32, sigma=0.8)
     name: str = "card_spend"
+    capped: bool = False
 
     def propose(self, ctx: RuleContext) -> list[Transaction]:
         days = ctx.days()
         postings = []
+        allowance = _Allowance(ctx, "CARD_PURCHASE") if self.capped else None
         for i in range(ctx.draw("count", self.count)):
             day = ctx.pick(f"p{i}/day", days)
+            amount: float | None = max(ctx.draw(f"p{i}/amount", self.amount), 1.0)
+            if allowance is not None:
+                amount = allowance.fit(amount, day)
+                if amount is None:
+                    continue
             postings.append(
                 ctx.post(
                     f"p{i}", ctx.account, "debit", "CARD_PURCHASE",
-                    max(ctx.draw(f"p{i}/amount", self.amount), 1.0),
+                    amount,
                     ctx.time_on(f"p{i}/time", day, 8, 22),
                     counterparty_name=ctx.draw(f"p{i}/merchant", Choice(MERCHANTS)),
                     counterparty_country="US",
@@ -315,6 +353,8 @@ class Payments:
     count: int
     amount: Distribution = Fixed(100)
     counterparty_country: str | None = "US"
+    #: Hold each posting under the institution's caps for this code (profiled customers).
+    capped: bool = False
 
     def propose(self, ctx: RuleContext) -> list[Transaction]:
         spec = CODES[self.code]
@@ -323,6 +363,7 @@ class Payments:
         if not days:
             return []
         when = ctx.teller_time if at_branch else ctx.time_on
+        allowance = _Allowance(ctx, self.code) if self.capped else None
         postings = []
         for i in range(self.count):
             details: dict[str, Any] = {}
@@ -331,11 +372,17 @@ class Payments:
                     "counterparty_name": ctx.fake(f"p{i}/party").company(),
                     "counterparty_country": self.counterparty_country,
                 }
+            amount: float | None = ctx.draw(f"p{i}/amount", self.amount)
+            day = ctx.pick(f"p{i}/day", days)
+            if allowance is not None:
+                amount = allowance.fit(amount, day)
+                if amount is None:
+                    continue
             postings.append(
                 ctx.post(
                     f"p{i}", ctx.account, spec.direction, self.code,
-                    ctx.draw(f"p{i}/amount", self.amount),
-                    when(f"p{i}/time", ctx.pick(f"p{i}/day", days), 9, 17),
+                    amount,
+                    when(f"p{i}/time", day, 9, 17),
                     **details,
                 )
             )
