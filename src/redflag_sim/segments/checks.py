@@ -56,9 +56,12 @@ from redflag_sim.world import World
 from redflag_sim.world.institution import Profile
 from redflag_sim.world.measure import read_csv, transaction_rows
 
-__all__ = ["DEFAULT_SEEDS", "DEFAULT_SIZE", "Clash", "ClashKind", "check_key", "check_segments", "evidence_owner"]
+__all__ = ["DEFAULT_SEEDS", "DEFAULT_SIZE", "POPULATION", "REPLAY", "Clash", "ClashKind", "ClashPhase", "check_key", "check_segments", "evidence_owner"]
 
 ClashKind = Literal["fires_on_ordinary", "cites_ordinary", "replay_failed", "detector_error", "positive_silent"]
+#: Which check found a clash: the ordinary populations, or the replay of the card's positive.
+ClashPhase = Literal["population", "replay"]
+POPULATION, REPLAY = "population", "replay"
 
 #: Seeds of the ordinary populations (and of the replay profiles) per template.
 DEFAULT_SEEDS: tuple[int, ...] = (11, 12, 13)
@@ -79,6 +82,17 @@ class Clash:
     kind: ClashKind
     #: A plain sentence with the ordinary customer's activity, or the failure.
     example: str
+    #: Which check found it. Left empty, it follows the kind: ``fires_on_ordinary`` and
+    #: ``detector_error`` are population clashes, the rest replay clashes. ``check_segments``
+    #: always sets it, since a ``detector_error`` can come from either check.
+    phase: ClashPhase | str = ""
+
+    def __post_init__(self) -> None:
+        if not self.phase:
+            phase = POPULATION if self.kind in ("fires_on_ordinary", "detector_error") else REPLAY
+            object.__setattr__(self, "phase", phase)
+        if self.phase not in (POPULATION, REPLAY):
+            raise ValueError(f"unknown clash phase {self.phase!r}")
 
 
 # --------------------------------------------------------------------------- key
@@ -107,13 +121,14 @@ class _Clashes:
     """Clashes in first-seen order, one per (flag, segments, kind), keeping the first example."""
 
     def __init__(self) -> None:
-        self._first: dict[tuple[str, tuple[str, ...], ClashKind], str] = {}
+        self._first: dict[tuple[str, tuple[str, ...], ClashKind, str], str] = {}
 
-    def add(self, flag_id: str, segment_ids: tuple[str, ...], kind: ClashKind, example: str) -> None:
-        self._first.setdefault((flag_id, segment_ids, kind), example)
+    def add(self, flag_id: str, segment_ids: tuple[str, ...], kind: ClashKind, example: str,
+            phase: ClashPhase = REPLAY) -> None:
+        self._first.setdefault((flag_id, segment_ids, kind, phase), example)
 
     def result(self) -> list[Clash]:
-        return [Clash(f, s, k, example) for (f, s, k), example in self._first.items()]
+        return [Clash(f, s, k, example, phase) for (f, s, k, phase), example in self._first.items()]
 
 
 def check_segments(
@@ -154,14 +169,14 @@ def check_segments(
                 if not result.ok:
                     clashes.add(det.flag_id, ids, "detector_error",
                                 f"The {det.flag_id} detector raised an error on ordinary customers in "
-                                f"{_names(population)}: {_short(result.error, work_dir)}")
+                                f"{_names(population)}: {_short(result.error, work_dir)}", POPULATION)
                 elif result.fired:
                     fired.setdefault(det.flag_id, []).append((world_dir, result))
         for det in dets:
             runs = fired.get(det.flag_id)
             if runs:
                 example = _fires_sentence(det.flag_id, population, runs, len(seeds))
-                clashes.add(det.flag_id, ids, "fires_on_ordinary", example)
+                clashes.add(det.flag_id, ids, "fires_on_ordinary", example, POPULATION)
 
     for det in dets:
         positive = det.detector.parent / "examples" / f"{POSITIVE}.py"

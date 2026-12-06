@@ -76,11 +76,11 @@ SEGMENT_ID = re.compile(r"[a-z][a-z0-9_]{1,47}")
 SEGMENT_STATES = ("draft", "approved", "needs_review", "retired")
 #: Check results that settle a check key; ``pending`` and ``failed`` don't.
 FINAL = ("passed", "clashes")
-#: Clash kinds that block every run on their segments, selected card or not: the detector fires (or
-#: errors) on ordinary customers, so Stage B's final check would fail. ``Clash`` doesn't say whether a
-#: ``detector_error`` came from the ordinary population or the replay, so it counts here. The other
-#: (replay) kinds block only runs that plant that card (R96).
-POPULATION_KINDS = frozenset({"fires_on_ordinary", "detector_error"})
+#: Clash phases (``Clash.phase``). A population clash blocks every run on its segments, selected card
+#: or not: the detector fires (or errors) on ordinary customers, so Stage B's final check would fail. A
+#: replay clash blocks only a run that could plant that card in that segment (R96). Clashes stored by
+#: checks from before the phase was recorded have none and count as population clashes.
+POPULATION_PHASE, REPLAY_PHASE = "population", "replay"
 #: The year a preview customer is generated over.
 PREVIEW_PERIOD = (date(2025, 1, 1), date(2025, 12, 31))
 _KIND_ORDER = (*CODES, fit.FOREIGN)
@@ -448,7 +448,7 @@ class SegmentsMixin:
             self._write_check(key, "clashes" if clashes else "passed", {
                 **what, "job": job["id"],
                 "clashes": [{"flag_id": c.flag_id, "segment_ids": list(c.segment_ids), "kind": c.kind,
-                             "example": c.example} for c in clashes],
+                             "phase": c.phase, "example": c.example} for c in clashes],
             })
         return None, ""
 
@@ -460,27 +460,46 @@ class SegmentsMixin:
 
     def _clashes_naming(self, row: dict[str, Any], segment_ids: Sequence[str],
                         flag_ids: Sequence[str] | None = None, *, selected: Sequence[str] | None = None,
-                        left_out: Mapping[str, Sequence[str]] | None = None) -> list[str]:
+                        left_out: Mapping[str, Sequence[str]] | None = None,
+                        templates: Sequence[SegmentTemplate] = ()) -> list[str]:
         """Plain examples of the row's clashes whose population includes any of ``segment_ids``.
 
-        ``selected``: the run's red flags; a replay clash then counts only for a selected card,
-        a population clash (``POPULATION_KINDS``) always. ``left_out``: the run's "No" answers; a
-        replay clash doesn't count when its card is left out of every segment the clash names
-        (the card is never planted there).
+        ``selected``: the run's red flags. A population clash always counts. A replay clash then
+        counts only where the allocator could plant its card: a selected card, in a chosen segment
+        it fits (``templates``: the chosen segments' templates) and was not left out of
+        (``left_out``: the run's "No" answers). A clash with no recorded phase is a population clash.
         """
         chosen, wanted = set(segment_ids), set(flag_ids or ())
+        by_id = {t.segment_id: t for t in templates}
         out: list[str] = []
         for clash in row["detail"].get("clashes", []):
-            replay = clash["kind"] not in POPULATION_KINDS
-            if selected is not None and replay and clash["flag_id"] not in selected:
-                continue
-            if replay and set(clash["segment_ids"]) <= set((left_out or {}).get(clash["flag_id"], ())):
+            replay = clash.get("phase") == REPLAY_PHASE
+            if replay and selected is not None and not self._plantable(clash, selected, chosen, by_id, left_out):
                 continue
             if set(clash["segment_ids"]) & chosen and (not wanted or clash["flag_id"] in wanted):
                 example = self._plain_example(clash)
                 if example not in out:
                     out.append(example)
         return out
+
+    def _plantable(self, clash: Mapping[str, Any], selected: Sequence[str], chosen: set[str],
+                   templates: Mapping[str, SegmentTemplate], left_out: Mapping[str, Sequence[str]] | None) -> bool:
+        """Whether the run could plant the clash's card in one of the clash's segments."""
+        flag = clash["flag_id"]
+        if flag not in selected:
+            return False
+        out = set((left_out or {}).get(flag, ()))
+        card = None
+        for segment_id in clash["segment_ids"]:
+            if segment_id not in chosen or segment_id in out:
+                continue
+            template = templates.get(segment_id)
+            if template is None:
+                return True  # nothing to judge fit by: count it
+            card = card or self.card(flag)
+            if not fit.fits(card, template):
+                return True
+        return False
 
     def segment_clashes(self, flag_ids: Sequence[str] | None, segment_ids: Sequence[str]) -> list[str]:
         """Plain clash examples for these red flags (all, when None or empty) that involve any of these
@@ -896,7 +915,7 @@ class SegmentsMixin:
         names = ", ".join(t.name for t in templates)
         if row is not None and row["result"] in FINAL:
             examples = self._clashes_naming(row, [t.segment_id for t in templates], selected=list(flag_ids),
-                                            left_out=left_out)
+                                            left_out=left_out, templates=templates)
             if examples:
                 raise NotAllowed(f"Approved red flags clash with {names}, so the run can't start: "
                                  f"{' '.join(examples)} Adjust the segment, or send the red flag back for review.")

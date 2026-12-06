@@ -858,3 +858,82 @@ def test_a_run_queued_under_an_unchanged_combination_starts(svc, monkeypatch):
     service.resume_run(session, run_id)
     jobs.run_pending(service)
     assert len(seen) == 2
+
+
+# ------------------------------------------------------------------ clash phase (Codex I6)
+def test_a_replay_detector_error_blocks_only_runs_that_plant_that_card(svc, fake_checks):
+    service, session = svc
+    fake_checks.clashes = [Clash(FUNNEL, (RETAIL,), "detector_error",
+                                 "The rf_funnel_account detector raised an error on its positive example.",
+                                 phase="replay")]
+    _ready(service, session, RETAIL, flags=(STRUCT, FUNNEL))
+    with pytest.raises(NotAllowed, match="raised an error on its positive example"):
+        _start(service, session, flag_ids=[FUNNEL])
+    _nothing_created(service)
+    assert _start(service, session, flag_ids=[STRUCT])
+
+
+ACH = "rf_ach_inflows"
+
+
+def _ach_card(service: Service) -> None:
+    """An approved card that counts ACH credits: it fits Small business, not Retail salaried, and an
+    individual's normal can't gain ACH credits (no widening offer)."""
+    card = _simple_card(ACH, "ACH_CREDIT")
+    target = service.paths.card_dir(ACH)
+    target.mkdir(parents=True)
+    dump_card(card, target)
+    (target / "detector.sql").write_text("SELECT 1 WHERE FALSE\n")
+    digest = sha256_file(target / "detector.sql")
+    service.store.run(
+        "INSERT INTO cards(id, state, version, triage, reason, stage_a_version, detector_sha256, approved_version,"
+        " approved_sha256, created, updated) VALUES (?, 'approved', 1, 'transactions', 'test', 1, ?, 1, ?, ?, ?)",
+        ACH, digest, digest, now(), now())
+
+
+def test_a_replay_clash_on_a_segment_the_card_does_not_fit_does_not_block(svc, fake_checks):
+    """The ACH card doesn't fit Retail salaried, so the allocator never plants it there: its replay
+    clash there doesn't block a run that has Retail salaried only for other customers."""
+    service, session = svc
+    fake_checks.clashes = [Clash(ACH, (RETAIL,), "positive_silent",
+                                 "The rf_ach_inflows detector stayed silent on its own positive example.")]
+    _ach_card(service)
+    _ready(service, session, RETAIL, BUSINESS)
+    assert fake_checks.calls[-1][0] == [ACH, STRUCT]
+    assert _start(service, session, flag_ids=[ACH], segment_ids=[RETAIL, BUSINESS])
+    # Where it can be planted, the same kind of clash still blocks.
+    fake_checks.clashes = [Clash(ACH, (BUSINESS,), "positive_silent",
+                                 "The rf_ach_inflows detector stayed silent on its own positive example.")]
+    service.store.run("DELETE FROM segment_checks")
+    service.store.run("UPDATE runs SET status = 'failed'")
+    service.store.run("UPDATE jobs SET state = 'failed' WHERE kind = 'stage_b'")
+    service.queue_segment_checks()
+    jobs.run_pending(service)
+    with pytest.raises(NotAllowed, match="stayed silent on its own positive example"):
+        _start(service, session, flag_ids=[ACH], segment_ids=[RETAIL, BUSINESS])
+
+
+def test_a_population_clash_still_blocks_every_run_on_its_segments(svc, fake_checks):
+    service, session = svc
+    fake_checks.clashes = [Clash(FUNNEL, (BUSINESS,), "detector_error",
+                                 "The rf_funnel_account detector raised an error on ordinary customers.",
+                                 phase="population")]
+    _ready(service, session, RETAIL, BUSINESS, flags=(STRUCT, FUNNEL))
+    with pytest.raises(NotAllowed, match="raised an error on ordinary customers"):
+        _start(service, session, flag_ids=[STRUCT], segment_ids=[RETAIL, BUSINESS])
+
+
+def test_a_stored_clash_without_a_phase_counts_as_a_population_clash(svc, fake_checks):
+    service, session = svc
+    fake_checks.clashes = [Clash(FUNNEL, (RETAIL,), "cites_ordinary",
+                                 "Replaying the rf_funnel_account positive example, it also cited 2 rows.")]
+    _ready(service, session, RETAIL, flags=(STRUCT, FUNNEL))
+    [row] = service.store.all("SELECT check_key, detail FROM segment_checks WHERE result = 'clashes'")
+    detail = json.loads(row["detail"])
+    assert [c["phase"] for c in detail["clashes"]] == ["replay"]
+    for clash in detail["clashes"]:
+        del clash["phase"]  # as an older check stored it
+    service.store.run("UPDATE segment_checks SET detail = ? WHERE check_key = ?", json.dumps(detail),
+                      row["check_key"])
+    with pytest.raises(NotAllowed, match="also cited 2 rows"):
+        _start(service, session, flag_ids=[STRUCT])

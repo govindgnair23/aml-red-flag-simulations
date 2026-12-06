@@ -171,6 +171,9 @@ def test_replay_failures_are_reported_not_skipped(tmp_path):
     errors = run(broken, "w2")
     assert _kinds(errors) == {("detector_error", ("retail_salaried",))}
     assert all("error" in c.example for c in errors)
+    # The same kind from both checks, told apart by phase: only the replay one is the card's alone.
+    assert sorted(c.phase for c in errors) == ["population", "replay"]
+    assert {c.phase for c in failed} == {"replay"}
 
     quiet = run(silent, "w3")
     assert _kinds(quiet) == {("positive_silent", ("retail_salaried",))}
