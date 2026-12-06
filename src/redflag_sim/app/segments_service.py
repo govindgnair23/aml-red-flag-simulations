@@ -528,17 +528,8 @@ class SegmentsMixin:
     # ------------------------------------------------------------------ widening (R92a)
     def _missing_kinds(self, card: Card, template: SegmentTemplate, institution: Profile) -> tuple[str, ...]:
         """Kinds ``template`` would need for ``card`` to fit, among those its settings can make at this
-        institution; empty when it fits or can't be widened to fit."""
-        makeable = fit.makeable_kinds(template.customer_type, institution)
-        missing: set[str] = set()
-        for kinds in fit.condition_kinds(card):
-            if not kinds or kinds & template.kinds():
-                continue
-            addable = kinds & makeable
-            if not addable:
-                return ()
-            missing |= addable
-        return tuple(k for k in _KIND_ORDER if k in missing)
+        institution; empty when it fits or can't be widened to fit (``fit.missing_kinds``)."""
+        return fit.missing_kinds(card, template, institution)
 
     def _offer(self, flag_id: str, template: SegmentTemplate, missing: Sequence[str]) -> WideningOffer:
         from redflag_sim.stage_b.ground_truth import plain_name
@@ -701,8 +692,8 @@ class SegmentsMixin:
             if not (self.paths.card_dir(card_id) / "card.yaml").is_file():
                 continue  # deleted meanwhile: nothing to check
             card = self.card(card_id)
-            for kinds in fit.condition_kinds(card):
-                if not kinds or kinds & template.kinds():
+            for condition, kinds in zip(card.conditions, fit.condition_kinds(card), strict=True):
+                if fit.condition_met(card, template, condition.id):
                     continue
                 offered = {k for k in kinds if k == fit.FOREIGN or k in institution.offered}
                 if not offered:

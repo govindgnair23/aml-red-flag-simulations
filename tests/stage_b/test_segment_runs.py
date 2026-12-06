@@ -95,7 +95,7 @@ def test_foreign_joins_a_condition_only_for_a_non_us_counterparty():
     assert fit.activity_kinds(foreign) == {"WIRE_OUT", "FOREIGN"}
     assert fit.fits(foreign, _wire_only()) == []
     reasons = fit.fits(foreign, RETAIL)
-    assert any("wires sent or payments to or from other countries" in r for r in reasons), reasons
+    assert any("wires sent to or from other countries" in r for r in reasons), reasons
 
 
 # ----------------------------------------------------------------------- allocation

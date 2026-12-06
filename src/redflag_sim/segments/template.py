@@ -44,7 +44,10 @@ from redflag_sim.world.rules import (
     AtmWithdrawal,
 )
 
-__all__ = ["Range", "SegmentTemplate", "TemplateError", "validate_template"]
+__all__ = ["HOME_COUNTRY", "Range", "SegmentTemplate", "TemplateError", "validate_template"]
+
+#: The bank's own country: a counterparty here is not foreign.
+HOME_COUNTRY = "US"
 
 _CUSTOMER_TYPES = (INDIVIDUAL, BUSINESS)
 _COUNT_KEYS = frozenset({"employees", "regular_suppliers", "atm_withdrawals_per_month",
@@ -133,12 +136,37 @@ class SegmentTemplate:
         return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
     # ------------------------------------------------------------ queries
+    def _active(self, key: str) -> bool:
+        """Whether the setting can draw above zero: a count needs a whole number of at least 1."""
+        value = self.settings.get(key)
+        if not isinstance(value, Range) or not value.high > 0:
+            return False
+        return key not in _COUNT_KEYS or math.floor(value.high + 1e-9) >= 1
+
+    def _abroad(self) -> bool:
+        """Whether the template names a counterparty country other than the bank's own (US)."""
+        return any(c != HOME_COUNTRY for c in self.settings.get("foreign_countries") or ())
+
     def kinds(self) -> frozenset[str]:
-        """Activity kinds the settings generate at a non-zero rate."""
+        """Activity kinds the settings can generate: those of a setting that can draw above zero
+        (``FOREIGN`` only with a country abroad)."""
         out: set[str] = set()
-        for key, value in self.settings.items():
-            if isinstance(value, Range) and value.high > 0:
+        for key in self.settings:
+            if self._active(key):
                 out |= SETTINGS[key].kinds
+        if not self._abroad():
+            out.discard("FOREIGN")
+        return frozenset(out)
+
+    def foreign_codes(self) -> frozenset[str]:
+        """Transaction codes the template generates with a counterparty abroad (with their direction):
+        an individual's foreign wires go both ways, a business's foreign supplier payments go out."""
+        if not self._abroad():
+            return frozenset()
+        out: set[str] = set()
+        for key in self.settings:
+            if "FOREIGN" in SETTINGS[key].kinds and self._active(key):
+                out |= SETTINGS[key].kinds - {"FOREIGN"}
         return frozenset(out)
 
 
@@ -177,6 +205,9 @@ def validate_template(t: SegmentTemplate, institution: Profile) -> list[str]:
             if bad:
                 found.append(f"{label[key]}: {', '.join(bad)} is not a country code we know "
                              "(use two-letter codes such as MX)")
+            if HOME_COUNTRY in value:
+                found.append(f"{label[key]}: {HOME_COUNTRY} is this bank's own country, so payments there are not "
+                             f"foreign; remove {HOME_COUNTRY} and name countries abroad (such as MX)")
     found += _receipt_share_problems(t)
     found += _cost_problems(t)
     found += _foreign_problems(t)

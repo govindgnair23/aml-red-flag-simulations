@@ -7,7 +7,10 @@ codes, its normal activity generates at least one of them, so the red flag's act
 sits among peers who do the same kind of thing.
 
 ``"FOREIGN"`` joins a condition's alternatives only when one of its dimensions' measures
-sets a non-US ``counterparty_country``.
+sets a non-US ``counterparty_country``. Such a *foreign* condition is met only by one of its
+codes generated with a counterparty abroad (``SegmentTemplate.foreign_codes``): foreign activity
+in another direction, or in another code, doesn't meet it. ``condition_met`` is the one
+predicate fit, the allocator, the run gate's widening offers and the drafting notes use.
 """
 
 from __future__ import annotations
@@ -25,7 +28,8 @@ from redflag_sim.world.codes import CODES
 if TYPE_CHECKING:
     from redflag_sim.world.institution import Profile
 
-__all__ = ["FOREIGN", "KIND_WORDS", "activity_kinds", "condition_kinds", "fits", "kind_words", "makeable_kinds", "supported"]
+__all__ = ["FOREIGN", "KIND_WORDS", "activity_kinds", "condition_kinds", "condition_met", "fits", "kind_words",
+           "makeable_kinds", "missing_kinds", "supported"]
 
 FOREIGN = "FOREIGN"
 KIND_WORDS = {**CODE_WORDS, FOREIGN: "payments to or from other countries"}
@@ -72,9 +76,51 @@ def makeable_kinds(customer_type: str, institution: Profile) -> frozenset[str]:
     return frozenset(out)
 
 
+def _makeable_foreign(customer_type: str, institution: Profile) -> frozenset[str]:
+    """Codes some setting of this customer type can generate abroad at this institution."""
+    out: set[str] = set()
+    for setting in SETTINGS.values():
+        if customer_type in setting.customer_types and FOREIGN in setting.kinds:
+            out |= {k for k in setting.kinds if k != FOREIGN and k in institution.offered}
+    return frozenset(out)
+
+
 def supported(card: Card, template: SegmentTemplate, condition_id: str) -> frozenset[str]:
-    """The condition's alternatives the template's normal activity generates."""
-    return _kinds(card, condition_id) & template.kinds()
+    """The condition's codes the template's normal activity generates as the condition counts them
+    (abroad, for a foreign condition)."""
+    codes = frozenset(_condition_codes(card, condition_id))
+    if _foreign(card, condition_id):
+        return codes & template.foreign_codes()
+    return codes & template.kinds()
+
+
+def condition_met(card: Card, template: SegmentTemplate, condition_id: str) -> bool:
+    """Whether the template's normal activity generates something the condition counts."""
+    return not _kinds(card, condition_id) or bool(supported(card, template, condition_id))
+
+
+def missing_kinds(card: Card, template: SegmentTemplate, institution: Profile) -> tuple[str, ...]:
+    """Kinds the template would need for the card to fit, among those its customer type's settings
+    can make at this institution (code order, then ``FOREIGN``); empty when it fits or can't be
+    widened to fit."""
+    makeable = makeable_kinds(template.customer_type, institution)
+    abroad = _makeable_foreign(template.customer_type, institution)
+    missing: set[str] = set()
+    for condition in card.conditions:
+        if condition_met(card, template, condition.id):
+            continue
+        codes = frozenset(_condition_codes(card, condition.id))
+        if _foreign(card, condition.id):
+            addable = codes & abroad
+            if not addable:
+                return ()
+            missing |= addable | {FOREIGN}
+        else:
+            addable = codes & makeable
+            if not addable:
+                return ()
+            missing |= addable
+    return tuple(k for k in (*CODES, FOREIGN) if k in missing)
 
 
 def kind_words(kinds: Iterable[str]) -> list[str]:
@@ -92,7 +138,13 @@ def fits(card: Card, template: SegmentTemplate) -> list[str]:
     """Plain reasons the card doesn't fit the template, one per unmet condition; empty means it fits."""
     reasons = []
     for condition in card.conditions:
+        if condition_met(card, template, condition.id):
+            continue
         kinds = _kinds(card, condition.id)
-        if kinds and not kinds & template.kinds():
+        if FOREIGN in kinds:
+            codes = kinds - {FOREIGN}
+            reasons.append(f"{template.name} customers have no {_words(codes)} to or from other countries in "
+                           "their normal activity.")
+        else:
             reasons.append(f"{template.name} customers have no {_words(kinds)} in their normal activity.")
     return list(dict.fromkeys(reasons))

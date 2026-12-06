@@ -356,3 +356,57 @@ def test_a_count_range_without_a_whole_number_is_a_problem(key):
     found = problems(make(settings={key: R(0.2, 0.8), **extra}))
     assert any(p.startswith(SETTINGS[key].label) and "whole number" in p for p in found), found
     assert not any("whole number" in p for p in problems(make(settings={key: R(0.5, 1.5), **extra})))
+
+
+# ------------------------------------------------------------------ fit predicates (Codex I7)
+def _card(code: str, direction: str, country: str | None = None):
+    import dataclasses
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from stage_b.conftest import _simple_card
+
+    card = _simple_card(f"rf_{code.lower()}", code, direction)
+    if country:  # every dimension measures postings to or from this country
+        dims = tuple(dataclasses.replace(d, measure={**d.measure, "counterparty_country": country})
+                     for d in card.variation_dimensions)
+        card = dataclasses.replace(card, variation_dimensions=dims)
+    return card
+
+
+def test_a_count_whose_only_whole_draw_is_zero_generates_no_activity():
+    from redflag_sim.segments import fit
+
+    t = individual(settings={"check_deposits_per_month": R(0, 0.5)})
+    assert problems(t) == []  # zero check deposits is a valid choice ...
+    assert "CHECK_DEPOSIT" not in t.kinds()  # ... but it is no check-deposit activity
+    assert fit.fits(_card("CHECK_DEPOSIT", "credit"), t)
+    assert "CHECK_DEPOSIT" in individual(settings={"check_deposits_per_month": R(0, 1)}).kinds()
+
+
+def test_a_us_only_country_list_is_not_foreign_activity():
+    t = individual(settings={"foreign_wires_per_year": R(1, 4), "foreign_countries": ("US",)})
+    assert any(SETTINGS["foreign_countries"].label in p and "US" in p for p in problems(t)), problems(t)
+    assert "FOREIGN" not in t.kinds() and t.foreign_codes() == frozenset()
+    mixed = individual(settings={"foreign_wires_per_year": R(1, 4), "foreign_countries": ("US", "MX")})
+    assert any("US" in p for p in problems(mixed))
+    assert "FOREIGN" in mixed.kinds()  # MX is abroad
+
+
+def test_foreign_activity_in_one_direction_does_not_meet_a_condition_in_the_other():
+    """Outgoing foreign supplier wires don't make a segment fit a card on incoming foreign wires."""
+    from redflag_sim.segments import fit
+
+    importer = business(settings={"foreign_supplier_share": R(0.2, 0.4), "foreign_countries": ("MX",)})
+    assert importer.foreign_codes() == {"WIRE_OUT"}
+    incoming = _card("WIRE_IN", "credit", "MX")
+    outgoing = _card("WIRE_OUT", "debit", "MX")
+    assert fit.fits(outgoing, importer) == []
+    assert fit.fits(incoming, importer), "outgoing foreign wires met an incoming foreign-wire condition"
+    assert fit.supported(incoming, importer, "c1") == frozenset()
+    senders = individual(settings={"foreign_wires_per_year": R(2, 6), "foreign_countries": ("MX",)})
+    assert fit.fits(incoming, senders) == [] and fit.fits(outgoing, senders) == []
+    # Widening offers what would make the condition met, and nothing when no setting can.
+    assert fit.missing_kinds(incoming, importer, Profile.default()) == ()
+    assert set(fit.missing_kinds(incoming, individual(), Profile.default())) == {"WIRE_IN", "FOREIGN"}
