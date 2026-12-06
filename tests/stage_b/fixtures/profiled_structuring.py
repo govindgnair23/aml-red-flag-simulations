@@ -22,6 +22,7 @@ REUSE = False          # slot profile 0 used for a second customer
 REDECLARE = False      # the profiled customer's declared occupation and volume overwritten
 LEAK_PROFILE = False   # a memo quoting the slot profile's private profile_id
 LEAK_LABEL = False     # a memo naming the red flag in plain words
+EARLY_END = False      # the profiled customer's ordinary activity stops two months before the period ends
 
 
 def _days(n, span):
@@ -59,7 +60,8 @@ class Deposits:
 
 def build(settings=None):
     world = World(seed=SEED, branch_seed=BRANCH_SEED)
-    customer = world.add_profiled_customer(0, history_start=HISTORY[0], end=HISTORY[1])
+    end = date.fromisoformat(HISTORY[1]) - timedelta(days=61) if EARLY_END else HISTORY[1]
+    customer = world.add_profiled_customer(0, history_start=HISTORY[0], end=end)
     product = "business_checking" if customer.type == "business" else "checking"
     accounts = world.accounts_of(customer)
     for _ in range(SETTINGS["n_accounts"] - 1):

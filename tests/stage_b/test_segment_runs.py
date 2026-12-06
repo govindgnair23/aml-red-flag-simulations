@@ -317,6 +317,16 @@ def test_changed_ordinary_activity_is_feedback(tmp_path, structuring_card):
 
 
 @seatbelt_only
+def test_ordinary_activity_that_ends_early_is_feedback(tmp_path, structuring_card):
+    """Measured over the slot's whole history period: the missing last months are a shortfall."""
+    report = _episode(tmp_path, structuring_card, _knob(PROFILED, "EARLY_END"))
+    assert report.built
+    problems = [p for p in report.problems if "no longer matches slot profile 0" in p]
+    assert len(problems) == 1, report.problems
+    assert "No ordinary activity in 2 month(s)" in problems[0]
+
+
+@seatbelt_only
 def test_changed_declared_fields_are_feedback(tmp_path, structuring_card):
     report = _episode(tmp_path, structuring_card, _knob(PROFILED, "REDECLARE"))
     assert report.built

@@ -439,7 +439,8 @@ def _history_problems(slot: Slot, rows, owners, customers: list[dict[str, str]])
 
 def _profile_problems(slot: Slot, run: BuildRun) -> list[str]:
     """Runs with segments: every bank customer comes from its own slot profile, and its ordinary
-    activity matches that profile outside every intervention window of the episode (R91a).
+    activity matches that profile over the slot's history period (``history_start`` to
+    ``period_end``) outside every intervention window of the episode (R91a).
 
     The profiles are the slot's (the parent's copy), never the script's word: the exported
     ``answer/true_profiles.json`` only says which customer claims which profile.
@@ -461,6 +462,8 @@ def _profile_problems(slot: Slot, run: BuildRun) -> list[str]:
         w0, w1 = iv.get("window") or (None, None)
         if w0 and w1:
             windows.append((date.fromisoformat(str(w0)[:10]), date.fromisoformat(str(w1)[:10])))
+    # The slot's whole history period, so months a script left empty count as a shortfall.
+    period = (slot.history_start, slot.period_end) if slot.period_end is not None else None
     use = ("Create every bank customer with world.add_profiled_customer(n, history_start=..., end=...), "
            "where n indexes slot.json's profiles, each used once.")
     out: list[str] = []
@@ -484,7 +487,7 @@ def _profile_problems(slot: Slot, run: BuildRun) -> list[str]:
             continue
         out += _declared_problems(c, who, profile, index)
         own = [a["account_id"] for a in accounts if a["customer_id"] == cid]
-        found = mismatches(profile, rows, own, exclude=windows)
+        found = mismatches(profile, rows, own, exclude=windows, period=period)
         if found:
             out.append(
                 f"Customer {who}'s ordinary activity outside the red flag windows no longer matches slot profile "

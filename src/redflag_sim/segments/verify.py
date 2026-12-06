@@ -4,6 +4,7 @@ Measured on the customer's own accounts' exported rows, after any postings the i
 profile dropped, so a dropped posting shows up as a shortfall (a mismatch), never as a silent
 gap. Only whole calendar months count: those inside ``period`` when the caller gives it,
 else the months between the first and last month the rows touch (those two may be partial).
+A measured month with none of the customer's rows is a mismatch of its own.
 Months that touch an ``exclude`` window (e.g. a red flag's window) are skipped.
 """
 
@@ -33,6 +34,8 @@ class _Measure:
     totals: Counter[str] = field(default_factory=Counter)
     counts: Counter[str] = field(default_factory=Counter)
     suppliers: set[str] = field(default_factory=set)
+    #: Measured months holding at least one of the customer's rows.
+    active: set[date] = field(default_factory=set)
 
 
 def _month(d: date) -> date:
@@ -72,6 +75,7 @@ def _measure(
     for r in own:
         if _month(datetime.fromisoformat(r["ts"]).date()) not in measured:
             continue
+        out.active.add(_month(datetime.fromisoformat(r["ts"]).date()))
         code, amount = r["code"], float(Decimal(r["amount"]))
         foreign = r.get("counterparty_country") not in (None, "", "US")
         out.totals[code] += amount
@@ -151,6 +155,10 @@ def mismatches(
         return ["No whole month of ordinary activity to measure (outside the excluded windows)"]
     f = profile.facts
     found: list[str] = []
+    empty = [m for m in measure.months if m not in measure.active]
+    if empty:  # every profile has monthly activity; a silent month means the history stopped or paused
+        found.append(f"No ordinary activity in {len(empty)} month(s) of the period ("
+                     f"{', '.join(m.strftime('%Y-%m') for m in empty)})")
 
     def amount(label: str, fact: float, real: float) -> None:
         if abs(real - fact) > tolerance * max(abs(fact), 1.0):
