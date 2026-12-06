@@ -22,7 +22,7 @@ from redflag_sim.segments.vocabulary import SETTINGS
 from redflag_sim.stage_b import pipeline
 from redflag_sim.stage_b.accept import ApprovedDetector
 from redflag_sim.stage_b.allocate import AllocationError, FlagProfile, allocate
-from redflag_sim.stage_b.combine import read_tables
+from redflag_sim.stage_b.combine import CombineError, Source, combine, read_tables
 from redflag_sim.stage_b.episode import run_build, run_episode
 from redflag_sim.stage_b.generator import generate_episode
 from redflag_sim.stage_b.pipeline import COMPLETE, RunError, run_stage_b
@@ -323,6 +323,27 @@ def test_changed_declared_fields_are_feedback(tmp_path, structuring_card):
     problems = [p for p in report.problems if "declared" in p and "slot profile 0" in p]
     assert len(problems) == 1, report.problems
     assert "pilot" in problems[0] and "occupation" in problems[0] and "expected monthly volume" in problems[0]
+
+
+@seatbelt_only
+@pytest.mark.parametrize("knob", ["LEAK_PROFILE", "LEAK_LABEL"])
+def test_a_profile_id_or_flag_name_in_an_episode_memo_is_refused(tmp_path, structuring_card, knob):
+    """The in-sandbox export refuses it (feedback to the generator); combine refuses it again in the
+    parent, for a script whose tables were written some other way."""
+    leaky = _episode(tmp_path / "leaky", structuring_card, _knob(PROFILED, knob))
+    assert not leaky.built and "would leak" in leaky.error, leaky.error
+    good = _episode(tmp_path / "good", structuring_card, PROFILED)
+    assert good.ok, good.problems
+    world = tmp_path / "copy"
+    shutil.copytree(good.world_dir, world)
+    profile_id = good.slot.profiles[0]["profile_id"]
+    note = f"ref {profile_id}" if knob == "LEAK_PROFILE" else "Cash Structuring run"
+    transactions = world / "observable" / "transactions.csv"
+    lines = transactions.read_text().splitlines()
+    lines[1] = lines[1] + note  # the memo is the last column
+    transactions.write_text("\n".join(lines) + "\n")
+    with pytest.raises(CombineError, match="would leak"):
+        combine([Source("episode_001", world)], tmp_path / "out", tags=[STRUCT, FUNNEL])
 
 
 class ProfiledAuthor:

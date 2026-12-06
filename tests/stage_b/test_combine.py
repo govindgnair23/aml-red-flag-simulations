@@ -25,6 +25,7 @@ from redflag_sim.stage_b.combine import (
     read_tables,
 )
 from redflag_sim.world import World
+from redflag_sim.world.core import WorldInvariantError
 from redflag_sim.world.export import export
 from redflag_sim.world.institution import Profile
 
@@ -126,6 +127,69 @@ def test_a_flag_name_in_a_memo_is_refused(tmp_path, worlds):
     with pytest.raises(CombineError, match="leak"):
         combine([Source("episode_001", worlds["episode_001"]), Source("episode_002", tmp_path / "leaky")],
                 tmp_path / "out", tags=["rf_cash_structuring"])
+
+
+def _memo_world(out: Path, memo: str, *, profiled: bool = False) -> Path:
+    """A one-customer world whose card purchase carries ``memo``; ``profiled`` gives it a true profile."""
+    world = World(seed=5, branch_seed=BRANCH_SEED, institution=Profile.default())
+    if profiled:
+        from redflag_sim.segments.builtin import BUILTIN
+        from redflag_sim.segments.truth import draw_true_profile
+
+        true = draw_true_profile(world, BUILTIN["retail_salaried"], "probe/profile/0")
+        customer = world.add_profiled_customer(true, history_start="2024-07-01", end="2024-09-30")
+        account = world.accounts_of(customer)[0]
+    else:
+        customer = world.add_customer(occupation="chef", onboarded="2024-01-02")
+        account = world.open_account(customer, opened="2024-01-03", opening_balance=1000)
+    world.post(account, "debit", "CARD_PURCHASE", 12, "2024-08-05 12:31:00", memo=memo)
+    export(world, out)
+    return out
+
+
+@pytest.mark.parametrize("memo", ["re Cash Structuring", "CASH STRUCTURING", "funnel account top-up"])
+def test_a_plain_flag_name_in_a_memo_is_refused(tmp_path, worlds, memo):
+    leaky = _memo_world(tmp_path / "leaky", memo)
+    with pytest.raises(CombineError, match="leak"):
+        combine([Source("episode_001", worlds["episode_001"]), Source("episode_002", leaky)],
+                tmp_path / "out", tags=["rf_cash_structuring", "rf_funnel_account"])
+
+
+def test_a_pinned_profile_id_in_a_memo_is_refused(tmp_path, worlds):
+    import json
+
+    probe = _memo_world(tmp_path / "probe", "lunch", profiled=True)
+    (profile_id,) = [p["profile_id"] for p in
+                     json.loads((probe / "answer" / "true_profiles.json").read_text()).values()]
+    # The world's own export refuses it (the in-sandbox guard) ...
+    with pytest.raises(WorldInvariantError, match="leak"):
+        _memo_world(tmp_path / "inside", f"ref {profile_id.lower()}", profiled=True)
+    # ... and so does combine, for a script that wrote its tables some other way.
+    transactions = probe / "observable" / "transactions.csv"
+    assert ",lunch" in transactions.read_text()
+    transactions.write_text(transactions.read_text().replace(",lunch", f",ref {profile_id}"))
+    with pytest.raises(CombineError, match="leak"):
+        combine([Source("episode_001", worlds["episode_001"]), Source("episode_002", probe)],
+                tmp_path / "out", tags=["rf_cash_structuring"])
+
+
+def test_ordinary_vocabulary_does_not_trip_the_leak_guard(tmp_path, worlds):
+    from redflag_sim.segments.vocabulary import INDUSTRIES, OCCUPATIONS
+    from redflag_sim.world.rules import MERCHANTS
+
+    memo = "; ".join((*INDUSTRIES, *OCCUPATIONS, *MERCHANTS, "cash", "structuring costs", "account", "PAYROLL"))
+    fine = _memo_world(tmp_path / "fine", memo, profiled=True)
+    combined = combine([Source("episode_001", worlds["episode_001"]), Source("episode_002", fine)],
+                       tmp_path / "out", tags=["rf_cash_structuring", "rf_funnel_account"])
+    assert combined.owner
+
+
+def test_a_plain_name_that_is_ordinary_vocabulary_is_reported_not_guarded():
+    from redflag_sim.world.export import leak_phrases
+
+    phrases, collisions = leak_phrases(["rf_cash_structuring", "rf_bakery", "rf_retail_clerk", "evidence"])
+    assert phrases == {"cash structuring"}
+    assert collisions == {"rf_bakery": "bakery", "rf_retail_clerk": "retail clerk"}
 
 
 def test_background_sample_is_deterministic_and_sized():

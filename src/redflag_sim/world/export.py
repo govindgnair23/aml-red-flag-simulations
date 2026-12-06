@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -83,8 +84,53 @@ def _write(path: Path, columns: Sequence[str], rows: list[list[str]]) -> None:
         writer.writerows(rows)
 
 
-def _check_no_leak(tables: dict[str, list[list[str]]], tags: set[str]) -> None:
-    needles = {t.lower() for t in tags} | {"evidence"}
+#: The guard's fixed word for evidence; tags that are this word get no plain-name phrase.
+EVIDENCE_WORD = "evidence"
+
+
+def _vocabulary() -> tuple[str, ...]:
+    """Ordinary text the world itself writes or declares: a phrase found in it can't be guarded."""
+    from redflag_sim.segments.vocabulary import INDUSTRIES, OCCUPATIONS
+    from redflag_sim.world.institution import PLAIN_NAMES
+    from redflag_sim.world.rules import MERCHANTS
+
+    return tuple(v.lower() for v in (*INDUSTRIES, *OCCUPATIONS, *MERCHANTS, *PLAIN_NAMES.values(), "payroll"))
+
+
+def _phrase(text: str) -> re.Pattern[str]:
+    words = [re.escape(w) for w in text.split()]
+    return re.compile(r"(?<![a-z0-9])" + r"[\s_\-]+".join(words) + r"(?![a-z0-9])")
+
+
+def leak_phrases(tags: Iterable[str]) -> tuple[set[str], dict[str, str]]:
+    """The plain-language names of red flag ids (``rf_cash_structuring`` -> ``cash structuring``).
+
+    Returns the phrases to guard and, separately, the ones that are ordinary vocabulary (an
+    industry, occupation, merchant or transaction name the world writes itself): guarding
+    those would refuse ordinary rows, so they are reported instead (tag -> phrase).
+    """
+    vocabulary = _vocabulary()
+    phrases: set[str] = set()
+    collisions: dict[str, str] = {}
+    for tag in sorted(set(tags)):
+        phrase = " ".join(tag.lower().removeprefix("rf_").replace("_", " ").split())
+        if not phrase or phrase == EVIDENCE_WORD:
+            continue
+        if any(_phrase(phrase).search(v) for v in vocabulary):
+            collisions[tag] = phrase
+        else:
+            phrases.add(phrase)
+    return phrases, collisions
+
+
+def _check_no_leak(
+    tables: dict[str, list[list[str]]], tags: set[str], *, private: Iterable[str] = (),
+) -> None:
+    """Refuse any observable value holding an evidence tag or flag id, a flag's plain-language
+    name (case-insensitive, as a phrase) or a ``private`` token (e.g. a pinned profile id)."""
+    needles = {t.lower() for t in tags} | {EVIDENCE_WORD} | {p.lower() for p in private if p}
+    phrases, _ = leak_phrases(tags)
+    patterns = [(p, _phrase(p)) for p in sorted(phrases)]
     for table, rows in tables.items():
         for row in rows:
             for cell in row:
@@ -93,6 +139,11 @@ def _check_no_leak(tables: dict[str, list[list[str]]], tags: set[str]) -> None:
                     if needle in lowered:
                         raise WorldInvariantError(
                             f"observable {table}.csv would leak {needle!r} in value {cell!r}"
+                        )
+                for phrase, pattern in patterns:
+                    if pattern.search(lowered):
+                        raise WorldInvariantError(
+                            f"observable {table}.csv would leak the red flag name {phrase!r} in value {cell!r}"
                         )
 
 
@@ -112,7 +163,7 @@ def export(world: World, out_dir: Path | str) -> ExportPaths:
         "branches": _rows(world.branches, COLUMNS["branches"]),
     }
     tags = {t.evidence for t in ledger if t.evidence}
-    _check_no_leak(tables, tags)
+    _check_no_leak(tables, tags, private=[p.profile_id for p in world.true_profiles.values()])
     for table, rows in tables.items():
         _write(observable_dir / f"{table}.csv", COLUMNS[table], rows)
 

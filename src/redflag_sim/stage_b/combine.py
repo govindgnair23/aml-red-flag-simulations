@@ -96,7 +96,8 @@ def combine(sources: Sequence[Source], out_dir: Path, *, tags: Iterable[str] = (
     """Union the sources' observable tables into ``out_dir/observable``.
 
     ``tags`` are the run's red flag ids (every approved card); none may appear in an
-    observable value, nor may any evidence tag a source recorded.
+    observable value, nor may its plain-language name, any evidence tag a source recorded,
+    or any source's pinned profile id.
     """
     if not sources:
         raise CombineError("nothing to combine")
@@ -110,6 +111,7 @@ def combine(sources: Sequence[Source], out_dir: Path, *, tags: Iterable[str] = (
     evidence: list[tuple[str, str, str]] = []
     true_profiles: dict[str, dict] = {}
     leak_tags = set(tags)
+    private: set[str] = set()  # every pinned profile id: never in an observable value
     for source in sources:
         own = read_tables(source.world_dir / "observable")
         if branches is None:
@@ -140,6 +142,7 @@ def combine(sources: Sequence[Source], out_dir: Path, *, tags: Iterable[str] = (
                 if cid not in customers:
                     raise CombineError(f"{source.name} has a true profile for {cid}, which is not one of its customers")
                 true_profiles[cid] = profile
+                private.add(str(profile.get("profile_id", "")))
     assert branches is not None
     tables["branches"] = branches
     # Sorted by ID, so row position says nothing about which customers are an episode's subjects.
@@ -148,7 +151,8 @@ def combine(sources: Sequence[Source], out_dir: Path, *, tags: Iterable[str] = (
     tables["transactions"].sort(key=lambda r: (r["ts"], r["txn_id"]))
     _check_keys(tables)
     try:
-        _check_no_leak({t: [[r[c] for c in COLUMNS[t]] for r in rows] for t, rows in tables.items()}, leak_tags)
+        _check_no_leak({t: [[r[c] for c in COLUMNS[t]] for r in rows] for t, rows in tables.items()}, leak_tags,
+                       private=private)
     except WorldInvariantError as exc:
         raise CombineError(str(exc)) from None
     observable = out_dir / "observable"

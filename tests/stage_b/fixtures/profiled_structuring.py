@@ -20,6 +20,8 @@ NO_PROFILE = False     # a second bank customer made with add_customer, not from
 CHANGE_NORMAL = False  # extra ordinary card purchases on the profiled customer every month
 REUSE = False          # slot profile 0 used for a second customer
 REDECLARE = False      # the profiled customer's declared occupation and volume overwritten
+LEAK_PROFILE = False   # a memo quoting the slot profile's private profile_id
+LEAK_LABEL = False     # a memo naming the red flag in plain words
 
 
 def _days(n, span):
@@ -78,6 +80,11 @@ def build(settings=None):
                 ts = datetime.combine(month + timedelta(days=i % 27), time(10 + i % 8, (7 * i + 3) % 60))
                 world.post(accounts[0], "debit", "CARD_PURCHASE", 3 + i % 4, ts, counterparty_name="Corner Deli")
             month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+    if LEAK_PROFILE or LEAK_LABEL:
+        note = (f"ref {world.true_profiles[customer.customer_id].profile_id}" if LEAK_PROFILE
+                else "Cash Structuring run")
+        world.post(accounts[0], "debit", "CARD_PURCHASE", 14, datetime.combine(WINDOW[0], time(13, 5)),
+                   counterparty_name="Corner Deli", memo=note)
     if REUSE:
         world.add_profiled_customer(0, history_start=HISTORY[0], end=HISTORY[1])
     if REDECLARE:

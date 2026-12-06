@@ -59,7 +59,7 @@ When `slot.json` lists `profiles`, every bank customer in the episode comes from
 - Draw every time of day with `ctx.time_on` (or a named draw), including for the planted activity. Never compute a time from a loop index or reuse one fixed clock: the checks report times that step by a minute, share a minute past the hour or repeat.
 - Use believable amounts, times and counterparties for ordinary activity. Keep balances non-negative: open accounts with a few thousand dollars and let money arrive before it leaves.
 - Use the card's settings and nothing extreme beyond them.
-- Never put a flag id, a card id or words like "evidence", "red flag", "structuring" or "funnel" into names, memos or counterparty fields.
+- Never put a flag id, a card id, a red flag's name, a profile id or words like "evidence", "red flag", "structuring" or "funnel" into names, memos or counterparty fields; the export refuses a profile id or a red flag's name in any observable value.
 
 ## How you are checked
 
