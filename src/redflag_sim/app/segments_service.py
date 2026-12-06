@@ -238,7 +238,10 @@ class SegmentsMixin:
         self._require(session)
         return self._store_draft(template, {})
 
-    def _store_draft(self, template: SegmentTemplate, record: dict[str, Any]) -> int:
+    def _store_draft(self, template: SegmentTemplate, record: dict[str, Any], *,
+                     about_revision: int | None = None) -> int:
+        """Save ``template`` as the next version. ``about_revision``: the "about" revision the author was
+        given (a draft job's snapshot); else today's."""
         if not SEGMENT_ID.fullmatch(template.segment_id):
             raise AppError("A segment id is 2 to 48 lower-case letters, digits or underscores, starting with a "
                            "letter.")
@@ -250,7 +253,7 @@ class SegmentsMixin:
             raise NotAllowed("Nothing changed since the last version of this segment.")
         version = rows[-1]["version"] + 1 if rows else 1
         new = replace(template, version=version)
-        about = int(self.institution_about().get("revision", 0))
+        about = int(self.institution_about().get("revision", 0)) if about_revision is None else int(about_revision)
         self.store.run(
             "INSERT INTO segments(segment_id, version, name, template, sha256, state, created, about_revision) "
             "VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)",
@@ -743,9 +746,10 @@ class SegmentsMixin:
         author = self._author()
         jobs.progress(self.store, job["id"], f"Drafting {name}")
         added = payload.get("added_kinds")
+        about = self.institution_about()  # one snapshot: what the author is given is what the version records
         try:
             result = draft(
-                name, description, self.institution_about(), institution,
+                name, description, about, institution,
                 frozenset(payload.get("planned_kinds") or ()), author,
                 self.paths.runs / f"segment_draft_{job['id']}", answers=answers, base=base,
                 segment_id=payload["segment_id"], added_kinds=frozenset(added) if added is not None else None)
@@ -768,7 +772,7 @@ class SegmentsMixin:
             "from_version": base.version if base is not None else None, "answers": answers,
             **{k: v for k, v in notes.items() if k != "planned_card_ids"},
             "changed_keys": list(result.changed), "forced_keys": list(result.forced),
-        })
+        }, about_revision=int(about.get("revision", 0)))
         stored = dict(self.store.setting("segment_draft_notes") or {})
         stored.setdefault(template.segment_id, {})[str(version)] = notes
         self.store.set_setting("segment_draft_notes", stored)

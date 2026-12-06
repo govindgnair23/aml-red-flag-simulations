@@ -587,3 +587,25 @@ def test_a_widening_that_rebalances_shares_but_keeps_every_activity_is_accepted(
     assert "card" in author.calls[1]["message"].lower()  # the repair names the activity it dropped
     assert base.kinds() | {"CASH_DEPOSIT"} <= result.template.kinds()
     assert "card_share_of_receipts" in result.forced  # kept: the shares must still add up to 100%
+
+
+# ------------------------------------------------------------------ the "about" revision of a draft (Codex minor)
+def test_a_draft_records_the_about_revision_the_author_was_given(tmp_path):
+    class ChangingAuthor(FakeAuthor):
+        """Saves a new "about" revision while the model call is in flight."""
+
+        def run(self, **kwargs):
+            service.save_institution_about(session, "regional", ["retail", "commercial real estate"])
+            return super().run(**kwargs)
+
+    author = ChangingAuthor([{"template.json": SHOPS}])
+    service, session = _service(tmp_path, author)
+    job_id = service.draft_segment(session, "Corner shops", "Small local shops", [])
+    jobs.run_pending(service)
+    assert jobs.get(service.store, job_id)["state"] == "done", jobs.get(service.store, job_id)["error"]
+    assert "community" in author.calls[0]["message"] and "regional" not in author.calls[0]["message"]
+    assert service.institution_about()["revision"] == 2
+    row = service.store.one("SELECT about_revision FROM segments WHERE segment_id = 'corner_shops'")
+    assert row["about_revision"] == 1  # what the author saw, not what was saved meanwhile
+    [saved] = [e for e in service.audit("segment:corner_shops") if e["event"] == "segment_saved"]
+    assert saved["record"]["about_revision"] == 1
