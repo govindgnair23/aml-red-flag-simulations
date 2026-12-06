@@ -313,7 +313,8 @@ def _base_problems(template: SegmentTemplate, base: SegmentTemplate, institution
     """(problems, changed keys, forced keys) of an edit of ``base``.
 
     Every edit keeps the customer type, the industries and every setting. A widening
-    (``added_kinds``) may change only settings that make an added kind, and never narrows a
+    (``added_kinds``) keeps every activity kind the base generates (``base.kinds() <=
+    template.kinds()``), may change only settings that make an added kind, and never narrows a
     range (R92). A redraft from answers (``asked``) may change only the settings asked about.
     A change outside that is kept only when validation needs it (the template is valid with it and
     reverting it alone makes it invalid); it is then reported as forced. Otherwise it is a problem,
@@ -329,6 +330,13 @@ def _base_problems(template: SegmentTemplate, base: SegmentTemplate, institution
     changed = tuple(k for k in SETTINGS if k in template.settings and template.settings[k] != base.settings.get(k))
     if added_kinds is None and asked is None:
         return problems, changed, ()
+    if added_kinds is not None:  # a widening adds activity; it never takes away what the segment had
+        lost = base.kinds() - template.kinds()
+        if lost:
+            labels = [SETTINGS[k].label for k in SETTINGS if k in base.settings and SETTINGS[k].kinds & lost]
+            problems.append(f"keep the activity this segment already has: {', '.join(kind_words(lost))} would no "
+                            f"longer happen; keep {', '.join(labels)} above zero and rebalance the other "
+                            "settings around them")
     forced: list[str] = []
     valid = not validate_template(template, institution)
     for key in changed:

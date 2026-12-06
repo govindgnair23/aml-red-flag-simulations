@@ -552,3 +552,38 @@ def test_an_answers_redraft_records_what_changed(tmp_path):
     service.answer_questions(session, "corner_shops", {"cash_share_of_receipts": "About a third."})
     jobs.run_pending(service)
     assert service.segment_draft_notes("corner_shops", 2)["changed"] == ["Share of receipts paid in cash"]
+
+
+# ------------------------------------------------------------------ widening keeps activity (Codex I8)
+def _card_only() -> SegmentTemplate:
+    return SegmentTemplate.from_dict(_base_dict(
+        BUILTIN["small_business"], cash_share_of_receipts={"low": 0.0, "high": 0.0},
+        card_share_of_receipts={"low": 1.0, "high": 1.0}, check_share_of_receipts={"low": 0.0, "high": 0.0}))
+
+
+def test_a_widening_that_drops_existing_activity_is_refused(tmp_path):
+    """Card-only to cash-only: both changes look forced (the shares must add to 100%), but card
+    receipts would vanish."""
+    base = _card_only()
+    assert "ACH_CREDIT" in base.kinds() and "CASH_DEPOSIT" not in base.kinds()
+    cash_only = _base_dict(base, cash_share_of_receipts={"low": 1.0, "high": 1.0},
+                           card_share_of_receipts={"low": 0.0, "high": 0.0})
+    author = FakeAuthor([{"template.json": cash_only}])
+    with pytest.raises(SegmentAuthorError) as info:
+        draft(base.name, base.description, ABOUT, Profile.default(), frozenset({"CASH_DEPOSIT"}), author,
+              tmp_path / "ws", base=base, added_kinds=frozenset({"CASH_DEPOSIT"}))
+    assert "card" in str(info.value).lower() and "keep" in str(info.value)
+
+
+def test_a_widening_that_rebalances_shares_but_keeps_every_activity_is_accepted(tmp_path):
+    base = _card_only()
+    cash_only = _base_dict(base, cash_share_of_receipts={"low": 1.0, "high": 1.0},
+                           card_share_of_receipts={"low": 0.0, "high": 0.0})
+    mixed = _base_dict(base, cash_share_of_receipts={"low": 0.05, "high": 0.2},
+                       card_share_of_receipts={"low": 0.8, "high": 1.0})
+    author = FakeAuthor([{"template.json": cash_only}, {"template.json": mixed}])
+    result = draft(base.name, base.description, ABOUT, Profile.default(), frozenset({"CASH_DEPOSIT"}), author,
+                   tmp_path / "ws", base=base, added_kinds=frozenset({"CASH_DEPOSIT"}))
+    assert "card" in author.calls[1]["message"].lower()  # the repair names the activity it dropped
+    assert base.kinds() | {"CASH_DEPOSIT"} <= result.template.kinds()
+    assert "card_share_of_receipts" in result.forced  # kept: the shares must still add up to 100%
