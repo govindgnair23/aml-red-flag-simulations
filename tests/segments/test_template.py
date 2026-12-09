@@ -43,7 +43,8 @@ def business(**overrides) -> SegmentTemplate:
     base = {
         "segment_id": "restaurant", "version": 1, "name": "Restaurants",
         "description": "Small restaurants", "customer_type": "business",
-        "industries": ("restaurant", "cafe"), "settings": settings, "planned_kinds": frozenset(),
+        "industries": ("Restaurants and Other Eating Places", "Drinking Places (Alcoholic Beverages)"),
+        "settings": settings, "planned_kinds": frozenset(),
     }
     base.update(overrides)
     return SegmentTemplate(**base)
@@ -74,13 +75,34 @@ def problems(t: SegmentTemplate, institution: Profile | None = None) -> list[str
 
 
 def test_vocabulary_is_fixed_and_neutral():
-    assert 25 <= len(INDUSTRIES) <= 40 and 25 <= len(OCCUPATIONS) <= 40
-    assert "restaurant" in INDUSTRIES and "nurse" in OCCUPATIONS
+    assert 25 <= len(OCCUPATIONS) <= 40 and "nurse" in OCCUPATIONS
     assert "US" in COUNTRIES and "ZZ" not in COUNTRIES
     for setting in SETTINGS.values():
         assert setting.kinds <= set(CODES) | {"FOREIGN"}
         assert setting.customer_types <= {"individual", "business"}
     assert PAYROLL_PER_EMPLOYEE == R(2_800, 4_200)
+
+
+def test_industries_are_the_naics_2022_industry_groups():
+    from redflag_sim.segments.naics import NAICS_INDUSTRY_GROUPS
+
+    assert len(NAICS_INDUSTRY_GROUPS) == 298
+    assert all(len(code) == 4 and code.isdigit() for code in NAICS_INDUSTRY_GROUPS)
+    assert INDUSTRIES == tuple(NAICS_INDUSTRY_GROUPS.values())
+    assert len(set(INDUSTRIES)) == len(INDUSTRIES)
+    assert NAICS_INDUSTRY_GROUPS["1111"] == "Oilseed and Grain Farming"
+    assert NAICS_INDUSTRY_GROUPS["1121"] == "Cattle Ranching and Farming"
+    assert NAICS_INDUSTRY_GROUPS["7225"] == "Restaurants and Other Eating Places"
+    assert NAICS_INDUSTRY_GROUPS["7132"] == "Gambling Industries"
+    # government, the postal service and private households are not business customers
+    assert not [c for c in NAICS_INDUSTRY_GROUPS if c.startswith("92") or c in ("4911", "8141")]
+    assert "restaurant" not in INDUSTRIES  # the old hand-written words are gone
+
+
+def test_a_farm_segment_is_expressible():
+    farm = business(industries=("Oilseed and Grain Farming", "Cattle Ranching and Farming"),
+                    settings={**business().settings, "seasonality": ("summer_peak",)})
+    assert problems(farm) == []
 
 
 def test_the_builtin_shapes_are_valid():
@@ -116,7 +138,9 @@ def test_industries_outside_the_vocabulary_are_refused():
     with pytest.raises(TemplateError, match="nurse"):  # an occupation on a business segment
         business(industries=("nurse",))
     with pytest.raises(TemplateError):
-        individual(industries=("restaurant",))
+        individual(industries=("Restaurants and Other Eating Places",))
+    with pytest.raises(TemplateError, match="restaurant"):  # the pre-NAICS words are refused
+        business(industries=("restaurant",))
 
 
 def test_unknown_planned_kind_is_refused():

@@ -5,7 +5,7 @@ version: 1
 name: Small business
 description: Local shops and practices with a few staff
 customer_type: business
-industries: [hardware store, restaurant, dental office]
+industries: [Building Material and Supplies Dealers, Restaurants and Other Eating Places, Offices of Dentists]
 settings:
   monthly_revenue: {low: 15000, high: 30000}
   cash_share_of_receipts: {low: 0.05, high: 0.15}    # about 10% cash

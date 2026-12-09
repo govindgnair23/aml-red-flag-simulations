@@ -142,7 +142,9 @@ def vocabulary_text() -> str:
                   if set(s.customer_types) == types]
         lines.append("")
     lines += [
-        "Industries (the `industries` of a business segment): " + ", ".join(INDUSTRIES),
+        ("Industries (the `industries` of a business segment; NAICS 2022 industry groups, one per line, "
+         "copied exactly as quoted):"),
+        *(f'- "{industry}"' for industry in INDUSTRIES),
         "",
         "Occupations (the `industries` of an individual segment): " + ", ".join(OCCUPATIONS),
     ]

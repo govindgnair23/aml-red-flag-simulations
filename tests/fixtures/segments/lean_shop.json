@@ -4,7 +4,7 @@
   "name": "Lean small shops",
   "description": "Small shops whose costs run close to their takings",
   "customer_type": "business",
-  "industries": ["convenience store", "hardware store", "florist"],
+  "industries": ["Grocery and Convenience Retailers", "Building Material and Supplies Dealers", "Florists"],
   "settings": {
     "monthly_revenue": {"low": 15000, "high": 25000},
     "cash_share_of_receipts": {"low": 0.3, "high": 0.6},

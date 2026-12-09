@@ -184,8 +184,18 @@ class SegmentsMixin:
 
     # ------------------------------------------------------------------ templates
     def ensure_builtin_segments(self) -> None:
-        """Add the built-in templates as drafts, version 1, the first time the app starts (R94a)."""
+        """Add the built-in templates as drafts, version 1, the first time the app starts (R94a).
+
+        A built-in whose only row is still that version-1 draft was never approved or redrafted,
+        so it is refreshed to the current built-in (for example after the industry vocabulary
+        changed); any other history is left as it is.
+        """
         for t in BUILTIN.values():
+            self.store.run(
+                "UPDATE segments SET name = ?, template = ?, sha256 = ? "
+                "WHERE segment_id = ? AND version = 1 AND state = 'draft' AND sha256 != ? "
+                "AND (SELECT COUNT(*) FROM segments WHERE segment_id = ?) = 1",
+                t.name, json.dumps(t.to_dict()), t.sha256(), t.segment_id, t.sha256(), t.segment_id)
             self.store.run(
                 "INSERT OR IGNORE INTO segments(segment_id, version, name, template, sha256, state, created) "
                 "SELECT ?, ?, ?, ?, ?, 'draft', ? WHERE NOT EXISTS (SELECT 1 FROM segments WHERE segment_id = ?)",

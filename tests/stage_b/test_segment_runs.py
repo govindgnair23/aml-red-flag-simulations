@@ -54,7 +54,7 @@ SHAPES = {STRUCT: (("deposit_burst", "cash_deposits"),), FUNNEL: (("regional_cas
 def _wire_only() -> SegmentTemplate:
     """Small importers: cash and card receipts, supplier wires abroad; no ATM, teller cash out or P2P."""
     data = BUSINESS.to_dict()
-    data.update(segment_id="small_importer", name="Small importer", industries=["clothing store"])
+    data.update(segment_id="small_importer", name="Small importer", industries=["Clothing and Clothing Accessories Retailers"])
     data["settings"]["foreign_supplier_share"] = {"low": 0.2, "high": 0.4}
     data["settings"]["foreign_countries"] = ["CA", "MX"]
     return SegmentTemplate.from_dict(data)

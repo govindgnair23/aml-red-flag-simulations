@@ -187,9 +187,9 @@ def test_ordinary_vocabulary_does_not_trip_the_leak_guard(tmp_path, worlds):
 def test_a_plain_name_that_is_ordinary_vocabulary_is_reported_not_guarded():
     from redflag_sim.world.export import leak_phrases
 
-    phrases, collisions = leak_phrases(["rf_cash_structuring", "rf_bakery", "rf_retail_clerk", "evidence"])
+    phrases, collisions = leak_phrases(["rf_cash_structuring", "rf_florists", "rf_retail_clerk", "evidence"])
     assert phrases == {"cash structuring"}
-    assert collisions == {"rf_bakery": "bakery", "rf_retail_clerk": "retail clerk"}
+    assert collisions == {"rf_florists": "florists", "rf_retail_clerk": "retail clerk"}
 
 
 def test_background_sample_is_deterministic_and_sized():

@@ -39,7 +39,7 @@ STALE = "card.yaml"
 #: A valid business template the fake author writes (with some cash, so it can hold cash deposits).
 SHOPS = {
     "customer_type": "business",
-    "industries": ["convenience store", "grocery store"],
+    "industries": ["Grocery and Convenience Retailers", "Specialty Food Retailers"],
     "settings": {
         "monthly_revenue": {"low": 20000, "high": 60000},
         "cash_share_of_receipts": {"low": 0.2, "high": 0.4},
@@ -109,7 +109,7 @@ def test_each_turn_gets_a_fresh_workspace(tmp_path):
     author = FakeAuthor([{"template.json": _with(rent={"low": 5, "high": 1})}, {"template.json": SHOPS}],
                         plant={STALE: "stale"})
     template = _draft(author, workspace)
-    assert template.industries == ("convenience store", "grocery store")
+    assert template.industries == ("Grocery and Convenience Retailers", "Specialty Food Retailers")
     assert len(author.calls) == 2  # a draft and a repair
     for call in author.calls:
         assert STALE not in call["files"]
@@ -144,7 +144,9 @@ def test_the_draft_prompt_renders_the_vocabulary_and_its_rule(tmp_path):
     prompt = author.calls[0]["system_prompt"]
     assert "Share of receipts paid in cash" in prompt and "% of gross receipts by value" in prompt
     assert "you may only use these settings" in prompt.lower()
-    assert "convenience store" in prompt and "nurse" in prompt
+    assert "Grocery and Convenience Retailers" in prompt and "nurse" in prompt
+    # NAICS titles hold commas, so each industry is a line of its own, quoted as written
+    assert '\n- "Greenhouse, Nursery, and Floriculture Production"\n' in prompt
     # code sets who the segment is; the model only fills in the settings
     assert (template.segment_id, template.name) == ("corner_shops", "Corner shops")
     assert author.calls[0]["tools"] == []
@@ -208,7 +210,7 @@ def test_a_widening_never_narrows_or_changes_industries(tmp_path):
     base = BUILTIN["small_business"]
     narrowed = _base_dict(base, foreign_supplier_share={"low": 0.0, "high": 0.2}, foreign_countries=["MX"],
                           regular_suppliers={"low": 2, "high": 3})  # makes the added kind, but narrows
-    narrowed["industries"] = ["restaurant"]
+    narrowed["industries"] = ["Restaurants and Other Eating Places"]
     author = FakeAuthor([{"template.json": narrowed}])
     with pytest.raises(SegmentAuthorError) as info:
         draft(base.name, base.description, ABOUT, Profile.default(), frozenset({"WIRE_OUT", "FOREIGN"}),

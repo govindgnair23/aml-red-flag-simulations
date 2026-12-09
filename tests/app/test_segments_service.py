@@ -167,6 +167,21 @@ def test_builtins_appear_as_drafts_needing_one_approval(svc):
         service.approve_segment(session, RETAIL)
 
 
+def test_an_untouched_builtin_draft_is_refreshed_on_start_and_anything_else_is_left(svc):
+    service, _session = svc
+    stale = {**BUILTIN[BUSINESS].to_dict(), "industries": ["hardware store", "restaurant", "dental office"]}
+    service.store.run("UPDATE segments SET template = ?, sha256 = ? WHERE segment_id = ?",
+                      json.dumps(stale), "stale", BUSINESS)
+    service.store.run("UPDATE segments SET template = ?, sha256 = ? WHERE segment_id = ?",
+                      json.dumps({**BUILTIN[RETAIL].to_dict(), "name": "Edited"}), "edited", RETAIL)
+    service.store.run("UPDATE segments SET state = 'approved' WHERE segment_id = ?", RETAIL)
+    restarted = Service(service.paths, token=TOKEN, port=PORT)
+    assert restarted.segment(BUSINESS) == BUILTIN[BUSINESS]  # the untouched draft now holds NAICS titles
+    kept = restarted.store.one("SELECT * FROM segments WHERE segment_id = ?", RETAIL)
+    assert kept["sha256"] == "edited" and json.loads(kept["template"])["name"] == "Edited"
+    assert len(restarted.store.all("SELECT * FROM segments")) == len(BUILTIN)
+
+
 def test_saving_needs_a_session_and_a_valid_template(svc):
     service, session = svc
     template = dataclasses.replace(BUILTIN[BUSINESS], name="Corner shops")
@@ -360,7 +375,7 @@ def test_a_mixed_clash_blocks_every_run_on_its_segments(svc, fake_checks):
 
 def _corner_shop() -> SegmentTemplate:
     data = BUILTIN[BUSINESS].to_dict()
-    data.update(segment_id="corner_shop", name="Corner shop", industries=["convenience store"])
+    data.update(segment_id="corner_shop", name="Corner shop", industries=["Grocery and Convenience Retailers"])
     return SegmentTemplate.from_dict(data)
 
 

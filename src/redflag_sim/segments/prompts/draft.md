@@ -23,7 +23,7 @@ Write `/template.json`:
 ```json
 {
   "customer_type": "business",
-  "industries": ["restaurant", "cafe"],
+  "industries": ["Restaurants and Other Eating Places", "Drinking Places (Alcoholic Beverages)"],
   "settings": {
     "monthly_revenue": {"low": 40000, "high": 120000},
     "cash_share_of_receipts": {"low": 0.25, "high": 0.45},

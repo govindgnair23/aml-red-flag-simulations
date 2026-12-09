@@ -4,7 +4,7 @@
   "name": "Small restaurants",
   "description": "Independent restaurants and cafes with a few staff",
   "customer_type": "business",
-  "industries": ["restaurant", "cafe", "bakery"],
+  "industries": ["Restaurants and Other Eating Places", "Drinking Places (Alcoholic Beverages)", "Specialty Food Retailers"],
   "settings": {
     "monthly_revenue": {"low": 40000, "high": 90000},
     "cash_share_of_receipts": {"low": 0.2, "high": 0.45},

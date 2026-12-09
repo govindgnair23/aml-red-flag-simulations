@@ -26,6 +26,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from redflag_sim.segments.naics import NAICS_INDUSTRY_GROUPS
+
 SettingKind = Literal["range", "choice", "countries"]
 
 
@@ -123,14 +125,8 @@ ATM_MEAN = 96.0
 WIRE_AMOUNT = Range(0.05, 0.15)
 WIRE_OUT_SHARE = 0.5
 
-INDUSTRIES: tuple[str, ...] = (
-    "restaurant", "cafe", "bakery", "hardware store", "grocery store", "pharmacy", "hair salon",
-    "dry cleaner", "auto repair", "car wash", "florist", "bookstore", "clothing store",
-    "furniture store", "gym", "dental office", "veterinary clinic", "accounting firm",
-    "law office", "real estate agency", "construction contractor", "plumbing service",
-    "landscaping service", "cleaning service", "print shop", "photography studio",
-    "convenience store", "laundromat", "pet shop", "medical clinic",
-)
+#: A business segment's industries: the NAICS 2022 four-digit industry group titles (``naics``).
+INDUSTRIES: tuple[str, ...] = tuple(NAICS_INDUSTRY_GROUPS.values())
 
 OCCUPATIONS: tuple[str, ...] = (
     "nurse", "teacher", "accountant", "software developer", "electrician", "plumber", "cashier",
