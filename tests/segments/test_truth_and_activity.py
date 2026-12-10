@@ -311,3 +311,28 @@ def test_an_empty_occupation_or_industry_list_is_refused(ctype: str) -> None:
     found = validate_template(replace(base, industries=()), Profile.default())
     word = "occupation" if ctype == "individual" else "industry"
     assert any(word in p for p in found), found
+
+
+# ------------------------------------------------------------------ seasonality
+def test_autumn_peak_raises_receipts_in_september_to_november(tmp_path: Path) -> None:
+    from redflag_sim.world.rules import season_factor
+
+    assert [season_factor("autumn_peak", m) for m in range(1, 13)] == [1.0] * 8 + [1.3] * 3 + [1.0]
+    farm = replace(RESTAURANT, segment_id="family_farms", name="Family farms",
+                   industries=("Oilseed and Grain Farming", "Cattle Ranching and Farming"),
+                   settings={**RESTAURANT.settings, "seasonality": ("autumn_peak",)})
+    assert validate_template(farm, Profile.default()) == []
+    start, end = date(2025, 1, 1), date(2025, 12, 31)
+    world, (c,) = _profiled_world(7, (farm,), start=start, end=end)
+    assert world.true_profiles[c.customer_id].facts["seasonality"] == "autumn_peak"
+    rows = _rows(world, tmp_path)
+    accounts = {a.account_id for a in world.accounts_of(c)}
+    receipts = [0.0] * 13
+    for r in rows:
+        if r["account_id"] in accounts and r["direction"] == "credit" and r["code"] in (
+                "CASH_DEPOSIT", "ACH_CREDIT", "CHECK_DEPOSIT"):
+            receipts[int(r["ts"][5:7])] += float(r["amount"])
+    harvest, spring = sum(receipts[9:12]) / 3, sum(receipts[3:6]) / 3
+    assert harvest > 1.15 * spring
+    assert verify.mismatches(world.true_profiles[c.customer_id], rows, sorted(accounts),
+                             period=(start, end)) == []

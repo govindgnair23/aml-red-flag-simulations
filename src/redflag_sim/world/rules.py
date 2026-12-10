@@ -415,6 +415,7 @@ SEASON_FACTORS: dict[str, dict[int, float]] = {
     "summer_peak": {6: 1.3, 7: 1.3, 8: 1.3},
     "winter_peak": {12: 1.3, 1: 1.3, 2: 1.3},
     "year_end_peak": {11: 1.4, 12: 1.4},
+    "autumn_peak": {9: 1.3, 10: 1.3, 11: 1.3},
 }
 #: Month-to-month variation of a monthly total around its profile value.
 MONTHLY_VARIATION = Normal(1.0, 0.05, low=0.85, high=1.15)

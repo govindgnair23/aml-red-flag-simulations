@@ -97,7 +97,7 @@ SETTINGS: dict[str, Setting] = dict([
        "% of supplier payments by value", _BIZ, ("WIRE_OUT", "FOREIGN")),
     _s("rent", "Monthly rent", "range", "$", _BIZ, ("BILL_PAY",)),
     _s("seasonality", "Seasonality", "choice", "", _BIZ,
-       choices=("none", "summer_peak", "winter_peak", "year_end_peak")),
+       choices=("none", "summer_peak", "winter_peak", "autumn_peak", "year_end_peak")),
     _s("years_trading", "Years trading", "range", "years", _BIZ),
     # both
     _s("foreign_countries", "Countries of foreign counterparties", "countries", "", BOTH),
