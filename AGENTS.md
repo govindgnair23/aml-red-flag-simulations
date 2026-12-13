@@ -36,6 +36,63 @@ Rules:
 - When a change alters architecture or contracts, update `docs/architecture.md` in the same PR.
 - Use `/ce:compound` after resolving anything surprising: sandbox issues, detector failure modes, model behavior, invariant edge cases.
 
+## Advisor and reviewer (Codex CLI)
+
+This section is for Claude Code. If you are Codex, or were called as the advisor or reviewer, skip it: answer the prompt you were given and don't call another model.
+
+Two OpenAI models act as a second opinion. Call them through the local Codex CLI (`codex login` is already set up), always read-only:
+
+- **Advisor:** GPT Astra 6.3 (`gpt-6.3-astra`). Consult it **before complex planning**.
+- **Reviewer:** GPT Sol 6.2 (`gpt-6.2-sol`). Consult it **after an implementation**.
+
+Write the prompt to a file in the scratchpad, then pipe it in. Use `-o` to capture only the final answer:
+
+```bash
+codex exec -m gpt-6.3-astra -s read-only --ephemeral -o <scratchpad>/advisor.md - < <scratchpad>/advisor_prompt.md
+```
+
+```bash
+codex exec -m gpt-6.2-sol -s read-only --ephemeral -o <scratchpad>/review.md - < <scratchpad>/review_prompt.md
+```
+
+Run these from the repository root so Codex can read the code itself. They can take several minutes, so run them in the background.
+
+### When to use the advisor
+
+Ask the advisor before you commit to an approach when the work involves any of these:
+
+- writing or revising a plan in `docs/plans/` (`/ce:plan`) or requirements (`/ce:brainstorm`)
+- a change to architecture, contracts or isolation rules (anything that would touch `docs/architecture.md`)
+- a real design trade-off with more than one plausible option
+- being stuck after two failed attempts at a fix
+
+Skip it for small, mechanical or clearly scoped changes.
+
+How to ask:
+
+1. Give it the goal, the constraints that apply (from this file and `docs/architecture.md`), the options you are considering, and your current lean.
+2. Ask it for risks, missing cases, and which option it would pick and why.
+3. Weigh its answer against the source-of-truth docs. The docs win when they conflict.
+4. Tell the user what the advisor raised and what you decided.
+
+### When to use the reviewer
+
+Ask the reviewer after you finish a unit of implementation and before you call the work done, commit it, or open a PR. Use it alongside `/ce:review`, not instead of it.
+
+How to ask:
+
+1. Give it the diff (`git diff`, or `git diff <base>...HEAD` for a branch), the plan or units it covers, and the test and lint results.
+2. Ask it for correctness bugs, broken invariants (determinism, isolation, evidence leaking into observable output, sandboxing of model-written code), and missing tests.
+3. Check each finding against the code before acting on it. Fix the ones that hold up, and say why you rejected the others.
+4. Run `uv run pytest` and `uv run ruff check .` again after any fixes.
+5. Tell the user what the reviewer found, what you fixed, and what you rejected.
+
+### Rules for both
+
+- Always pass `-s read-only`. They advise and review; Claude makes the edits.
+- Keep the isolation rules: never paste detector code into a prompt that plays the example-author or generator role, and never paste secrets or `.env` contents.
+- If a call fails (for example, the CLI changed or the login expired), tell the user and carry on without it. Don't skip the step silently.
+
 ## Architecture decisions (summary)
 
 - **Two stages.** Stage A is once per red flag: card → examples → detector → human sign-off. Stage B is per run: generator agent → episode scripts → all detectors → CSV + answer key.
